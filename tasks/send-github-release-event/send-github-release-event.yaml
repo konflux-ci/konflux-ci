@@ -70,6 +70,11 @@ spec:
           mountPath: "/etc/secrets/app"
           readOnly: true
       env:
+        # Params are bound to env vars rather than substituted into the script
+        # body below: Tekton expands $(params.*) into the script text before bash
+        # parses it, so a param value is script source wherever it appears there.
+        - name: RELEASE_REF
+          value: $(params.release)
         - name: GITHUB_TOKEN_KEY
           value: $(params.githubTokenSecretKey)
         - name: GITHUB_REPO
@@ -194,7 +199,7 @@ spec:
         echo "Authentication successful for repository: ${GITHUB_REPO}"
 
         # Parse release namespace and name
-        IFS='/' read -r RELEASE_NAMESPACE RELEASE_NAME <<< "$(params.release)"
+        IFS='/' read -r RELEASE_NAMESPACE RELEASE_NAME <<< "${RELEASE_REF}"
 
         # Get Release CR
         RELEASE=$(kubectl get release "$RELEASE_NAME" -n "$RELEASE_NAMESPACE" -o json)
@@ -236,7 +241,13 @@ spec:
         fi
 
         # Extract just the tag part: release-sha-80669c7
-        IMAGE_TAG_VALUE=$(echo "$IMAGE_TAG" | sed 's/.*:\(release-sha-[^@]*\).*/\1/')
+        # -n/p prints only a match, so a URL in another shape leaves this empty
+        # instead of falling through as the whole URL.
+        IMAGE_TAG_VALUE=$(echo "$IMAGE_TAG" | sed -n 's/.*:\(release-sha-[A-Za-z0-9._-]*\).*/\1/p')
+        if [ -z "${IMAGE_TAG_VALUE}" ]; then
+          echo "Error: could not parse release-sha-* tag from: ${IMAGE_TAG}" >&2
+          exit 1
+        fi
 
         echo "Sending GitHub repository_dispatch event:"
         echo "  version: $VERSION"
