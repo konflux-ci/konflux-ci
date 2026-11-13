@@ -64,9 +64,38 @@ validate_single_line() {
   fi
 }
 
+# Character allowlist, the layer above the control-character check. These values
+# originate outside this workflow, a git tag name through the Release CR
+# annotation or a workflow_dispatch input, and a git ref may legally contain
+# $(), backticks, ';', '|', '&' and quotes, while a repository_dispatch
+# client_payload is not bound by git ref rules at all. Callers bind them to env
+# vars rather than interpolating them into a run: block, and this rejects the
+# shell metacharacters and a leading '-', which git and gh would read as an
+# option. Control characters keep their own check above so that case keeps its
+# own message.
+validate_field() {
+  local name="$1" value="$2" pattern="$3"
+
+  if (( ${#value} > 256 )); then
+    echo "Error: ${name} is too long (${#value} characters, max 256)" >&2
+    exit 1
+  fi
+  if [[ ! "${value}" =~ ${pattern} ]]; then
+    echo "Error: ${name} contains disallowed characters: '${value}'" >&2
+    echo "       Expected pattern: ${pattern}" >&2
+    exit 1
+  fi
+}
+
 validate_single_line version "${VERSION}"
 validate_single_line image_tag "${IMAGE_TAG}"
 validate_single_line git_ref "${GIT_REF}"
+
+# Tags/branches/SHAs: must start alphanumeric; '.', '_', '-', '/' allowed after.
+validate_field "version" "${VERSION}" '^[A-Za-z0-9][A-Za-z0-9._/+-]*$'
+validate_field "git_ref" "${GIT_REF}" '^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+# OCI tag grammar: [A-Za-z0-9_][A-Za-z0-9._-]{0,127}
+validate_field "image_tag" "${IMAGE_TAG}" '^[A-Za-z0-9_][A-Za-z0-9._-]*$'
 
 echo "All required inputs validated:" >&2
 echo "  version: ${VERSION}" >&2
