@@ -1,0 +1,19 @@
+## Append samples of your project ##
+## Samples which are mentioned here would be included in the CSV file.
+resources:
+- konflux-empty-cr.yaml
+- konflux_v1alpha1_konfluxbuildservice.yaml
+- konflux_v1alpha1_konfluxintegrationservice.yaml
+- konflux_v1alpha1_konfluxreleaseservice.yaml
+- konflux_v1alpha1_konfluxui.yaml
+- konflux_v1alpha1_konfluxrbac.yaml
+- konflux_v1alpha1_konfluxnamespacelister.yaml
+- konflux_v1alpha1_konfluxenterprisecontract.yaml
+- konflux_v1alpha1_konfluximagecontroller.yaml
+- konflux_v1alpha1_konfluxapplicationapi.yaml
+- konflux_v1alpha1_konfluxinfo.yaml
+- konflux_v1alpha1_konfluxcertmanager.yaml
+- konflux_v1alpha1_konfluxinternalregistry.yaml
+- konflux_v1alpha1_konfluxdefaulttenant.yaml
+- konflux_v1alpha1_konfluxcli.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

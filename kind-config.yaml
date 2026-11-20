@@ -1,0 +1,47 @@
+---
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+        system-reserved: memory=8Gi
+  - |
+    kind: KubeletConfiguration
+    serializeImagePulls: false
+    maxParallelImagePulls: 10
+  - |
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        service-account-issuer: https://kubernetes.default.svc
+        service-account-jwks-uri: https://kubernetes.default.svc/openid/v1/jwks
+    etcd:
+      local:
+        extraArgs:
+          heartbeat-interval: "500"
+          election-timeout: "5000"
+  extraPortMappings:
+  - containerPort: 30010
+    hostPort: 8888
+    protocol: TCP
+    # UI
+  - containerPort: 30011
+    hostPort: 9443
+    protocol: TCP
+    # PaC (for GitLab webhook delivery in e2e tests)
+  - containerPort: 30012
+    hostPort: 8180
+    protocol: TCP
+    # Registry (port 5001 to avoid macOS port 5000 conflict)
+  - containerPort: 30001
+    hostPort: 5001
+    protocol: TCP
+    # Quay
+  - containerPort: 30002
+    hostPort: 8443
+    protocol: TCP

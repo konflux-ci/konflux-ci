@@ -1,0 +1,21 @@
+# Title: Konflux Cert Manager Configuration
+# Description: KonfluxCertManager configuration for certificate management
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: KonfluxCertManager
+metadata:
+  labels:
+    app.kubernetes.io/name: konflux-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: konflux-cert-manager
+spec:
+  # CreateClusterIssuer controls whether cluster issuer resources are created.
+  # Defaults to true if not specified.
+  createClusterIssuer: true
+  # DistributeClusterCABundle controls whether the trust-manager Bundle is
+  # applied to populate cluster-wide trusted-ca ConfigMaps.
+  # Platform-aware default when omitted:
+  #   OpenShift: false (native per-namespace CA injection)
+  #   Non-OpenShift (Kind, upstream): true (trust-manager Bundle required)
+  # An existing trusted-ca Bundle this controller does not own is left in place.
+  # On OpenShift, set this to true to adopt a Bundle created by the internal registry.
+  # distributeClusterCABundle: true

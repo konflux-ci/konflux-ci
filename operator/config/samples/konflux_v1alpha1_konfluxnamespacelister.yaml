@@ -1,0 +1,33 @@
+# Title: Konflux Namespace Lister Configuration
+# Description: KonfluxNamespaceLister configuration for namespace lister with custom resource limits and environment variables
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: KonfluxNamespaceLister
+metadata:
+  labels:
+    app.kubernetes.io/name: konflux-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: konflux-namespace-lister
+spec:
+  cacheResyncPeriod: "10m"
+  logLevel: info
+  namespaceLister:
+    replicas: 3
+    namespaceLister:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 512m
+          memory: 1Gi
+      env:
+        - name: EXAMPLE_CUSTOM_CONFIG
+          valueFrom:
+            configMapKeyRef:
+              name: namespace-lister-config
+              key: custom-config
+        - name: EXAMPLE_SECRET_VALUE
+          valueFrom:
+            secretKeyRef:
+              name: namespace-lister-secret
+              key: secret-key

@@ -1,0 +1,30 @@
+# Top-level logs output only (e.g. generate-err-logs); do not ignore test/go-tests/pkg/logs (Go package)
+/logs/
+.vscode/
+__debug_bin*
+dependencies/smee/smee-channel-id.yaml
+.kube-linter/
+
+# Kube-linter binaries and archives
+kube-linter
+kube-linter-*.tar.gz
+kubelinter.log
+
+# Secrets - never commit these
+scripts/*.env
+!scripts/*.env.template
+test/e2e/e2e.env
+!test/e2e/e2e.env.template
+*.pem
+*.private-key.pem
+
+# User-specific configurations
+my-konflux.yaml
+konflux-local.yaml
+scripts/smee-channel-id.yaml
+
+# Git worktrees
+.worktrees/
+
+# Local scratch (e.g. release samples fetch, operator overrides tmp)
+.tmp/

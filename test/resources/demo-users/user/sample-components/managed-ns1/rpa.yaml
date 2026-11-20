@@ -1,0 +1,33 @@
+---
+apiVersion: appstudio.redhat.com/v1alpha1
+kind: ReleasePlanAdmission
+metadata:
+  name: sample-component
+  labels:
+    release.appstudio.openshift.io/auto-release: 'true'
+spec:
+  applications:
+    - sample-component
+  data:
+    images:
+      addGitShaTag: true
+      floatingTags:
+        - latest
+    mapping:
+      components:
+        - name: sample-component
+          repositories:
+            - url: <repository url>
+  origin: user-ns1
+  pipeline:
+    pipelineRef:
+      resolver: git
+      params:
+        - name: url
+          value: "https://github.com/konflux-ci/release-service-catalog.git"
+        - name: revision
+          value: 0cbe8aebf8b85763b724dc292641d2c587f13b6e
+        - name: pathInRepo
+          value: "pipelines/managed/push-to-external-registry/push-to-external-registry.yaml"
+    serviceAccountName: release-pipeline
+  policy: default

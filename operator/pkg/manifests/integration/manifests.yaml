@@ -1,0 +1,2568 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    control-plane: controller-manager
+  name: integration-service
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: componentgroups.konflux-ci.dev
+spec:
+  group: konflux-ci.dev
+  names:
+    kind: ComponentGroup
+    listKind: ComponentGroupList
+    plural: componentgroups
+    shortNames:
+    - cg
+    singular: componentgroup
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1beta2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          ComponentGroup is the Schema for the componentgroups API.
+          ComponentGroup serves as the replacement for the Application CR in the new application/component model.
+          It groups Components together for testing and releasing, supports test serialization,
+          ComponentGroup dependencies, and tracks the Global Candidate List (GCL) for each Component.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: ComponentGroupSpec defines the desired state of ComponentGroup
+            properties:
+              components:
+                description: |-
+                  Components is a list of Components (name and branch) that belong to the ComponentGroup.
+                  This is the source of truth for logical groupings of versioned Components.
+                items:
+                  description: ComponentReference references a Component or ComponentGroup
+                    and its specific branch/version
+                  properties:
+                    componentVersion:
+                      description: |-
+                        ComponentVersion references the ComponentVersion for this Component.
+                        Can only be set if 'Kind' is set to 'Component' or empty
+                        The ComponentVersion CRD will be implemented by the build team as part of STONEBLD-3604.
+                        For now, this contains the branch name and GCL (Global Candidate List) information.
+                      properties:
+                        context:
+                          description: |-
+                            Name of the context directory for the component version. Used
+                            with Revision
+                          type: string
+                        name:
+                          description: |-
+                            Name is the name of the ComponentVersion (typically the branch name like "main", "v1", etc.)
+                            This will reference the ComponentVersion CRD once it's implemented.
+                          type: string
+                        version:
+                          description: |-
+                            Name of the git revision for the component version. Used as a
+                            fallback if the `appstudio.openshift.io/version` label is not
+                            set on the build PLR
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    kind:
+                      default: component
+                      description: |-
+                        Kind is the type of resource  being referenced
+                        Must be 'component' or 'componentGroup', case-insensitive
+                      pattern: (?i)^(component|componentGroup)$
+                      type: string
+                    name:
+                      description: Name is the name of the Component or ComponentGroup
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              snapshotCreator:
+                description: |-
+                  SnapshotCreator is an optional field that allows custom logic for Snapshot creation.
+                  This field is reserved for future implementation and should not be used yet.
+                properties:
+                  taskRef:
+                    description: |-
+                      TaskRef references a Tekton Task that will create the Snapshot CR.
+                      This field is reserved for future use.
+                    properties:
+                      params:
+                        description: Params contains the parameters used to identify
+                          the referenced Task
+                        items:
+                          description: ResolverParameter contains the name and values
+                            used to identify the referenced Tekton resource
+                          properties:
+                            name:
+                              type: string
+                            value:
+                              type: string
+                          required:
+                          - name
+                          - value
+                          type: object
+                        type: array
+                      resolver:
+                        description: Resolver is the name of the resolver (e.g., "git",
+                          "bundle")
+                        type: string
+                    required:
+                    - params
+                    - resolver
+                    type: object
+                type: object
+              testGraph:
+                additionalProperties:
+                  items:
+                    description: TestGraphNode represents a node in the test serialization
+                      graph
+                    properties:
+                      failFast:
+                        default: false
+                        description: |-
+                          FailFast defines how to behave if this IntegrationTestScenario fails.
+                          If true, skip dependent tests.  If false, continue running dependent tests
+                        type: boolean
+                      name:
+                        description: Name is the name of the IntegrationTestScenario
+                        type: string
+                    required:
+                    - name
+                    type: object
+                  type: array
+                description: |-
+                  TestGraph describes the desired order in which tests associated with the ComponentGroup should be executed.
+                  If not specified, all tests will run in parallel.
+                  The map key is the test scenario name, and the value is a list of parent test scenarios it depends on.
+                type: object
+            required:
+            - components
+            type: object
+          status:
+            description: ComponentGroupStatus defines the observed state of ComponentGroup
+            properties:
+              conditions:
+                description: Conditions is an array of the ComponentGroup's status
+                  conditions
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              globalCandidateList:
+                description: |-
+                  The list of recently promoted Components which the integration service
+                  uses to create Snapshots
+                items:
+                  properties:
+                    lastPromotedBuildTime:
+                      description: |-
+                        Timestamp for build of the LastPromotedImage.  Used to prevent
+                        regressions resulting from race conditions
+                        Format: RFC3339 (e.g., "2025-08-13T12:00:00Z")
+                      format: date-time
+                      type: string
+                    lastPromotedCommit:
+                      description: Git commit associated with the build of LastPromotedImage
+                      type: string
+                    lastPromotedImage:
+                      description: |-
+                        Location of the last image for this Component to be promoted. If no
+                        image has been promoted then the field will be blank
+                      type: string
+                    name:
+                      description: Name of the Component
+                      type: string
+                    url:
+                      description: |-
+                        Git URL for the component. Needed by Release service. Can be used along
+                        with LastPromotedCommit to access the code that has been promoted
+                      type: string
+                    version:
+                      description: |-
+                        Version of the Component. Only required if multiple version of the same
+                        Component are in the ComponentGroup
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: integrationtestscenarios.appstudio.redhat.com
+spec:
+  conversion:
+    strategy: Webhook
+    webhook:
+      clientConfig:
+        service:
+          name: integration-service-webhook-service
+          namespace: integration-service
+          path: /convert
+      conversionReviewVersions:
+      - v1alpha1
+      - v1beta1
+      - v1beta2
+  group: appstudio.redhat.com
+  names:
+    kind: IntegrationTestScenario
+    listKind: IntegrationTestScenarioList
+    plural: integrationtestscenarios
+    shortNames:
+    - its
+    singular: integrationtestscenario
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.application
+      name: Application
+      type: string
+    deprecated: true
+    deprecationWarning: The v1alpha1 version is deprecated and will be automatically
+      migrated to v1beta1
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: IntegrationTestScenario is the Schema for the integrationtestscenarios
+          API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: IntegrationTestScenarioSpec defines the desired state of
+              IntegrationScenario
+            properties:
+              application:
+                description: Application that's associated with the IntegrationTestScenario
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              bundle:
+                description: Tekton Bundle where to find the pipeline
+                type: string
+              contexts:
+                description: Contexts where this IntegrationTestScenario can be applied
+                items:
+                  description: TestContext contains the name and values of a Test
+                    context
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              environment:
+                description: Environment that will be utilized by the test pipeline
+                properties:
+                  configuration:
+                    description: |-
+                      EnvironmentConfiguration contains Environment-specific configurations details, to be used when generating
+                      Component/Application GitOps repository resources.
+                    properties:
+                      env:
+                        description: An array of standard environment variables
+                        items:
+                          description: EnvVarPair describes environment variables
+                            to use for the component
+                          properties:
+                            name:
+                              description: Name is the environment variable name
+                              type: string
+                            value:
+                              description: Value is the environment variable value
+                              type: string
+                          required:
+                          - name
+                          - value
+                          type: object
+                        type: array
+                      target:
+                        description: |-
+                          Target is used to reference a DeploymentTargetClaim for a target Environment.
+                          The Environment controller uses the referenced DeploymentTargetClaim to access its bounded
+                          DeploymentTarget with cluster credential secret.
+                        properties:
+                          deploymentTargetClaim:
+                            description: DeploymentTargetClaimConfig specifies the
+                              DeploymentTargetClaim details for a given Environment.
+                            properties:
+                              claimName:
+                                type: string
+                            required:
+                            - claimName
+                            type: object
+                        required:
+                        - deploymentTargetClaim
+                        type: object
+                    type: object
+                  name:
+                    type: string
+                  type:
+                    description: |-
+                      DEPRECATED: EnvironmentType should no longer be used, and has no replacement.
+                      - It's original purpose was to indicate whether an environment is POC/Non-POC, but these data were ultimately not required.
+                    type: string
+                required:
+                - name
+                - type
+                type: object
+              params:
+                description: Params to pass to the pipeline
+                items:
+                  description: PipelineParameter contains the name and values of a
+                    Tekton Pipeline parameter
+                  properties:
+                    name:
+                      type: string
+                    value:
+                      type: string
+                    values:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              pipeline:
+                description: Release Tekton Pipeline to execute
+                type: string
+            required:
+            - application
+            - bundle
+            - pipeline
+            type: object
+          status:
+            description: IntegrationTestScenarioStatus defines the observed state
+              of IntegrationTestScenario
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            required:
+            - conditions
+            type: object
+        type: object
+    served: true
+    storage: false
+    subresources:
+      status: {}
+  - additionalPrinterColumns:
+    - jsonPath: .spec.application
+      name: Application
+      type: string
+    deprecated: true
+    deprecationWarning: The v1beta1 version is deprecated and will be automatically
+      migrated to v1beta2
+    name: v1beta1
+    schema:
+      openAPIV3Schema:
+        description: IntegrationTestScenario is the Schema for the integrationtestscenarios
+          API
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: IntegrationTestScenarioSpec defines the desired state of
+              IntegrationScenario
+            properties:
+              application:
+                description: Application that's associated with the IntegrationTestScenario
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              contexts:
+                description: Contexts where this IntegrationTestScenario can be applied
+                items:
+                  description: TestContext contains the name and values of a Test
+                    context
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              environment:
+                description: Environment that will be utilized by the test pipeline
+                properties:
+                  configuration:
+                    description: |-
+                      EnvironmentConfiguration contains Environment-specific configurations details, to be used when generating
+                      Component/Application GitOps repository resources.
+                    properties:
+                      env:
+                        description: An array of standard environment variables
+                        items:
+                          description: EnvVarPair describes environment variables
+                            to use for the component
+                          properties:
+                            name:
+                              description: Name is the environment variable name
+                              type: string
+                            value:
+                              description: Value is the environment variable value
+                              type: string
+                          required:
+                          - name
+                          - value
+                          type: object
+                        type: array
+                      target:
+                        description: |-
+                          Target is used to reference a DeploymentTargetClaim for a target Environment.
+                          The Environment controller uses the referenced DeploymentTargetClaim to access its bounded
+                          DeploymentTarget with cluster credential secret.
+                        properties:
+                          deploymentTargetClaim:
+                            description: DeploymentTargetClaimConfig specifies the
+                              DeploymentTargetClaim details for a given Environment.
+                            properties:
+                              claimName:
+                                type: string
+                            required:
+                            - claimName
+                            type: object
+                        required:
+                        - deploymentTargetClaim
+                        type: object
+                    type: object
+                  name:
+                    type: string
+                  type:
+                    description: |-
+                      DEPRECATED: EnvironmentType should no longer be used, and has no replacement.
+                      - It's original purpose was to indicate whether an environment is POC/Non-POC, but these data were ultimately not required.
+                    type: string
+                required:
+                - name
+                - type
+                type: object
+              params:
+                description: Params to pass to the pipeline
+                items:
+                  description: PipelineParameter contains the name and values of a
+                    Tekton Pipeline parameter
+                  properties:
+                    name:
+                      type: string
+                    value:
+                      type: string
+                    values:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              resolverRef:
+                description: Tekton Resolver where to store the Tekton resolverRef
+                  trigger Tekton pipeline used to refer to a Pipeline or Task in a
+                  remote location like a git repo.
+                properties:
+                  params:
+                    description: |-
+                      Params contains the parameters used to identify the
+                      referenced Tekton resource. Example entries might include
+                      "repo" or "path" but the set of params ultimately depends on
+                      the chosen resolver.
+                    items:
+                      description: ResolverParameter contains the name and values
+                        used to identify the referenced Tekton resource
+                      properties:
+                        name:
+                          type: string
+                        value:
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                  resolver:
+                    description: Resolver is the name of the resolver that should
+                      perform resolution of the referenced Tekton resource, such as
+                      "git" or "bundle"..
+                    type: string
+                required:
+                - params
+                - resolver
+                type: object
+            required:
+            - application
+            - resolverRef
+            type: object
+          status:
+            description: IntegrationTestScenarioStatus defines the observed state
+              of IntegrationTestScenario
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            required:
+            - conditions
+            type: object
+        type: object
+    served: true
+    storage: false
+    subresources:
+      status: {}
+  - additionalPrinterColumns:
+    - jsonPath: .spec.application
+      name: Application
+      type: string
+    - jsonPath: .spec.componentGroup
+      name: ComponentGroup
+      type: string
+    name: v1beta2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          IntegrationTestScenario is the Schema for the integrationtestscenarios API, holds a definiton for integration test with specified attributes like pipeline reference,
+          application and environment. It is a test template triggered after successful creation of a snapshot.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              IntegrationTestScenarioSpec defines the desired state of IntegrationScenario
+              Exactly one of Application or ComponentGroup must be specified.
+            oneOf:
+            - required:
+              - application
+            - required:
+              - componentGroup
+            properties:
+              application:
+                description: |-
+                  Application that's associated with the IntegrationTestScenario.
+                  Mutually exclusive with ComponentGroup - exactly one must be specified.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              componentGroup:
+                description: |-
+                  ComponentGroup that's associated with the IntegrationTestScenario.
+                  Mutually exclusive with Application - exactly one must be specified.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              contexts:
+                description: Contexts where this IntegrationTestScenario can be applied,
+                  for specific component for example
+                items:
+                  description: TestContext contains the name and values of a Test
+                    context, used by IntegrationTestScenarioSpec Contexts
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              dependents:
+                description: List of IntegrationTestScenario which are blocked by
+                  the successful completion of this IntegrationTestScenario
+                items:
+                  type: string
+                type: array
+              params:
+                description: Params to pass to the pipeline
+                items:
+                  description: PipelineParameter contains the name and values of a
+                    Tekton Pipeline parameter, used by IntegrationTestScenarioSpec
+                    Params
+                  properties:
+                    name:
+                      type: string
+                    value:
+                      type: string
+                    values:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              resolverRef:
+                description: Tekton Resolver where to store the Tekton resolverRef
+                  trigger Tekton pipeline used to refer to a Pipeline or Task in a
+                  remote location like a git repo.
+                properties:
+                  params:
+                    description: |-
+                      Params contains the parameters used to identify the
+                      referenced Tekton resource. Example entries might include
+                      "repo" or "path" but the set of params ultimately depends on
+                      the chosen resolver.
+                    items:
+                      description: ResolverParameter contains the name and values
+                        used to identify the referenced Tekton resource
+                      properties:
+                        name:
+                          type: string
+                        value:
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                  resolver:
+                    description: Resolver is the name of the resolver that should
+                      perform resolution of the referenced Tekton resource, such as
+                      "git" or "bundle"..
+                    type: string
+                  resourceKind:
+                    description: |-
+                      ResourceKind defines the kind of resource being resolved. It can either
+                      be "pipeline" or "pipelinerun" but defaults to "pipeline" if no value is
+                      set
+                    type: string
+                required:
+                - params
+                - resolver
+                type: object
+            required:
+            - resolverRef
+            type: object
+          status:
+            description: IntegrationTestScenarioStatus defines the observed state
+              of IntegrationTestScenario described by conditions
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            required:
+            - conditions
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+    controller-gen.kubebuilder.io/version: v0.17.2
+  name: nudgeconfigs.konflux-ci.dev
+spec:
+  group: konflux-ci.dev
+  names:
+    kind: NudgeConfig
+    listKind: NudgeConfigList
+    plural: nudgeconfigs
+    shortNames:
+    - nc
+    singular: nudgeconfig
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1beta2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          NudgeConfig is a namespace-scoped singleton CRD that stores component nudging relationships.
+          Exactly one NudgeConfig named "nudge-config" may exist per namespace.
+          Structural and singleton rules are enforced by the API server via CEL expressions;
+          graph-cycle and cross-resource Component-existence checks are enforced by a validating webhook.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              NudgeConfigSpec defines the desired nudging relationships between components
+              and optional namespace-wide batch defaults.
+            properties:
+              actions:
+                description: Actions holds one-shot operations processed by the controller
+                  and then cleared from spec.
+                properties:
+                  forceFire:
+                    description: ForceFire immediately fires a batched nudge for the
+                      given target, bypassing debounce timing.
+                    properties:
+                      includePartial:
+                        default: true
+                        description: |-
+                          IncludePartial includes successful members when some batch sources failed and FailurePolicy is Block.
+                          Defaults to true when unset.
+                        type: boolean
+                      target:
+                        description: Target is the downstream component whose active
+                          batch should be force-fired.
+                        maxLength: 63
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                        type: string
+                    required:
+                    - target
+                    type: object
+                type: object
+              batchDefaults:
+                description: |-
+                  BatchDefaults sets default debounce, max wait, and failure policy for batched nudges
+                  to shared targets in this namespace (see BatchDefaults). Reserved until batching is implemented.
+                properties:
+                  debounceTimeout:
+                    description: |-
+                      DebounceTimeout is how long to wait after the last incoming build before firing the batch.
+                      Range: 1m–24h. Runtime default when unset: 30m.
+                      When MaxWaitTime is also specified, DebounceTimeout must be strictly less than MaxWaitTime.
+                      When MaxWaitTime is omitted, DebounceTimeout must be strictly less than the 4h runtime default.
+                    format: duration
+                    type: string
+                    x-kubernetes-validations:
+                    - message: debounceTimeout must be between 1m and 24h
+                      rule: duration(self) >= duration('1m') && duration(self) <=
+                        duration('24h')
+                  failurePolicy:
+                    description: |-
+                      FailurePolicy controls whether a failed member build blocks the batch or allows a partial fire.
+                      Runtime default when unset: Block.
+                    enum:
+                    - Block
+                    - ProceedWithPartial
+                    type: string
+                  maxWaitTime:
+                    description: |-
+                      MaxWaitTime is the hard deadline from the first build event, regardless of debounce resets.
+                      Range: 1m–24h. Runtime default when unset: 4h.
+                      When both MaxWaitTime and DebounceTimeout are set, MaxWaitTime must exceed DebounceTimeout.
+                      When DebounceTimeout is omitted, MaxWaitTime must exceed the 30m runtime default.
+                    format: duration
+                    type: string
+                    x-kubernetes-validations:
+                    - message: maxWaitTime must be between 1m and 24h
+                      rule: duration(self) >= duration('1m') && duration(self) <=
+                        duration('24h')
+                type: object
+                x-kubernetes-validations:
+                - message: maxWaitTime must exceed debounceTimeout
+                  rule: '!has(self.debounceTimeout) || !has(self.maxWaitTime) || duration(self.maxWaitTime)
+                    > duration(self.debounceTimeout)'
+                - message: debounceTimeout must be less than the 4h runtime default
+                    for maxWaitTime when maxWaitTime is omitted
+                  rule: '!has(self.debounceTimeout) || has(self.maxWaitTime) || duration(self.debounceTimeout)
+                    < duration(''4h'')'
+                - message: maxWaitTime must exceed the 30m runtime default for debounceTimeout
+                    when debounceTimeout is omitted
+                  rule: '!has(self.maxWaitTime) || has(self.debounceTimeout) || duration(self.maxWaitTime)
+                    > duration(''30m'')'
+              nudges:
+                description: Nudges is the list of component nudge relationships.
+                items:
+                  description: NudgeRelationship defines a single nudge from one component
+                    to another.
+                  properties:
+                    from:
+                      description: From is the source component name that triggers
+                        the nudge when its build succeeds.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                    gatingGroup:
+                      description: GatingGroup is reserved for Phase 2 group-based
+                        gating and is not enforced in Phase 1.
+                      maxLength: 63
+                      type: string
+                    mode:
+                      default: immediate
+                      description: |-
+                        Mode defines when the nudge is triggered.
+                        "immediate" triggers on build success; "validated" triggers after integration tests pass.
+                      enum:
+                      - immediate
+                      - validated
+                      type: string
+                    to:
+                      description: To is the target component name that receives the
+                        nudge.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - from
+                  - to
+                  type: object
+                maxItems: 4096
+                type: array
+              targetConfig:
+                description: |-
+                  TargetConfig lists per-target batch policies. Targets without batchPolicy are not batched.
+                  Controllers and operators must patch NudgeConfig spec with merge semantics so targetConfig
+                  and actions are not dropped when updating other spec fields.
+                items:
+                  description: TargetConfig declares per-target batch behavior. Presence
+                    of batchPolicy opts the target into batching.
+                  properties:
+                    batchPolicy:
+                      description: |-
+                        BatchPolicy defines per-target batch timing and failure behavior overrides.
+                        When omitted, the target is not batched. An empty object opts into batching with inherited defaults.
+                      properties:
+                        debounceTimeout:
+                          description: |-
+                            DebounceTimeout is how long to wait after the last incoming build before firing the batch.
+                            Range: 1m–24h. Inherits from batchDefaults or 30m runtime default when unset.
+                          format: duration
+                          type: string
+                          x-kubernetes-validations:
+                          - message: debounceTimeout must be between 1m and 24h
+                            rule: duration(self) >= duration('1m') && duration(self)
+                              <= duration('24h')
+                        failurePolicy:
+                          description: |-
+                            FailurePolicy controls whether a failed member build blocks the batch or allows a partial fire.
+                            Inherits from batchDefaults or Block runtime default when unset.
+                          enum:
+                          - Block
+                          - ProceedWithPartial
+                          type: string
+                        maxWaitTime:
+                          description: |-
+                            MaxWaitTime is the hard deadline from the first build event, regardless of debounce resets.
+                            Range: 1m–24h. Inherits from batchDefaults or 4h runtime default when unset.
+                          format: duration
+                          type: string
+                          x-kubernetes-validations:
+                          - message: maxWaitTime must be between 1m and 24h
+                            rule: duration(self) >= duration('1m') && duration(self)
+                              <= duration('24h')
+                      type: object
+                      x-kubernetes-validations:
+                      - message: maxWaitTime must exceed debounceTimeout
+                        rule: '!has(self.debounceTimeout) || !has(self.maxWaitTime)
+                          || duration(self.maxWaitTime) > duration(self.debounceTimeout)'
+                      - message: debounceTimeout must be less than the 4h runtime
+                          default for maxWaitTime when maxWaitTime is omitted
+                        rule: '!has(self.debounceTimeout) || has(self.maxWaitTime)
+                          || duration(self.debounceTimeout) < duration(''4h'')'
+                      - message: maxWaitTime must exceed the 30m runtime default for
+                          debounceTimeout when debounceTimeout is omitted
+                        rule: '!has(self.maxWaitTime) || has(self.debounceTimeout)
+                          || duration(self.maxWaitTime) > duration(''30m'')'
+                    target:
+                      description: Target is the downstream component name that may
+                        receive batched nudges.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - target
+                  type: object
+                maxItems: 360
+                type: array
+            type: object
+            x-kubernetes-validations:
+            - message: 'self-nudge not allowed: from and to must be different'
+              rule: '!has(self.nudges) || self.nudges.all(n, n.from != n.to)'
+            - message: duplicate target not allowed in targetConfig
+              rule: '!has(self.targetConfig) || self.targetConfig.all(i, self.targetConfig.exists_one(j,
+                i.target == j.target))'
+          status:
+            description: NudgeConfigStatus defines the observed state of NudgeConfig.
+            properties:
+              activeBatches:
+                description: |-
+                  ActiveBatches tracks the runtime state of all in-progress nudge batches.
+                  Batch lifecycle (including removal of terminal entries) is managed by the controller.
+                items:
+                  description: |-
+                    ActiveBatch defines the runtime state of a single nudge batch.
+                    All batch state is persisted here so it survives controller restarts.
+                  properties:
+                    accumulated:
+                      description: Accumulated is the list of build events collected
+                        into this batch.
+                      items:
+                        description: AccumulatedEntry defines a build event that has
+                          been collected into a batch.
+                        properties:
+                          buildPipelineRun:
+                            description: BuildPipelineRun is the name of the build
+                              PipelineRun that produced this entry.
+                            minLength: 1
+                            type: string
+                          buildPipelineRunUID:
+                            description: |-
+                              BuildPipelineRunUID is the Kubernetes UID of the build PipelineRun at capture time.
+                              Used for deterministic batched nudge PipelineRun naming when the build PLR is gone.
+                            type: string
+                          buildServiceAccountName:
+                            description: BuildServiceAccountName is the TaskRun service
+                              account from the build PipelineRun at capture time.
+                            type: string
+                          builtImageRepository:
+                            description: |-
+                              BuiltImageRepository is the OCI repository (without tag) from the build at capture time.
+                              Persisted so the batch can fire after the build PipelineRun is pruned.
+                            type: string
+                          builtImageTag:
+                            description: BuiltImageTag is the image tag from the build
+                              at capture time.
+                            type: string
+                          capturedAt:
+                            description: CapturedAt is the timestamp when this entry
+                              was added to the batch.
+                            format: date-time
+                            type: string
+                          from:
+                            description: From is the source component name whose build
+                              was captured.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                          gitRepoAtShaLink:
+                            description: GitRepoAtShaLink is the source git commit
+                              link from the build at capture time.
+                            type: string
+                          imageDigest:
+                            description: ImageDigest is the OCI image digest produced
+                              by the build pipeline run.
+                            minLength: 1
+                            type: string
+                          nudgeFileMatches:
+                            description: NudgeFileMatches is the Renovate file-match
+                              pattern from the build at capture time.
+                            type: string
+                        required:
+                        - buildPipelineRun
+                        - capturedAt
+                        - from
+                        - imageDigest
+                        type: object
+                      maxItems: 360
+                      type: array
+                    batchId:
+                      description: BatchID is a unique identifier for this batch instance.
+                      maxLength: 253
+                      minLength: 1
+                      type: string
+                    createdAt:
+                      description: CreatedAt is the timestamp when this batch was
+                        first created.
+                      format: date-time
+                      type: string
+                    failed:
+                      description: Failed is the list of build events that could not
+                        be accumulated into this batch.
+                      items:
+                        description: FailedEntry defines a build event that could
+                          not be accumulated into the batch.
+                        properties:
+                          buildPipelineRun:
+                            description: BuildPipelineRun is the name of the build
+                              PipelineRun associated with the failure.
+                            minLength: 1
+                            type: string
+                          capturedAt:
+                            description: CapturedAt is the timestamp when this failure
+                              was recorded.
+                            format: date-time
+                            type: string
+                          from:
+                            description: From is the source component name whose build
+                              failed to be accumulated.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                          reason:
+                            description: Reason is a human-readable explanation of
+                              why this entry failed.
+                            minLength: 1
+                            type: string
+                        required:
+                        - buildPipelineRun
+                        - capturedAt
+                        - from
+                        - reason
+                        type: object
+                      maxItems: 360
+                      type: array
+                    fireAt:
+                      description: |-
+                        FireAt is the scheduled time when this batch will fire and create the nudge pipeline run.
+                        Nil when the batch is in Blocked phase. Semantics aligned with ADR 72 (landing in parallel).
+                      format: date-time
+                      type: string
+                    hardDeadline:
+                      description: |-
+                        HardDeadline is the absolute deadline by which an accumulating batch must fire,
+                        regardless of debounce timer resets. If passed while blocked, the batch fires
+                        immediately once unblocked rather than being abandoned.
+                      format: date-time
+                      type: string
+                    message:
+                      description: Message provides additional human-readable context
+                        about the current batch state.
+                      type: string
+                    nudgePipelineRun:
+                      description: NudgePipelineRun is the name of the nudge PipelineRun
+                        created when this batch fired.
+                      type: string
+                    phase:
+                      description: Phase is the current lifecycle phase of this batch.
+                      enum:
+                      - Accumulating
+                      - Blocked
+                      - Firing
+                      - Failed
+                      - Completed
+                      type: string
+                    retryCount:
+                      description: |-
+                        RetryCount is the number of times this batch has been retried after failure.
+                        Persisted to survive controller restarts.
+                      format: int32
+                      type: integer
+                    target:
+                      description: Target is the component name that will receive
+                        the nudge when the batch fires.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - batchId
+                  - createdAt
+                  - hardDeadline
+                  - phase
+                  - target
+                  type: object
+                maxItems: 360
+                type: array
+                x-kubernetes-list-map-keys:
+                - batchId
+                x-kubernetes-list-type: map
+              conditions:
+                description: |-
+                  Conditions represent the latest available observations of the NudgeConfig's state.
+                  Known condition types:
+                  - StaleReferences: True when spec.nudges reference missing Components (set by the build pipeline controller).
+                  - BatchDefaultsSupported: False with reason NotImplemented when spec.batchDefaults is set but not yet applied.
+                    The validating webhook also warns on create/update when batchDefaults is present.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              lastValidationTime:
+                description: LastValidationTime is the timestamp of the last successful
+                  validation of the nudge graph.
+                format: date-time
+                type: string
+            type: object
+        type: object
+        x-kubernetes-validations:
+        - message: NudgeConfig must be named 'nudge-config' (singleton per namespace)
+          rule: self.metadata.name == 'nudge-config'
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: integration-service-controller-manager
+  namespace: integration-service
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: integration-service-snapshot-garbage-collector
+  namespace: integration-service
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: metrics-scraper
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: integration-service-leader-election-role
+  namespace: integration-service
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-componentgroup-admin-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups
+  verbs:
+  - '*'
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups/status
+  verbs:
+  - '*'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-componentgroup-editor-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-componentgroup-viewer-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-integrationtestscenario-admin-role
+rules:
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios
+  verbs:
+  - '*'
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios/status
+  verbs:
+  - '*'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-integrationtestscenario-editor-role
+rules:
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-integrationtestscenario-viewer-role
+rules:
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - integrationtestscenarios/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: integration-service-manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
+  - get
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts
+  verbs:
+  - create
+  - get
+  - list
+  - update
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - applications
+  - integrationtestscenarios
+  - releases
+  - snapshots
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - applications/finalizers
+  - components/finalizers
+  - snapshots/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - applications/status
+  verbs:
+  - get
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - components
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - components/status
+  - environments/status
+  - integrationtestscenarios/status
+  - releaseplans/status
+  - releases/status
+  - snapshots/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - environments
+  - releaseplans
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups
+  - nudgeconfigs
+  verbs:
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - componentgroups/status
+  - nudgeconfigs/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - components
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - pipelinesascode.tekton.dev
+  resources:
+  - repositories
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-integration-runner
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - rolebindings
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - resolution.tekton.dev
+  resources:
+  - resolutionrequests
+  verbs:
+  - create
+  - delete
+  - get
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns
+  verbs:
+  - create
+  - delete
+  - deletecollection
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - tekton.dev
+  resources:
+  - taskruns
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - tekton.dev
+  resources:
+  - taskruns/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: integration-service-metrics-auth-role
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: integration-service-metrics-reader
+rules:
+- nonResourceURLs:
+  - /metrics
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-nudgeconfig-admin-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs
+  verbs:
+  - '*'
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs/status
+  verbs:
+  - '*'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-nudgeconfig-editor-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: integration-service
+  name: integration-service-nudgeconfig-viewer-role
+rules:
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: integration-service-snapshot-garbage-collector
+rules:
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - releases
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - snapshots
+  verbs:
+  - get
+  - list
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  verbs:
+  - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: integration-service-tekton-editor-role
+rules:
+- apiGroups:
+  - triggers.tekton.dev
+  resources:
+  - eventlisteners
+  - triggers
+  - triggertemplates
+  verbs:
+  - create
+  - update
+  - patch
+  - delete
+  - watch
+  - list
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  - persistentvolumeclaims/status
+  verbs:
+  - get
+  - list
+  - create
+  - watch
+- apiGroups:
+  - route.openshift.io
+  resources:
+  - routes
+  verbs:
+  - get
+  - list
+  - create
+  - watch
+- apiGroups:
+  - resolution.tekton.dev
+  resources:
+  - resolutionrequests
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: konflux-integration-runner
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - create
+  - watch
+  - update
+  - patch
+- apiGroups:
+  - security.openshift.io
+  resourceNames:
+  - appstudio-pipelines-scc
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - use
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - enterprisecontractpolicies
+  verbs:
+  - get
+  - list
+- apiGroups:
+  - eaas.konflux-ci.dev
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - create
+  - delete
+  - list
+  - watch
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns
+  - taskruns
+  verbs:
+  - get
+  - list
+  - create
+  - watch
+  - update
+  - patch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - snapshots
+  verbs:
+  - get
+  - list
+  - create
+  - watch
+  - update
+  - patch
+- apiGroups:
+  - ci.openshift.org
+  resources:
+  - testplatformclusters
+  verbs:
+  - '*'
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: integration-service-leader-election-rolebinding
+  namespace: integration-service
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: integration-service-leader-election-role
+subjects:
+- kind: ServiceAccount
+  name: integration-service-controller-manager
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: integration-service-manager-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: integration-service-manager-role
+subjects:
+- kind: ServiceAccount
+  name: integration-service-controller-manager
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: integration-service-metrics-auth-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: integration-service-metrics-auth-role
+subjects:
+- kind: ServiceAccount
+  name: integration-service-controller-manager
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: integration-service-snapshot-garbage-collector
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: integration-service-snapshot-garbage-collector
+subjects:
+- kind: ServiceAccount
+  name: integration-service-snapshot-garbage-collector
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: integration-service-tekton-role-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: integration-service-tekton-editor-role
+subjects:
+- kind: ServiceAccount
+  name: integration-service-controller-manager
+  namespace: integration-service
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    konflux.konflux-ci.dev/metrics-scraper-binding: "true"
+  name: prometheus-integration-service-metrics-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: integration-service-metrics-reader
+subjects: []
+---
+apiVersion: v1
+data:
+  controller_manager_config.yaml: |
+    apiVersion: controller-runtime.sigs.k8s.io/v1alpha1
+    kind: ControllerManagerConfig
+    health:
+      healthProbeBindAddress: :8081
+    metrics:
+      bindAddress: 127.0.0.1:8080
+    webhook:
+      port: 9443
+    leaderElection:
+      leaderElect: true
+      resourceName: f1944211.redhat.com
+kind: ConfigMap
+metadata:
+  name: integration-service-manager-config
+  namespace: integration-service
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    control-plane: controller-manager
+  name: integration-service-controller-manager-metrics-service
+  namespace: integration-service
+spec:
+  ports:
+  - name: https
+    port: 8443
+    protocol: TCP
+    targetPort: 8443
+  selector:
+    control-plane: controller-manager
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: webhook
+    app.kubernetes.io/created-by: integration-service
+    app.kubernetes.io/instance: webhook-service
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: service
+    app.kubernetes.io/part-of: integration-service
+  name: integration-service-webhook-service
+  namespace: integration-service
+spec:
+  ports:
+  - port: 443
+    protocol: TCP
+    targetPort: 9443
+  selector:
+    control-plane: controller-manager
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    control-plane: controller-manager
+  name: integration-service-controller-manager
+  namespace: integration-service
+spec:
+  progressDeadlineSeconds: 2147483647
+  replicas: 1
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        control-plane: controller-manager
+    spec:
+      containers:
+      - args:
+        - --metrics-bind-address=:8443
+        - --metrics-secure=true
+        - --leader-elect
+        - --lease-duration=30s
+        - --leader-renew-deadline=15s
+        - --leader-elector-retry-period=5s
+        command:
+        - /manager
+        image: quay.io/konflux-ci/integration-service:7fec046b688788c42ef97eb0a62e7638ee84d980
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        name: manager
+        ports:
+        - containerPort: 9443
+          name: webhook-server
+          protocol: TCP
+        - containerPort: 8081
+          name: probes
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /etc/ssl/certs/ca-custom-bundle.crt
+          name: trusted-ca
+          readOnly: true
+          subPath: ca-bundle.crt
+        - mountPath: /tmp/k8s-webhook-server/serving-certs
+          name: cert
+          readOnly: true
+        - mountPath: /tmp/k8s-metrics-server/serving-certs
+          name: metrics-certs
+          readOnly: true
+      securityContext:
+        runAsNonRoot: true
+      serviceAccountName: integration-service-controller-manager
+      terminationGracePeriodSeconds: 10
+      volumes:
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt
+          name: trusted-ca
+          optional: true
+        name: trusted-ca
+      - name: cert
+        secret:
+          defaultMode: 420
+          secretName: webhook-server-cert
+      - name: metrics-certs
+        secret:
+          items:
+          - key: tls.crt
+            path: tls.crt
+          - key: tls.key
+            path: tls.key
+          optional: false
+          secretName: metrics-server-cert
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: integration-service-snapshot-garbage-collector
+  namespace: integration-service
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+          - command:
+            - /snapshotgc
+            - --zap-log-level=debug
+            - --pr-snapshots-to-keep=70
+            - --non-pr-snapshots-to-keep=640
+            image: quay.io/konflux-ci/integration-service:7fec046b688788c42ef97eb0a62e7638ee84d980
+            imagePullPolicy: Always
+            name: test-gc
+            resources:
+              limits:
+                cpu: 1000m
+                memory: 2000Mi
+              requests:
+                cpu: 1000m
+                memory: 2000Mi
+            securityContext:
+              readOnlyRootFilesystem: true
+              runAsNonRoot: true
+          restartPolicy: Never
+          serviceAccountName: integration-service-snapshot-garbage-collector
+  schedule: 0 */6 * * *
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/component: certificate
+    app.kubernetes.io/instance: metrics-certs
+    app.kubernetes.io/name: metrics-certificate
+  name: metrics-certs
+  namespace: integration-service
+spec:
+  dnsNames:
+  - integration-service-controller-manager-metrics-service.integration-service.svc
+  - integration-service-controller-manager-metrics-service.integration-service.svc.cluster.local
+  duration: 2160h
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: konflux-issuer
+  renewBefore: 720h
+  secretName: metrics-server-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/component: certificate
+    app.kubernetes.io/instance: serving-cert
+    app.kubernetes.io/name: certificate
+  name: serving-cert
+  namespace: integration-service
+spec:
+  dnsNames:
+  - integration-service-webhook-service.integration-service.svc
+  - integration-service-webhook-service.integration-service.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: selfsigned-issuer
+  secretName: webhook-server-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  labels:
+    app.kubernetes.io/component: certificate
+    app.kubernetes.io/instance: serving-cert
+    app.kubernetes.io/name: certificate
+  name: selfsigned-issuer
+  namespace: integration-service
+spec:
+  selfSigned: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: integration-service
+  namespace: integration-service
+spec:
+  endpoints:
+  - bearerTokenSecret:
+      key: token
+      name: prometheus-scrape-token
+    interval: 15s
+    path: /metrics
+    port: https
+    scheme: https
+    tlsConfig:
+      ca:
+        secret:
+          key: ca.crt
+          name: metrics-server-cert
+      insecureSkipVerify: false
+      serverName: integration-service-controller-manager-metrics-service.integration-service.svc
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+  name: integration-service-mutating-webhook-configuration
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /mutate-appstudio-redhat-com-v1beta2-integrationtestscenario
+  failurePolicy: Ignore
+  name: dintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - appstudio.redhat.com
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /mutate-appstudio-redhat-com-v1alpha1-snapshot
+  failurePolicy: Ignore
+  name: vsnapshot.kb.io
+  rules:
+  - apiGroups:
+    - appstudio.redhat.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - snapshots
+  sideEffects: None
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+  name: integration-service-validating-webhook-configuration
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /validate-konflux-ci-dev-v1beta2-nudgeconfig
+  failurePolicy: Fail
+  name: vnudgeconfig.kb.io
+  namespaceSelector:
+    matchExpressions:
+    - key: kubernetes.io/metadata.name
+      operator: NotIn
+      values:
+      - kube-system
+      - kube-public
+      - kube-node-lease
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - nudgeconfigs
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /validate-konflux-ci-dev-v1beta2-componentgroup
+  failurePolicy: Fail
+  name: vcomponentgroup.kb.io
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - componentgroups
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /validate-appstudio-redhat-com-v1beta2-integrationtestscenario
+  failurePolicy: Fail
+  name: vintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - appstudio.redhat.com
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /validate-appstudio-redhat-com-v1alpha1-snapshot
+  failurePolicy: Fail
+  name: vsnapshot.kb.io
+  rules:
+  - apiGroups:
+    - appstudio.redhat.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - snapshots
+  sideEffects: None

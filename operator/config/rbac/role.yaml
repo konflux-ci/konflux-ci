@@ -1,0 +1,732 @@
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: manager-role
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  - secrets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
+  - namespaces
+  - serviceaccounts
+  - services
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - ""
+  resourceNames:
+  - metrics-server-cert
+  resources:
+  - secrets
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts/token
+  verbs:
+  - create
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - integration-service-mutating-webhook-configuration
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - release-service-mutating-webhook-configuration
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resources:
+  - mutatingwebhookconfigurations
+  - validatingwebhookconfigurations
+  verbs:
+  - create
+  - list
+  - watch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - integration-service-validating-webhook-configuration
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - release-service-validating-webhook-configuration
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - apiextensions.k8s.io
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - enterprisecontractpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - releaseserviceconfigs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - batch
+  resources:
+  - cronjobs
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - cert-manager.io
+  resources:
+  - certificates
+  - clusterissuers
+  - issuers
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - config.openshift.io
+  resources:
+  - clusterversions
+  - ingresses
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - console.openshift.io
+  resources:
+  - consolelinks
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - console.openshift.io
+  resources:
+  - consoleyamlsamples
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - dex.coreos.com
+  resources:
+  - '*'
+  verbs:
+  - '*'
+- apiGroups:
+  - konflux.konflux-ci.dev
+  resources:
+  - konfluxapplicationapis
+  - konfluxbuildservices
+  - konfluxcertmanagers
+  - konfluxclis
+  - konfluxdefaulttenants
+  - konfluxenterprisecontracts
+  - konfluxes
+  - konfluximagecontrollers
+  - konfluxinfoes
+  - konfluxintegrationservices
+  - konfluxinternalregistries
+  - konfluxnamespacelisters
+  - konfluxrbacs
+  - konfluxreleaseservices
+  - konfluxsegmentbridges
+  - konfluxuis
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - konflux.konflux-ci.dev
+  resources:
+  - konfluxapplicationapis/finalizers
+  - konfluxbuildservices/finalizers
+  - konfluxcertmanagers/finalizers
+  - konfluxclis/finalizers
+  - konfluxdefaulttenants/finalizers
+  - konfluxenterprisecontracts/finalizers
+  - konfluxes/finalizers
+  - konfluximagecontrollers/finalizers
+  - konfluxinfoes/finalizers
+  - konfluxintegrationservices/finalizers
+  - konfluxinternalregistries/finalizers
+  - konfluxnamespacelisters/finalizers
+  - konfluxrbacs/finalizers
+  - konfluxreleaseservices/finalizers
+  - konfluxsegmentbridges/finalizers
+  - konfluxuis/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - konflux.konflux-ci.dev
+  resources:
+  - konfluxapplicationapis/status
+  - konfluxbuildservices/status
+  - konfluxcertmanagers/status
+  - konfluxclis/status
+  - konfluxdefaulttenants/status
+  - konfluxenterprisecontracts/status
+  - konfluxes/status
+  - konfluximagecontrollers/status
+  - konfluxinfoes/status
+  - konfluxintegrationservices/status
+  - konfluxinternalregistries/status
+  - konfluxnamespacelisters/status
+  - konfluxrbacs/status
+  - konfluxreleaseservices/status
+  - konfluxsegmentbridges/status
+  - konfluxuis/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - monitoring.coreos.com
+  resources:
+  - servicemonitors
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - monitoring.coreos.com
+  resourceNames:
+  - controller-manager-metrics-monitor
+  resources:
+  - servicemonitors
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - ingresses
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - networking.k8s.io
+  resources:
+  - networkpolicies
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - build-pipeline-runner-rolebinding
+  - build-service-manager-rolebinding
+  - build-service-metrics-auth-rolebinding
+  - prometheus-build-service-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - dex
+  - konflux-proxy
+  - konflux-proxy-namespace-lister
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - image-controller-manager-rolebinding
+  - image-controller-metrics-auth-rolebinding
+  - prometheus-image-controller-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - integration-service-manager-rolebinding
+  - integration-service-metrics-auth-rolebinding
+  - integration-service-snapshot-garbage-collector
+  - integration-service-tekton-role-binding
+  - prometheus-integration-service-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-operator-prometheus-konflux-operator-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - namespace-lister-authorizer
+  - namespace-lister-metrics-auth-rolebinding
+  - prometheus-namespace-lister-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - prometheus-release-service-metrics-reader
+  - release-service-application-role-binding
+  - release-service-component-role-binding
+  - release-service-environment-role-binding
+  - release-service-manager-rolebinding
+  - release-service-metrics-auth-rolebinding
+  - release-service-release-role-binding
+  - release-service-releaseplan-role-binding
+  - release-service-releaseplanadmission-role-binding
+  - release-service-snapshot-role-binding
+  - release-service-snapshotenvironmentbinding-role-binding
+  - release-service-tekton-role-binding
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - segment-bridge
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  - clusterroles
+  - rolebindings
+  - roles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - appstudio-pipelines-runner
+  - build-service-manager-role
+  - build-service-metrics-auth-role
+  - build-service-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - dex
+  - konflux-proxy
+  - konflux-proxy-namespace-lister
+  - konflux-ui-proxy-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - enterprisecontract-configmap-viewer-role
+  - enterprisecontractpolicy-editor-role
+  - enterprisecontractpolicy-viewer-role
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - image-controller-imagerepository-editor-role
+  - image-controller-imagerepository-viewer-role
+  - image-controller-manager-role
+  - image-controller-metrics-auth-role
+  - image-controller-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - integration-service-componentgroup-admin-role
+  - integration-service-componentgroup-editor-role
+  - integration-service-componentgroup-viewer-role
+  - integration-service-integrationtestscenario-admin-role
+  - integration-service-integrationtestscenario-editor-role
+  - integration-service-integrationtestscenario-viewer-role
+  - integration-service-manager-role
+  - integration-service-metrics-auth-role
+  - integration-service-metrics-reader
+  - integration-service-nudgeconfig-admin-role
+  - integration-service-nudgeconfig-editor-role
+  - integration-service-nudgeconfig-viewer-role
+  - integration-service-snapshot-garbage-collector
+  - integration-service-tekton-editor-role
+  - konflux-integration-runner
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-admin-user-actions-batch
+  - konflux-admin-user-actions-core
+  - konflux-admin-user-actions-extra
+  - konflux-builder-bot-actions
+  - konflux-contributor-user-actions-core
+  - konflux-contributor-user-actions-extra
+  - konflux-kueue-visibility
+  - konflux-maintainer-user-actions-core
+  - konflux-maintainer-user-actions-extra
+  - konflux-releaser-bot-actions
+  - konflux-self-access-reviewer
+  - konflux-viewer-user-actions-core
+  - konflux-viewer-user-actions-extra
+  resources:
+  - clusterroles
+  verbs:
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-integration-runner
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-maintainer-user-actions
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-operator-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - namespace-lister-authorizer
+  - namespace-lister-metrics-auth-role
+  - namespace-lister-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - release-pipeline-resource-role
+  - release-pipeline-resource-role-core
+  - release-service-application-role
+  - release-service-component-role
+  - release-service-environment-viewer-role
+  - release-service-manager-role
+  - release-service-metrics-auth-role
+  - release-service-metrics-reader
+  - release-service-release-editor-role
+  - release-service-release-viewer-role
+  - release-service-releaseplan-editor-role
+  - release-service-releaseplan-viewer-role
+  - release-service-releaseplanadmission-editor-role
+  - release-service-releaseplanadmission-viewer-role
+  - release-service-snapshot-editor-role
+  - release-service-snapshot-viewer-role
+  - release-service-snapshotenvironmentbinding-editor-role
+  - release-service-tekton-role
+  - releaseserviceconfig-role
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - segment-bridge
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - build-pipeline-config-read-only-binding
+  - build-service-leader-election-rolebinding
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - image-controller-leader-election-rolebinding
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - integration-service-leader-election-rolebinding
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-cli-configmaps-read-binding
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - public-ec-cm
+  - public-ecp
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - release-service-leader-election-rolebinding
+  - releaseserviceconfigs-rolebinding
+  resources:
+  - rolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - build-service-leader-election-role
+  resources:
+  - roles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - image-controller-leader-election-role
+  resources:
+  - roles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - integration-service-leader-election-role
+  resources:
+  - roles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-cli-configmaps-read
+  resources:
+  - roles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - release-service-leader-election-role
+  resources:
+  - roles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - security.openshift.io
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - create
+  - list
+  - watch
+- apiGroups:
+  - security.openshift.io
+  resourceNames:
+  - appstudio-pipelines-scc
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - trust.cert-manager.io
+  resources:
+  - bundles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - watch

@@ -1,0 +1,14 @@
+# Title: Konflux Enterprise Contract Configuration
+# Description: KonfluxEnterpriseContract configuration for enterprise contract policies
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: KonfluxEnterpriseContract
+metadata:
+  labels:
+    app.kubernetes.io/name: konflux-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: konflux-enterprise-contract
+# To skip deployment of EnterpriseContractPolicy resources (users manage policies externally),
+# replace "spec: {}" with:
+#   spec:
+#     skipPolicies: true
+spec: {}

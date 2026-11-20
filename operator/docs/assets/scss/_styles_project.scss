@@ -1,0 +1,141 @@
+// Custom styles for Konflux Operator documentation
+
+// Hide search bar from the top navbar; search is available in the sidebar only
+.td-navbar .td-search {
+  display: none;
+}
+
+// Search result snippet – highlight matched terms
+.td-offline-search-results {
+  mark {
+    background-color: #fff176;
+    color: inherit;
+    padding: 0 2px;
+    border-radius: 2px;
+  }
+
+  [data-bs-theme="dark"] & mark,
+  .td-body[data-bs-theme="dark"] & mark {
+    background-color: #5a4a00;
+    color: #fff176;
+  }
+}
+
+// Logo styling - override fixed SVG dimensions for responsive display
+.td-navbar {
+  .navbar-brand {
+    svg,
+    .navbar-brand__logo {
+      height: 3rem;        // Set preferred height (32px)
+      width: auto;         // Maintain aspect ratio
+      max-width: 200px;    // Optional: limit maximum width
+      margin-right: 0.5rem; // Spacing between logo and text
+
+      // Override fixed width/height attributes from SVG
+      &[width],
+      &[height] {
+        width: auto !important;
+        height: 2rem !important;
+      }
+    }
+  }
+}
+
+// Dark mode: fix code block readability.
+//
+// Hugo's Chroma highlighter bakes a light background (background-color:#f7f7f7)
+// as an inline style on every <pre> tag. In dark mode the page background turns
+// dark but the code block stays light, so plain text nodes (no explicit color
+// span) inherit the dark-mode body color (near-white) and become invisible on
+// the light code-block background. The fix below sets a visible dark base color
+// on the <code> element for each language; spans that already carry explicit
+// inline color attributes are left untouched (their inline styles win the
+// cascade naturally, but we re-assert them with !important as a safety net).
+[data-bs-theme="dark"] {
+  .td-content {
+
+    // ── YAML blocks ────────────────────────────────────────────────────────
+    code.language-yaml,
+    code[data-lang="yaml"],
+    .highlight code.language-yaml,
+    .highlight code[data-lang="yaml"],
+    pre code.language-yaml,
+    pre code[data-lang="yaml"] {
+      color: #0a3069 !important; // base color for unclassified value text
+
+      span[style*="color:#0550ae"],
+      span[style*="color: #0550ae"] {
+        color: #0550ae !important; // keys
+      }
+
+      span[style*="color:#1f2328"],
+      span[style*="color: #1f2328"] {
+        color: #1f2328 !important; // colons / syntax
+      }
+
+      span[style*="color:#57606a"],
+      span[style*="color: #57606a"] {
+        color: #57606a !important; // comments
+      }
+
+      span[style*="color:#fff"],
+      span[style*="color: #fff"],
+      span[style*="color:#ffffff"],
+      span[style*="color: #ffffff"] {
+        color: #fff !important; // whitespace spans
+      }
+    }
+
+    // ── Bash blocks ─────────────────────────────────────────────────────────
+    code.language-bash,
+    code[data-lang="bash"],
+    .highlight code.language-bash,
+    .highlight code[data-lang="bash"],
+    pre code.language-bash,
+    pre code[data-lang="bash"] {
+      color: #1f2328 !important; // base color for unclassified command/argument text
+
+      span[style*="color:#0550ae"],
+      span[style*="color: #0550ae"] {
+        color: #0550ae !important; // operators / equals signs
+      }
+
+      span[style*="color:#0a3069"],
+      span[style*="color: #0a3069"] {
+        color: #0a3069 !important; // strings / line continuations
+      }
+
+      span[style*="color:#6639ba"],
+      span[style*="color: #6639ba"] {
+        color: #6639ba !important; // builtins (e.g. wait)
+      }
+
+      span[style*="color:#953800"],
+      span[style*="color: #953800"] {
+        color: #953800 !important; // variables (e.g. $NS, $condition)
+      }
+
+      span[style*="color:#cf222e"],
+      span[style*="color: #cf222e"] {
+        color: #cf222e !important; // keywords (for, do, done, if)
+      }
+
+      span[style*="color:#1f2328"],
+      span[style*="color: #1f2328"] {
+        color: #1f2328 !important; // punctuation / semicolons
+      }
+
+      span[style*="color:#57606a"],
+      span[style*="color: #57606a"] {
+        color: #57606a !important; // comments
+      }
+
+      span[style*="color:#fff"],
+      span[style*="color: #fff"],
+      span[style*="color:#ffffff"],
+      span[style*="color: #ffffff"] {
+        color: #fff !important; // whitespace spans
+      }
+    }
+  }
+}

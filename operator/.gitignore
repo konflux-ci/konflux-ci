@@ -1,0 +1,49 @@
+# Binaries for programs and plugins
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+bin/*
+Dockerfile.cross
+
+# Operator SDK generated files
+bundle/
+bundle.Dockerfile
+
+# Test binary, built with `go test -c`
+*.test
+
+# Output of the go coverage tool, specifically when used with LiteIDE
+*.out
+
+# Go workspace file
+go.work
+
+# Kubernetes Generated files - skip generated files, except for vendored files
+!vendor/**/zz_generated.*
+
+# editor and IDE paraphernalia
+.idea
+.vscode
+*.swp
+*.swo
+*~
+
+# Hugo build output and artifacts
+docs/public/
+docs/resources/_gen/
+docs/.hugo_build.lock
+
+# Generated documentation files
+docs/content/docs/reference/*.md
+!docs/content/docs/reference/_index.md
+docs/content/docs/examples.md
+docs/static/llms.txt
+
+# Temporary assets (if any)
+docs/assets/icons/*
+!docs/assets/icons/logo.svg
+
+# Node.js dependencies
+docs/node_modules/

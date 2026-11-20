@@ -1,0 +1,186 @@
+# Title: Konflux UI Configuration
+# Description: KonfluxUI configuration with ingress, proxy, and dex settings
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: KonfluxUI
+metadata:
+  labels:
+    app.kubernetes.io/name: konflux-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: konflux-ui
+spec:
+  # Ingress configuration
+  ingress:
+    enabled: true
+    ingressClassName: "nginx"
+    fqdn: "konflux-ui.example.com"
+    # Or on OpenShift, set a short label instead of the full name:
+    # hostname: konflux-ui
+    annotations:
+      cert-manager.io/cluster-issuer: "letsencrypt-prod"
+      nginx.ingress.kubernetes.io/ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+      nginx.ingress.kubernetes.io/proxy-body-size: "10m"
+    tlsSecretName: "konflux-ui-tls"
+
+  # Frontend runtime configuration (injected as window.KONFLUX_RUNTIME properties)
+  runtimeConfig:
+    chatBot:
+      enabled: false
+    monitoring:
+      enabled: true
+      dsn: "https://example@sentry.io/123456"
+      environment: "staging"
+      cluster: "stone-stage-p01"
+      sampleRateErrors: "1.0"
+
+  # Proxy deployment configuration
+  proxy:
+    replicas: 3
+    # Core Tekton Results backend (enabled by default via DNS discovery at proxy init).
+    # Set hostname to pin the Results API service and avoid init-time DNS probing.
+    # tektonResults:
+    #   hostname: tekton-results-api-service.openshift-pipelines.svc.cluster.local
+    # Optional plugin endpoints proxied by the UI reverse proxy
+    endpoints:
+      kite:
+        enabled: true
+        # hostname: "custom-kite.namespace.svc.cluster.local"  # optional override
+      kubearchive:
+        enabled: true
+        # hostname: "kubearchive-api-server.product-kubearchive.svc.cluster.local"
+      watson: {}
+        # To enable Watson chatbot, set:
+        # enabled: true
+        # hostname: "api.us-east.assistant.watson.cloud.ibm.com"
+        # secretName: "watson-config"  # Secret with API_KEY; required when enabled
+    reverseProxy:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+    oauth2Proxy:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 128Mi
+        limits:
+          cpu: 200m
+          memory: 256Mi
+      env:
+        - name: OAUTH2_PROXY_PROVIDER
+          value: "oidc"
+        - name: OAUTH2_PROXY_OIDC_ISSUER_URL
+          value: "https://dex.example.com/idp/"
+        - name: OAUTH2_PROXY_CLIENT_ID
+          value: "oauth2-proxy"
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy-secret
+              key: client-secret
+
+  # Dex deployment configuration
+  dex:
+    replicas: 2
+    dex:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 256Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      env:
+        - name: DEX_LOG_LEVEL
+          value: "debug"
+        - name: DEX_STORAGE_TYPE
+          value: "kubernetes"
+    config:
+      hostname: "dex.example.com"
+      port: "9443"
+      enablePasswordDB: true
+      passwordConnector: "local"
+      configureLoginWithOpenShift: true
+      connectors:
+        - type: "github"
+          id: "github"
+          name: "GitHub"
+          config:
+            clientID: "$GITHUB_CLIENT_ID"
+            clientSecret: "$GITHUB_CLIENT_SECRET"
+            redirectURI: "https://dex.example.com/idp/callback"
+            orgs:
+              - name: "my-org"
+                teams:
+                  - "developers"
+                  - "admins"
+              - name: "another-org"
+                teams:
+                  - "contributors"
+        - type: "oidc"
+          id: "google"
+          name: "Google"
+          config:
+            clientID: "$GOOGLE_CLIENT_ID"
+            clientSecret: "$GOOGLE_CLIENT_SECRET"
+            redirectURI: "https://dex.example.com/idp/callback"
+            issuer: "https://accounts.google.com"
+            groups:
+              - "admin@example.com"
+        - type: "ldap"
+          id: "ldap"
+          name: "LDAP"
+          config:
+            host: "ldap.example.com:636"
+            bindDN: "cn=admin,dc=example,dc=com"
+            bindPW: "$LDAP_BIND_PASSWORD"
+            userSearch:
+              baseDN: "ou=Users,dc=example,dc=com"
+              filter: "(objectClass=person)"
+              username: "uid"
+              idAttr: "uid"
+              emailAttr: "mail"
+              nameAttr: "cn"
+            groupSearch:
+              baseDN: "ou=Groups,dc=example,dc=com"
+              filter: "(objectClass=groupOfNames)"
+              nameAttr: "cn"
+              userMatchers:
+                - userAttr: "DN"
+                  groupAttr: "member"
+      # staticPasswords is a local user database, intended for development and
+      # testing only. Prefer an OIDC connector (above) for any real deployment.
+      #
+      # Every "hash" below is the placeholder literal REDACTED, not a credential.
+      # This sample is illustrative and is not applied by any script; as written it
+      # cannot authenticate anyone. To use it, replace each placeholder with a real
+      # bcrypt hash, for example:
+      #   echo <password> | htpasswd -BinC 10 <user> | cut -d: -f2
+      staticPasswords:
+        - email: "user1@konflux.dev"
+          # Placeholder, not a bcrypt hash. Replace before use.
+          hash: REDACTED
+          username: "user1"
+          userID: "7138d2fe-724e-4e86-af8a-db7c4b080e20"
+          groups:
+            - "konflux-users"
+            - "team-alpha"
+        - email: "user2@konflux.dev"
+          # Placeholder, not a bcrypt hash. Replace before use.
+          hash: REDACTED
+          username: "user2"
+          userID: "ea8e8ee1-2283-4e03-83d4-b00f8b821b64"
+          groups:
+            - "konflux-users"
+            - "team-beta"
+        - email: "admin@konflux.dev"
+          # Placeholder, not a bcrypt hash. Replace before use.
+          hash: REDACTED
+          username: "admin"
+          userID: "admin-12345-67890-abcdef"
+          groups:
+            - "konflux-users"
+            - "konflux-admins"

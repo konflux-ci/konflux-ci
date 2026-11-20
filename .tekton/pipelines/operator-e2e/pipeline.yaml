@@ -1,0 +1,466 @@
+# Kind on IBM VSI (tekton-integration-catalog) -> clone inside deploy/e2e Tasks -> operator E2E
+# (overrides optional) -> deprovision.
+#
+# The deploy Task builds and runs bin/manager in-process
+# (no operator image). This pipeline intentionally does not support local image-based
+# operator install to keep the first upstream iteration minimal.
+#
+# No Pipeline workspaces: deploy-konflux and konflux-e2e-tests clone konflux-ci into a Task emptyDir.
+#
+# Input modes:
+# - PAC / direct PipelineRun: leave SNAPSHOT empty; git-url, revision, overrides-yaml,
+#   konflux-cr-configmap / konflux-cr-relative-path drive deploy CR apply.
+# - IntegrationTestScenario: set SNAPSHOT (JSON); test-metadata supplies git-url and
+#   git-revision for clone inside tasks. Git taskRef for deploy/e2e Task YAML uses fixed
+#   konflux-ci + main (Tekton does not substitute task results in remote Task resolver params).
+#   PR authors may temporarily set ITS taskRef revision to a branch/SHA for validation; revert
+#   to main before merge. See .tekton/pipelines/operator-e2e/README.md § Verifying task or pipeline changes.
+# - overrides-yaml examples:
+#   * PAC (from Pipelines as Code template values):
+#     ref: {{revision}}
+#     replacement: ...:on-pr-{{revision}}
+#   * ITS (from test-metadata results; use container-image for the snapshot component image —
+#     instrumented-container-image is only set for coverage-instrumented builds):
+#     ref: $(tasks.test-metadata.results.git-revision)
+#     replacement: $(tasks.test-metadata.results.container-image)
+#
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: operator-e2e-pipeline
+spec:
+  description: >-
+    Provision Kind on IBM VSI, clone konflux-ci inside Tasks, deploy Konflux to Ready (skip in-cluster Kind),
+    run e2e integration + conformance in a separate Task, then deprovision.
+  params:
+    - name: SNAPSHOT
+      type: string
+      description: >-
+        Snapshot JSON from IntegrationTestScenario. Empty: use git-url/revision params (PAC).
+      default: ""
+    - name: git-url
+      type: string
+      description: konflux-ci git URL (PAC / when SNAPSHOT is empty)
+      default: https://github.com/konflux-ci/konflux-ci.git
+    - name: revision
+      type: string
+      description: Git commit SHA, branch, or tag to test (PAC / when SNAPSHOT is empty)
+      default: main
+    - name: overrides-yaml
+      type: string
+      description: >-
+        Optional YAML consumed by operator/cmd/overrides (empty string to skip). Do not embed
+        secrets; pipeline params are persisted on PipelineRuns/TaskRuns and are not treated as confidential.
+      default: ""
+      # default: |
+      #   # Pipelines as Code example (when triggered inside a PR by PAC):
+      #   - name: segment-bridge
+      #     git:
+      #       - sourceRepo: konflux-ci/segment-bridge
+      #         remote:
+      #           repo: https://github.com/konflux-ci/segment-bridge
+      #           ref: {{revision}}
+      #     images:
+      #       - orig: quay.io/konflux-ci/segment-bridge
+      #         replacement: quay.io/redhat-user-workloads/konflux-vanguard-tenant/segment-bridge/segment-bridge:on-pr-{{revision}}
+      #
+      #   # IntegrationTestScenario example (values from test-metadata results):
+      #   - name: release-service
+      #     git:
+      #       - sourceRepo: konflux-ci/release-service
+      #         remote:
+      #           repo: $(tasks.test-metadata.results.git-url)
+      #           ref: $(tasks.test-metadata.results.git-revision)
+      #     images:
+      #       - orig: quay.io/konflux-ci/release-service
+      #         replacement: $(tasks.test-metadata.results.container-image)
+    - name: konflux-cr-configmap
+      type: string
+      description: >-
+        Optional ConfigMap name in the PipelineRun namespace; when present, its key overrides
+        konflux-cr-relative-path. Missing ConfigMap is allowed (optional ref in deploy task).
+      default: konflux-deploy-cr
+    - name: konflux-cr-configmap-key
+      type: string
+      description: Data key in konflux-cr-configmap that holds the Konflux CR YAML.
+      default: konflux-cr.yaml
+    - name: konflux-cr-relative-path
+      type: string
+      description: >-
+        Path to Konflux CR YAML relative to the konflux-ci repository root when the ConfigMap is
+        absent or the key is unset.
+      default: operator/config/samples/konflux-e2e.yaml
+    - name: konflux-ready-timeout
+      type: string
+      default: "30m"
+    - name: oci-container-repo
+      type: string
+      description: >-
+        OCI registry/repo prefix for kind-ibm provision/deprovision artifacts (logs/state); no tag
+        suffix (PipelineRun name is appended). Must be set by the PipelineRun.
+    - name: oci-container-repo-credentials-secret
+      type: string
+      description: >-
+        Name of a Secret in the PipelineRun namespace with registry credentials for the
+        oci-container-repo prefix (kind-ibm oci-credentials for artifact push/pull). Must be set by the PipelineRun.
+    - name: ibmcloud-credentials-secret
+      type: string
+      description: IBM Cloud API and COS HMAC credentials Secret name.
+      default: ibmcloud-mapt-credentials
+    - name: region
+      type: string
+      description: IBM Cloud region in which to provision the VSI.
+      default: us-south
+    - name: zone
+      type: string
+      description: IBM Cloud zone in which to provision the VSI.
+      default: us-south-2
+    - name: release-ta-oci-storage
+      type: string
+      description: Optional OCI ref for conformance trusted-artifacts
+      default: ""
+    - name: integration-go-test-extra-args
+      type: string
+      description: >-
+        Optional extra arguments appended to integration "go test . ./pkg/..." (space-separated).
+        Empty keeps the default test invocation.
+      default: ""
+    - name: conformance-go-test-extra-args
+      type: string
+      description: >-
+        Optional extra arguments appended to conformance go test after fixed Ginkgo flags
+        (e.g. -ginkgo.focus=Name).
+      default: ""
+    - name: conformance-image
+      type: string
+      description: >-
+        Optional conformance test image reference. When set, the e2e conformance step runs
+        the pre-built image as a Kubernetes pod with credentials injected, instead of
+        compiling from source.
+      default: ""
+    - name: release-pipeline-timeout
+      type: string
+      description: >-
+        Per-attempt wait for the managed release PipelineRun in conformance
+        (E2E_RELEASE_PIPELINE_TIMEOUT). Default is higher than local/GHA (15m) for Kind on IBM.
+      default: "30m"
+    - name: conformance-test-timeout
+      type: string
+      description: >-
+        Conformance suite wall-clock ceiling (E2E_CONFORMANCE_TEST_TIMEOUT / go test -timeout).
+        Default is higher than local/GHA (45m) so it covers the longer release wait on Kind.
+      default: "75m"
+    - name: catalog-url
+      type: string
+      default: https://github.com/konflux-ci/tekton-integration-catalog.git
+    - name: catalog-revision
+      type: string
+      description: >-
+        Pinned commit of tekton-integration-catalog for kind-ibm and other catalog tasks (bump when upgrading tasks).
+      # renovate: datasource=git-refs depName=https://github.com/konflux-ci/tekton-integration-catalog
+      default: 2d0243d6b0ad1e6f48a2eadd7c5cc41c39b8b52f
+  tasks:
+    # IBM VSI instance names are limited to 40 characters. PipelineRun names are
+    # too long and PR numbers can collide across repositories, so derive a short
+    # run-unique ID from the PipelineRun UID and reuse it for provision/deprovision.
+    - name: generate-cluster-id
+      taskSpec:
+        results:
+          - name: cluster-id
+            description: Short globally unique IBM-safe cluster identifier.
+        steps:
+          - name: hash-pipeline-run-uid
+            image: registry.access.redhat.com/ubi10/go-toolset@sha256:05f3da136a4dbe077f30606e2e53a4f5cab185989c98309823ea06a9a1c52a50
+            script: |
+              #!/usr/bin/env bash
+              set -o errexit -o nounset -o pipefail
+              suffix="$(printf '%s' '$(context.pipelineRun.uid)' | sha256sum | cut -c1-16)"
+              printf 'ibm-%s' "${suffix}" > "$(results.cluster-id.path)"
+    - name: test-metadata
+      when:
+        - input: $(params.SNAPSHOT)
+          operator: notin
+          values: [""]
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: $(params.catalog-url)
+          - name: revision
+            value: $(params.catalog-revision)
+          - name: pathInRepo
+            value: tasks/test-metadata/0.4/test-metadata.yaml
+      params:
+        - name: SNAPSHOT
+          value: $(params.SNAPSHOT)
+    - name: provision-kind-cluster
+      runAfter:
+        - generate-cluster-id
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: $(params.catalog-url)
+          - name: revision
+            value: $(params.catalog-revision)
+          - name: pathInRepo
+            value: tasks/mapt-oci/kind-ibm-provision/0.3/kind-ibm-provision.yaml
+      params:
+        - name: secret-ibmcloud-credentials
+          value: $(params.ibmcloud-credentials-secret)
+        - name: catalog-url
+          value: $(params.catalog-url)
+        - name: catalog-revision
+          value: $(params.catalog-revision)
+        - name: cluster-access-secret-name
+          value: kfg-$(context.pipelineRun.name)
+        - name: id
+          value: $(tasks.generate-cluster-id.results.cluster-id)
+        - name: tags
+          value: owner=konflux-ci,project=konflux-ci,created-by=operator-e2e-pipeline,component=konflux-operator
+        - name: debug
+          value: "false"
+        - name: ownerKind
+          value: PipelineRun
+        - name: ownerName
+          value: $(context.pipelineRun.name)
+        - name: ownerUid
+          value: $(context.pipelineRun.uid)
+        - name: oci-ref
+          value: $(params.oci-container-repo):$(context.pipelineRun.name)
+        - name: oci-credentials
+          value: $(params.oci-container-repo-credentials-secret)
+        - name: extra-port-mappings
+          value: '[{"containerPort":30012,"hostPort":8180,"protocol":"TCP"}]'
+        - name: region
+          value: $(params.region)
+        - name: zone
+          value: $(params.zone)
+        - name: backed-url
+          value: s3://konflux-mapt-state/mapt/kind/$(tasks.generate-cluster-id.results.cluster-id)
+        - name: compute-sizes
+          value: cxf-24x48
+        # Override catalog default v1.34. mapt v0.14.5 maps v1.37 → Kind 0.33
+        # (same as GHA); K8s ≥1.36 enables MutatingAdmissionPolicy for Tekton
+        # TaskRun request shrinking in deploy-deps.sh.
+        - name: version
+          value: v1.37
+        - name: harden-control-plane
+          value: "true"
+        - name: apiserver-cpu
+          value: "1500m"
+        - name: apiserver-memory
+          value: "3Gi"
+        - name: apiserver-max-inflight
+          value: "400"
+        - name: apiserver-max-mutating-inflight
+          value: "200"
+        - name: controller-manager-cpu
+          value: "1000m"
+        - name: controller-manager-memory
+          value: "2Gi"
+        - name: scheduler-cpu
+          value: "500m"
+        - name: scheduler-memory
+          value: "1Gi"
+        - name: etcd-cpu
+          value: "2000m"
+        - name: etcd-memory
+          value: "4Gi"
+        - name: containerd-memory-min
+          value: "4G"
+        - name: containerd-gomaxprocs
+          value: "6"
+        - name: containerd-gomemlimit
+          value: "8GiB"
+        - name: containerd-max-concurrent-downloads
+          value: "30"
+        - name: max-pods
+          value: "250"
+        - name: max-parallel-image-pulls
+          value: "10"
+        - name: coredns-replicas
+          value: "2"
+    - name: deploy-konflux-pac
+      runAfter:
+        - provision-kind-cluster
+      when:
+        - input: $(params.SNAPSHOT)
+          operator: in
+          values: [""]
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: $(params.git-url)
+          - name: revision
+            value: $(params.revision)
+          - name: pathInRepo
+            value: .tekton/tasks/deploy-konflux/task.yaml
+      params:
+        - name: git-url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.revision)
+        - name: cluster-access-secret
+          value: kfg-$(context.pipelineRun.name)
+        - name: overrides-yaml
+          value: $(params.overrides-yaml)
+        - name: konflux-cr-configmap
+          value: $(params.konflux-cr-configmap)
+        - name: konflux-cr-configmap-key
+          value: $(params.konflux-cr-configmap-key)
+        - name: konflux-cr-relative-path
+          value: $(params.konflux-cr-relative-path)
+        - name: konflux-ready-timeout
+          value: $(params.konflux-ready-timeout)
+        - name: oci-container-repo
+          value: $(params.oci-container-repo)
+        - name: oci-container-repo-credentials-secret
+          value: $(params.oci-container-repo-credentials-secret)
+        - name: pipeline-run-name
+          value: $(context.pipelineRun.name)
+    - name: deploy-konflux-its
+      runAfter:
+        - provision-kind-cluster
+        - test-metadata
+      when:
+        - input: $(params.SNAPSHOT)
+          operator: notin
+          values: [""]
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: https://github.com/konflux-ci/konflux-ci.git
+          - name: revision
+            value: main
+          - name: pathInRepo
+            value: .tekton/tasks/deploy-konflux/task.yaml
+      params:
+        - name: git-url
+          value: $(tasks.test-metadata.results.git-url)
+        - name: revision
+          value: $(tasks.test-metadata.results.git-revision)
+        - name: cluster-access-secret
+          value: kfg-$(context.pipelineRun.name)
+        - name: overrides-yaml
+          value: $(params.overrides-yaml)
+        - name: konflux-cr-configmap
+          value: $(params.konflux-cr-configmap)
+        - name: konflux-cr-configmap-key
+          value: $(params.konflux-cr-configmap-key)
+        - name: konflux-cr-relative-path
+          value: $(params.konflux-cr-relative-path)
+        - name: konflux-ready-timeout
+          value: $(params.konflux-ready-timeout)
+        - name: oci-container-repo
+          value: $(params.oci-container-repo)
+        - name: oci-container-repo-credentials-secret
+          value: $(params.oci-container-repo-credentials-secret)
+        - name: pipeline-run-name
+          value: $(context.pipelineRun.name)
+    - name: konflux-e2e-tests-pac
+      runAfter:
+        - deploy-konflux-pac
+      when:
+        - input: $(params.SNAPSHOT)
+          operator: in
+          values: [""]
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: $(params.git-url)
+          - name: revision
+            value: $(params.revision)
+          - name: pathInRepo
+            value: .tekton/tasks/konflux-e2e-tests/task.yaml
+      params:
+        - name: git-url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.revision)
+        - name: cluster-access-secret
+          value: kfg-$(context.pipelineRun.name)
+        - name: konflux-ready-timeout
+          value: $(params.konflux-ready-timeout)
+        - name: release-ta-oci-storage
+          value: $(params.release-ta-oci-storage)
+        - name: integration-go-test-extra-args
+          value: $(params.integration-go-test-extra-args)
+        - name: conformance-go-test-extra-args
+          value: $(params.conformance-go-test-extra-args)
+        - name: conformance-image
+          value: $(params.conformance-image)
+        - name: release-pipeline-timeout
+          value: $(params.release-pipeline-timeout)
+        - name: conformance-test-timeout
+          value: $(params.conformance-test-timeout)
+    - name: konflux-e2e-tests-its
+      runAfter:
+        - deploy-konflux-its
+      when:
+        - input: $(params.SNAPSHOT)
+          operator: notin
+          values: [""]
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: https://github.com/konflux-ci/konflux-ci.git
+          - name: revision
+            value: main
+          - name: pathInRepo
+            value: .tekton/tasks/konflux-e2e-tests/task.yaml
+      params:
+        - name: git-url
+          value: $(tasks.test-metadata.results.git-url)
+        - name: revision
+          value: $(tasks.test-metadata.results.git-revision)
+        - name: cluster-access-secret
+          value: kfg-$(context.pipelineRun.name)
+        - name: konflux-ready-timeout
+          value: $(params.konflux-ready-timeout)
+        - name: release-ta-oci-storage
+          value: $(params.release-ta-oci-storage)
+        - name: integration-go-test-extra-args
+          value: $(params.integration-go-test-extra-args)
+        - name: conformance-go-test-extra-args
+          value: $(params.conformance-go-test-extra-args)
+        - name: conformance-image
+          value: $(params.conformance-image)
+        - name: release-pipeline-timeout
+          value: $(params.release-pipeline-timeout)
+        - name: conformance-test-timeout
+          value: $(params.conformance-test-timeout)
+  finally:
+    - name: deprovision-kind-cluster
+      taskRef:
+        resolver: git
+        params:
+          - name: url
+            value: $(params.catalog-url)
+          - name: revision
+            value: $(params.catalog-revision)
+          - name: pathInRepo
+            value: tasks/mapt-oci/kind-ibm-deprovision/0.1/kind-ibm-deprovision.yaml
+      params:
+        - name: secret-ibmcloud-credentials
+          value: $(params.ibmcloud-credentials-secret)
+        - name: catalog-url
+          value: $(params.catalog-url)
+        - name: catalog-revision
+          value: $(params.catalog-revision)
+        - name: id
+          value: $(tasks.generate-cluster-id.results.cluster-id)
+        - name: region
+          value: $(params.region)
+        - name: backed-url
+          value: s3://konflux-mapt-state/mapt/kind/$(tasks.generate-cluster-id.results.cluster-id)
+        - name: cluster-access-secret
+          value: kfg-$(context.pipelineRun.name)
+        - name: oci-container
+          value: $(params.oci-container-repo):$(context.pipelineRun.name)
+        - name: oci-credentials
+          value: $(params.oci-container-repo-credentials-secret)

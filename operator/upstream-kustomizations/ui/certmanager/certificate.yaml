@@ -1,0 +1,80 @@
+---
+# Self-signed root CA for the konflux-ui namespace.
+# This is the trust anchor for the OpenShift Route's TLS re-encryption:
+# the Ingress annotation route.openshift.io/destination-ca-certificate-secret
+# points at this Secret. Because it is self-signed, tls.crt contains a
+# CA:TRUE cert that HAProxy can use as a root trust anchor without needing
+# any parent CA in the chain.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ui-ca
+spec:
+  isCA: true
+  commonName: ui-ca
+  secretName: ui-ca
+  # Keep the key stable across renewal. cert-manager does not reissue leaves
+  # when the CA key changes, and verifiers trust a copied ca.crt. renewBefore
+  # is the least life the live CA certificate is allowed to have, and it is
+  # longer than the pinned duration of every ui-ca-issuer certificate (2160h).
+  duration: 8760h
+  renewBefore: 4380h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Never
+  issuerRef:
+    name: konflux-bootstrap-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+# Namespace-scoped CA Issuer backed by the ui-ca Secret above.
+# Used to issue leaf certificates within the konflux-ui namespace.
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: ui-ca-issuer
+spec:
+  ca:
+    secretName: ui-ca
+---
+# Leaf certificate for the proxy's TLS serving endpoint (Caddy on port 9443).
+# Issued by the namespace CA Issuer so the CA chain stays within konflux-ui.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: serving-cert
+spec:
+  dnsNames:
+  # TODO: don't include localhost by default. make it configurable.
+  - localhost
+  - proxy.konflux-ui.svc
+  - proxy.konflux-ui.svc.cluster.local
+  # Pinned below ui-ca renewBefore (4380h); ca.crt is not refreshed when the CA renews.
+  duration: 2160h
+  renewBefore: 720h
+  issuerRef:
+    kind: Issuer
+    name: ui-ca-issuer
+  secretName: serving-cert
+---
+# Reference certificate whose sole purpose is to surface the cluster root CA
+# (from konflux-issuer / konflux-ca-secret) in this namespace. The proxy mounts
+# its ca.crt field to verify namespace-lister TLS, which is issued by
+# konflux-issuer.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cluster-root-ref
+spec:
+  commonName: cluster-root-ref
+  dnsNames:
+    - cluster-root-ref.konflux-ui.svc
+  secretName: cluster-root-ref
+  # Pinned below konflux-ca renewBefore (4380h); ca.crt is not refreshed when the CA renews.
+  duration: 2160h
+  renewBefore: 720h
+  issuerRef:
+    name: konflux-issuer
+    kind: ClusterIssuer
+    group: cert-manager.io

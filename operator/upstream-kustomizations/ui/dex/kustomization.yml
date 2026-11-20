@@ -1,0 +1,16 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+- dex.yaml
+
+images:
+  - name: quay.io/konflux-ci/dex
+    newName: quay.io/konflux-ci/dex
+    digest: sha256:3a4253c9e68c0ddcbd1203b18ec7e9d4773cd2801a514a6dacba15aeeba39e51
+
+configMapGenerator:
+- files:
+  - run-dex.sh
+  name: run-dex
+  options:
+    disableNameSuffixHash: false
