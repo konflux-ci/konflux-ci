@@ -41,6 +41,24 @@ func expectedImpersonateUser() string {
 	return userName
 }
 
+// proxyDoNoFollow returns the proxy's first response. Redirects are not followed,
+// so a later hop cannot satisfy an assertion about this response.
+func proxyDoNoFollow(method, path string, header http.Header) *http.Response {
+	GinkgoHelper()
+	request, err := http.NewRequest(method, proxyURL(path), nil)
+	Expect(err).NotTo(HaveOccurred())
+	for key, values := range header {
+		request.Header[key] = append([]string(nil), values...)
+	}
+	client := *proxyHTTPClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	response, err := client.Do(request)
+	Expect(err).NotTo(HaveOccurred())
+	return response
+}
+
 var _ = Describe("Test Proxy endpoints", func() {
 	DescribeTable("Test endpoints without token",
 		func(path string, expectedStatus int) {
@@ -58,6 +76,98 @@ var _ = Describe("Test Proxy endpoints", func() {
 		Entry("Applications", proxyUnauthenticatedAppStudioPath("applications"), 401),
 		Entry("Namespaces", "/api/k8s/api/v1/namespaces", 401),
 	)
+
+	Describe("Sec-Fetch-Site", func() {
+		const namespacesPath = "/api/k8s/api/v1/namespaces"
+
+		DescribeTable("rejects foreign-site authenticated actions",
+			func(method, path, site string, withBearer bool) {
+				header := http.Header{"Sec-Fetch-Site": []string{site}}
+				if withBearer {
+					token, err := ExtractToken(proxyClient)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(token).ToNot(BeEmpty())
+					header.Set("Authorization", "Bearer "+token)
+				}
+
+				response := proxyDoNoFollow(method, path, header)
+				defer response.Body.Close()
+				Expect(response.StatusCode).To(Equal(http.StatusForbidden))
+			},
+			Entry("same-site GET api", http.MethodGet, namespacesPath, "same-site", false),
+			Entry("same-site POST api", http.MethodPost, namespacesPath, "same-site", false),
+			Entry("same-site GET api with bearer", http.MethodGet, namespacesPath, "same-site", true),
+			Entry("cross-site GET api", http.MethodGet, namespacesPath, "cross-site", false),
+			Entry("cross-site POST api", http.MethodPost, namespacesPath, "cross-site", false),
+			Entry("cross-site GET api with bearer", http.MethodGet, namespacesPath, "cross-site", true),
+			Entry("same-site sign-out", http.MethodGet, "/oauth2/sign_out", "same-site", false),
+			Entry("cross-site sign-out", http.MethodGet, "/oauth2/sign_out", "cross-site", false),
+		)
+
+		DescribeTable("rejects foreign-site websocket upgrades",
+			func(site string) {
+				expectProxyWebSocketStatus(proxyTektonWSPath("pipelineruns")+"?watch=true", http.Header{
+					"Sec-Fetch-Site": []string{site},
+				}, http.StatusForbidden)
+			},
+			Entry("same-site", "same-site"),
+			Entry("cross-site", "cross-site"),
+		)
+
+		DescribeTable("allows same-origin and user-initiated API calls",
+			func(site string, withBearer bool, expected int) {
+				var token string
+				if withBearer {
+					var err error
+					token, err = ExtractToken(proxyClient)
+					Expect(err).NotTo(HaveOccurred())
+					Expect(token).ToNot(BeEmpty())
+				}
+				expectProxyGET(namespacesPath, func(req *http.Request) {
+					req.Header.Set("Sec-Fetch-Site", site)
+					if withBearer {
+						req.Header.Set("Authorization", "Bearer "+token)
+					}
+				}, expected)
+			},
+			Entry("same-origin without a token", "same-origin", false, http.StatusUnauthorized),
+			Entry("same-origin with a token", "same-origin", true, http.StatusOK),
+			Entry("user navigation without a token", "none", false, http.StatusUnauthorized),
+			Entry("user navigation with a token", "none", true, http.StatusOK),
+		)
+
+		It("allows same-origin sign-out to reach oauth2-proxy", func() {
+			response := proxyDoNoFollow(http.MethodGet, "/oauth2/sign_out", http.Header{
+				"Sec-Fetch-Site": []string{"same-origin"},
+			})
+			defer response.Body.Close()
+			Expect(response.StatusCode).To(Equal(http.StatusFound))
+			Expect(response.Header.Get("Location")).To(Equal("/"))
+		})
+
+		DescribeTable("allows cross-site navigations that are not authenticated actions",
+			func(path string, expected int) {
+				response := proxyDoNoFollow(http.MethodGet, path, http.Header{
+					"Sec-Fetch-Site": []string{"cross-site"},
+				})
+				defer response.Body.Close()
+				Expect(response.StatusCode).To(Equal(expected))
+			},
+			Entry("home", "", http.StatusOK),
+			Entry("oauth2 start", "/oauth2/start", http.StatusFound),
+			Entry("idp callback", "/idp/callback", http.StatusBadRequest),
+		)
+
+		// oauth2-proxy answers /oauth2/callback itself. Without a code that is an
+		// error page (500 on the current image), not Caddy's 403.
+		It("proxies a cross-site oauth2 callback", func() {
+			response := proxyDoNoFollow(http.MethodGet, "/oauth2/callback", http.Header{
+				"Sec-Fetch-Site": []string{"cross-site"},
+			})
+			defer response.Body.Close()
+			Expect(response.StatusCode).NotTo(Equal(http.StatusForbidden))
+		})
+	})
 
 	DescribeTable("Test endpoints with token",
 		func(path string, expectedStatus int) {

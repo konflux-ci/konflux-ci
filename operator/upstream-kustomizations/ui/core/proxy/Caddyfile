@@ -48,134 +48,155 @@
 	request_header -X-Group
 	request_header -X-Auth-Request-*
 
-	# Health endpoint for liveness/readiness probes
-	handle /health {
-		respond 200
-	}
+	# route preserves source order. A top-level respond is sorted after handle,
+	# so this reject would never run for /api/k8s/* without the wrapper.
+	# Handlers below are first-match in this order: keep plugin snippets
+	# ahead of the /api/k8s/* catch-all.
+	route {
+		# Reject browser calls from another site, including a sibling host on the
+		# same registrable domain. SameSite=Strict does not cover that case.
+		# Browsers set Sec-Fetch-Site and script cannot remove it. Clients that
+		# omit it (kubectl, probes) are unchanged. /oauth2/callback and /idp/*
+		# stay reachable so the identity-provider redirect can finish login.
+		@browser_foreign {
+			path /api/* /wss/* /oauth2/sign_out
+			# Two lines are OR. Caddy 2.11 rejects both values on one header line.
+			header Sec-Fetch-Site same-site
+			header Sec-Fetch-Site cross-site
+		}
+		respond @browser_foreign 403
 
-	# Segment bridge files
-	handle /segment/* {
-		root * /opt/app-root/src
-		header Content-Type text/plain
-		file_server
-	}
+		# Health endpoint for liveness/readiness probes
+		handle /health {
+			respond 200
+		}
 
-	# OAuth2 proxy - browser-facing auth UI/callback
-	handle /oauth2/* {
-		reverse_proxy 127.0.0.1:6000
-	}
+		# Segment bridge files
+		handle /segment/* {
+			root * /opt/app-root/src
+			header Content-Type text/plain
+			file_server
+		}
 
-	# Namespace lister (GET only on exact paths)
-	# Authorization uses the authenticated user plus system:authenticated only.
-	# always_include appends that group after any X-Auth-Request-Groups values;
-	# this route does not copy that header, so only system:authenticated is set.
-	# The konflux-proxy ClusterRole resourceNames rule constrains Impersonate-Group
-	# on the kube API; namespace-lister authorizes from X-Group itself, so that
-	# ClusterRole does not enforce the ceiling here.
-	@nsListGet {
-		method GET
-		path /api/k8s/api/v1/namespaces /api/k8s/api/v1/namespaces/
-	}
-	handle @nsListGet {
-		route {
-			forward_auth 127.0.0.1:6000 {
-				uri /oauth2/auth
-				header_up Authorization {http.request.header.Authorization}
-				copy_headers X-Auth-Request-Email
-			}
-			impersonate {
-				target_user X-User
-				target_group X-Group
-				always_include system:authenticated
-			}
-			# Drop the client Dex JWT after forward_auth. reverse_proxy copies
-			# incoming headers; this backend authenticates via X-User/X-Group.
-			request_header -Authorization
-			rewrite * /api/v1/namespaces
-			reverse_proxy https://namespace-lister.namespace-lister.svc.cluster.local:8080 {
-				header_down -X-Correlation-ID
-				transport http {
-					read_timeout 30m
-					write_timeout 30m
-					tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt
+		# OAuth2 proxy - browser-facing auth UI/callback
+		handle /oauth2/* {
+			reverse_proxy 127.0.0.1:6000
+		}
+
+		# Namespace lister (GET only on exact paths)
+		# Authorization uses the authenticated user plus system:authenticated only.
+		# always_include appends that group after any X-Auth-Request-Groups values;
+		# this route does not copy that header, so only system:authenticated is set.
+		# The konflux-proxy ClusterRole resourceNames rule constrains Impersonate-Group
+		# on the kube API; namespace-lister authorizes from X-Group itself, so that
+		# ClusterRole does not enforce the ceiling here.
+		@nsListGet {
+			method GET
+			path /api/k8s/api/v1/namespaces /api/k8s/api/v1/namespaces/
+		}
+		handle @nsListGet {
+			route {
+				forward_auth 127.0.0.1:6000 {
+					uri /oauth2/auth
+					header_up Authorization {http.request.header.Authorization}
+					copy_headers X-Auth-Request-Email
+				}
+				impersonate {
+					target_user X-User
+					target_group X-Group
+					always_include system:authenticated
+				}
+				# Drop the client Dex JWT after forward_auth. reverse_proxy copies
+				# incoming headers; this backend authenticates via X-User/X-Group.
+				request_header -Authorization
+				rewrite * /api/v1/namespaces
+				reverse_proxy https://namespace-lister.namespace-lister.svc.cluster.local:8080 {
+					header_down -X-Correlation-ID
+					transport http {
+						read_timeout 30m
+						write_timeout 30m
+						tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt
+					}
 				}
 			}
 		}
-	}
 
-	# Backend snippets (tekton-results, kubearchive, etc.) loaded from init-generated configs.
-	# NOTE: Imported snippets MUST use paths more specific than /api/k8s/ to avoid
-	# shadowing the Kube API catch-all handler below. Caddy evaluates handle blocks
-	# by specificity (longest path match first), so e.g. /api/k8s/plugins/tekton-results/
-	# is safe because it is more specific than /api/k8s/.
-	import /mnt/caddy-snippets/*.caddy
+		# Backend snippets (tekton-results, kubearchive, etc.) loaded from init-generated configs.
+		# This route runs the first matching handler in source order. A longer path does not win.
+		# Keep these snippets above handle_path /api/k8s/*, or that catch-all takes plugin URLs.
+		# *.caddy is inserted in filename order, a before k.
+		# Example: a-plugins.caddy with handle_path /api/k8s/plugins/* is imported before
+		# kite.caddy (/api/k8s/plugins/kite/*). /api/k8s/plugins/kite/... matches the wider
+		# path first, so the kite handler never runs.
+		import /mnt/caddy-snippets/*.caddy
 
-	# WebSocket to Kube API
-	handle_path /wss/k8s/* {
-		route {
-			forward_auth 127.0.0.1:6000 {
-				uri /oauth2/auth
-				header_up Authorization {http.request.header.Authorization}
-				copy_headers X-Auth-Request-Email
-			}
-			impersonate {
-				always_include system:authenticated
-			}
-			inject_cached_vars
-			# Strip the client JWT after forward_auth. Do not use
-			# header_up -Authorization in the same reverse_proxy that sets
-			# Authorization: Caddy can apply the delete after the set and
-			# drop the proxy SA token, so kube sees system:anonymous.
-			request_header -Authorization
-			reverse_proxy https://kubernetes.default.svc {
-				header_up Authorization "Bearer {http.vars.kube_token}"
-				transport http {
-					read_timeout 30m
-					write_timeout 30m
-					tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+		# WebSocket to Kube API
+		handle_path /wss/k8s/* {
+			route {
+				forward_auth 127.0.0.1:6000 {
+					uri /oauth2/auth
+					header_up Authorization {http.request.header.Authorization}
+					copy_headers X-Auth-Request-Email
+				}
+				impersonate {
+					always_include system:authenticated
+				}
+				inject_cached_vars
+				# Strip the client JWT after forward_auth. Do not use
+				# header_up -Authorization in the same reverse_proxy that sets
+				# Authorization: Caddy can apply the delete after the set and
+				# drop the proxy SA token, so kube sees system:anonymous.
+				request_header -Authorization
+				reverse_proxy https://kubernetes.default.svc {
+					header_up Authorization "Bearer {http.vars.kube_token}"
+					transport http {
+						read_timeout 30m
+						write_timeout 30m
+						tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+					}
 				}
 			}
 		}
-	}
 
-	# Kube API (catch-all for /api/k8s/)
-	handle_path /api/k8s/* {
-		route {
-			forward_auth 127.0.0.1:6000 {
-				uri /oauth2/auth
-				header_up Authorization {http.request.header.Authorization}
-				copy_headers X-Auth-Request-Email
-			}
-			impersonate {
-				always_include system:authenticated
-			}
-			inject_cached_vars
-			request_header -Authorization
-			reverse_proxy https://kubernetes.default.svc {
-				header_up Authorization "Bearer {http.vars.kube_token}"
-				transport http {
-					read_timeout 30m
-					write_timeout 30m
-					tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+		# Kube API (catch-all for /api/k8s/)
+		handle_path /api/k8s/* {
+			route {
+				forward_auth 127.0.0.1:6000 {
+					uri /oauth2/auth
+					header_up Authorization {http.request.header.Authorization}
+					copy_headers X-Auth-Request-Email
+				}
+				impersonate {
+					always_include system:authenticated
+				}
+				inject_cached_vars
+				request_header -Authorization
+				reverse_proxy https://kubernetes.default.svc {
+					header_up Authorization "Bearer {http.vars.kube_token}"
+					transport http {
+						read_timeout 30m
+						write_timeout 30m
+						tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+					}
 				}
 			}
 		}
-	}
 
-	# Dex Identity Provider
-	handle /idp/* {
-		reverse_proxy https://dex.konflux-ui.svc.cluster.local:9443 {
-			header_up X-Forwarded-Port "9443"
-			transport http {
-				tls_trust_pool file /mnt/serving-cert/ca.crt
+		# Dex Identity Provider
+		handle /idp/* {
+			reverse_proxy https://dex.konflux-ui.svc.cluster.local:9443 {
+				header_up X-Forwarded-Port "9443"
+				transport http {
+					tls_trust_pool file /mnt/serving-cert/ca.crt
+				}
 			}
 		}
-	}
 
-	# Static SPA (catch-all, must be last)
-	handle {
-		root * /opt/app-root/src/static-content
-		try_files {path} /index.html
-		file_server
+		# Static SPA (catch-all, must be last)
+		handle {
+			root * /opt/app-root/src/static-content
+			try_files {path} /index.html
+			file_server
+		}
 	}
 }

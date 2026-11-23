@@ -72,6 +72,8 @@ var requiredOAuth2ProxyEnvVars = []string{
 	"OAUTH2_PROXY_OIDC_JWKS_URL",
 	"OAUTH2_PROXY_COOKIE_SECURE",
 	"OAUTH2_PROXY_COOKIE_NAME",
+	"OAUTH2_PROXY_COOKIE_SAMESITE",
+	"OAUTH2_PROXY_COOKIE_CSRF_SAMESITE",
 	"OAUTH2_PROXY_EMAIL_DOMAINS",
 	"OAUTH2_PROXY_SET_XAUTHREQUEST",
 	"OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS",
@@ -378,6 +380,8 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_OIDC_JWKS_URL"))
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_COOKIE_SECURE"))
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_COOKIE_NAME"))
+		g.Expect(envMap).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_COOKIE_SAMESITE", "strict"))
+		g.Expect(envMap).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_COOKIE_CSRF_SAMESITE", "lax"))
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_EMAIL_DOMAINS"))
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_SET_XAUTHREQUEST"))
 		g.Expect(envMap).To(gomega.HaveKey("OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS"))

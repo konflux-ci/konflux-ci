@@ -66,6 +66,10 @@ Browser ──HTTPS──▶ Caddy (:9443)
                      │
                      ├─ Strip Impersonate-*/X-User/X-Group headers (prevent spoofing)
                      │
+                     ├─ /api/*, /wss/*, or /oauth2/sign_out with Sec-Fetch-Site
+                     │     same-site or cross-site? ──▶ 403
+                     │     (kubectl omits the header and is unchanged)
+                     │
                      ├─ Match route (handle_path / handle / @matcher)
                      │
                      ├─ forward_auth ──▶ oauth2-proxy (:6000)
@@ -136,7 +140,11 @@ sequenceDiagram
    code for an ID token containing the user's email and group memberships.
 
 3. **Session established:** oauth2-proxy sets an encrypted session cookie
-   and redirects the browser back to the original URL.
+   (`SameSite=Strict`) and redirects the browser back to the original URL.
+   The short-lived login CSRF cookie is `SameSite=Lax` so the cross-site
+   redirect from the identity provider still carries it. A `Strict` session
+   cookie is not sent on that same redirect chain; the static UI does not
+   need it, and the page's later same-origin API calls do.
 
 4. **Subsequent requests (with session):** Caddy's `forward_auth` sends
    a subrequest to oauth2-proxy, which validates the cookie and returns
@@ -285,6 +293,12 @@ Backend services (Tekton Results, KubeArchive, etc.) are added via
    ```
    import /mnt/caddy-snippets/*.caddy
    ```
+   That import sits inside the `:9443` `route`, which runs the first matching
+   handler in filename order (`a` before `k`). A longer path does not win.
+   For example, `a-plugins.caddy` with `handle_path /api/k8s/plugins/*` is
+   imported before `kite.caddy` (`/api/k8s/plugins/kite/*`), so a request to
+   `/api/k8s/plugins/kite/...` never reaches kite. Keep snippet paths disjoint,
+   and keep them above the `/api/k8s/*` catch-all.
 
 4. If a backend is not available (DNS resolution fails), its snippet is
    simply not generated and Caddy starts without that route.
