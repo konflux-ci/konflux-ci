@@ -113,10 +113,16 @@ func WithInternalDexURLs() customization.ContainerOption {
 // --- Cookie Configuration ---
 
 // WithCookieConfig configures cookie settings for session management.
+// The session cookie is Strict so a cross-site navigation does not send it.
+// The login CSRF cookie stays Lax: oauth2-proxy copies the session SameSite
+// when cookie-csrf-samesite is empty, and the identity-provider redirect back
+// to /oauth2/callback is a cross-site GET that must still carry the CSRF cookie.
 func WithCookieConfig() customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SECURE", Value: "true"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_NAME", Value: SessionCookieName},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SAMESITE", Value: "strict"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_CSRF_SAMESITE", Value: "lax"},
 	)
 }
 

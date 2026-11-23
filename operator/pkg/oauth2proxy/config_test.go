@@ -144,6 +144,8 @@ func TestWithCookieConfig(t *testing.T) {
 
 	g.Expect(envMap["OAUTH2_PROXY_COOKIE_SECURE"]).To(Equal("true"))
 	g.Expect(envMap["OAUTH2_PROXY_COOKIE_NAME"]).To(Equal(SessionCookieName))
+	g.Expect(envMap["OAUTH2_PROXY_COOKIE_SAMESITE"]).To(Equal("strict"))
+	g.Expect(envMap["OAUTH2_PROXY_COOKIE_CSRF_SAMESITE"]).To(Equal("lax"))
 }
 
 func TestWithAuthSettings(t *testing.T) {
