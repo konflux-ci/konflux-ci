@@ -120,7 +120,7 @@ components on the **operator scrape token** model (see [Scope](#scope)).
 
 | Piece | Shipped |
 |-------|---------|
-| Metrics server | HTTPS with auth filters. **konflux-operator**, **build-service**, **image-controller**, **release-service**, and **integration-service** serve `:8443` from a single `metrics-server-cert` Secret (leaf + `ca.crt`) with verified scrape TLS (`tlsConfig.ca` → `metrics-server-cert`/`ca.crt`, plus `serverName`). **namespace-lister** serves `:9100` from operand Secret `namespace-lister-tls` (same leaf/`ca.crt` shape; ServiceMonitor `tlsConfig.ca` points at that Secret). Pods mount `tls.crt`/`tls.key` only. Operands are issued by `konflux-issuer`; the operator uses a namespace-local SelfSigned Issuer at install time. Controller-runtime operands mount at the default CertDir (`/tmp/k8s-metrics-server/serving-certs`) with no `--metrics-cert-path`. |
+| Metrics server | HTTPS with auth filters. **konflux-operator**, **build-service**, **image-controller**, **release-service**, and **integration-service** serve `:8443` from a single `metrics-server-cert` Secret (leaf + `ca.crt`) with verified scrape TLS (`tlsConfig.ca` → `metrics-server-cert`/`ca.crt`, plus `serverName`). **namespace-lister** serves `:9100` from operand Secret `namespace-lister-tls` (same leaf/`ca.crt` shape; ServiceMonitor `tlsConfig.ca` points at that Secret). **konflux-ui-proxy** (Caddy reverse-proxy) serves `:2112` on port `metrics` from operand Secret `serving-cert` (same shape; ServiceMonitor `tlsConfig.ca` points at that Secret); bearer-token enforcement on `:2112` is still pending (TLS only, no auth filter). Pods mount `tls.crt`/`tls.key` only. Operands are issued by `konflux-issuer`; the operator uses a namespace-local SelfSigned Issuer at install time. Controller-runtime operands mount at the default CertDir (`/tmp/k8s-metrics-server/serving-certs`) with no `--metrics-cert-path`. |
 | ServiceMonitor | `bearerTokenSecret` → `prometheus-scrape-token` in the operand namespace |
 | Scrape Secret | **Not** in kustomize — reconciler mints a bound token via TokenRequest for the operand `metrics-scraper` SA and writes `prometheus-scrape-token`; refreshes before expiry |
 | Authorization | `<component>-metrics-reader` ClusterRole; CRB subjects bind the operator-owned `metrics-scraper` ServiceAccount in the operand namespace |
@@ -136,9 +136,9 @@ Operand controllers use complementary mechanisms:
 - **Secret watch (scrape token)** — `Owns` on `prometheus-scrape-token` (name-filtered) reconciles
   immediately when the owned Secret is deleted or replaced.
 - **Secret watch (metrics TLS)** — `Watches` the operand metrics TLS Secret by name
-  (`metrics-server-cert`, or `namespace-lister-tls` for namespace-lister; cert-manager
-  creates these Secrets without CR ownerRefs) so metrics TLS changes are detected without
-  waiting for the rotation ticker.
+  (`metrics-server-cert`, `namespace-lister-tls` for namespace-lister, or `serving-cert`
+  for konflux-ui-proxy; cert-manager creates these Secrets without CR ownerRefs) so
+  metrics TLS changes are detected without waiting for the rotation ticker.
 - **ServiceMonitor watch** — CRD-gated `Owns` on the operand ServiceMonitor (via
   `common.OperandServiceMonitorWatchObjectIfInstalled`) so out-of-band delete/mutate
   triggers immediate reconcile. When the ServiceMonitor CRD is absent, controllers
@@ -156,12 +156,12 @@ Example manifests: `operator/upstream-kustomizations/<component>/monitoring/`.
 ### Service secure scrape
 
 Same operator scrape-token machinery as controller operands, with three service-specific
-differences (validated for **namespace-lister**; UI may follow later):
+differences (validated for **namespace-lister** and **konflux-ui-proxy**):
 
 | Concern | Controller secure scrape | Service secure scrape |
 |---------|--------------------------|------------------------|
-| Metrics TLS Secret | `metrics-server-cert` (default) | Operand cert (e.g. `namespace-lister-tls`) via `MetricsTLSSecretName` |
-| Metrics port | `:8443` (`https`) | Often `:9100` (`metrics`) |
+| Metrics TLS Secret | `metrics-server-cert` (default) | Operand cert (e.g. `namespace-lister-tls`, `serving-cert`) via `MetricsTLSSecretName` |
+| Metrics port | `:8443` (`https`) | `:9100` or `:2112` (`metrics`) |
 | NetworkPolicy | Upstream metrics NP removed in `core/` | Keep app ingress NPs; add `*-allow-metrics-traffic` in `monitoring/` for UWM |
 
 **ServiceMonitor → Service labels:** `spec.selector.matchLabels` must match **Service
@@ -216,8 +216,8 @@ issue `settle-retry` once that deadline elapses.
 Implementation: `operator/internal/common/scrape_token.go`,
 `operator/pkg/kubernetes/servicemonitor_resync.go`,
 `operator/pkg/kubernetes/metrics_tls.go`, wired from build-service,
-image-controller, release-service, integration-service, and namespace-lister
-reconcilers and the operator `ScrapeTokenRotator`.
+image-controller, release-service, integration-service, namespace-lister,
+and UI reconcilers and the operator `ScrapeTokenRotator`.
 
 `EnsurePrometheusScrapeToken` returns `EnsureScrapeTokenResult` (token bytes,
 `SecretExisted`, post-write `ResourceVersion`) from the write path.
@@ -266,10 +266,8 @@ The suite verifies:
 - Operand scrape contract (ServiceMonitor spec, token Secret, presence of
   `metrics-scrape-resync` annotations after token mint) for scrape-token targets
   (`konflux-operator`, `build-service`, `image-controller`, `release-service`,
-  `integration-service`, `namespace-lister`)
-- `up==1` in UWM Prometheus for scrape-token targets (`metrics-uwm`) and legacy interim
-  HTTP operands with `UWMUpCheck` (`konflux-ui-proxy`; label
-  `metrics-uwm-up-only`, no scrape-token contract)
+  `integration-service`, `namespace-lister`, `konflux-ui-proxy`)
+- `up==1` in UWM Prometheus for scrape-token targets (`metrics-uwm`)
 
 **namespace-lister** also ships `namespace-lister-allow-metrics-traffic` so OpenShift
 user-workload Prometheus can reach HTTPS `:9100` (the existing
@@ -319,12 +317,13 @@ Example: a legacy interim ServiceMonitor uses `scheme: http`, `port: http`, and
 
 **Components on legacy interim today:**
 
-- **konflux-ui-proxy** — Caddy reverse-proxy, HTTP `:2112` on port `metrics`,
-  `konflux-ui-proxy-metrics-reader` ClusterRole, gated by `KonfluxUISpec.componentMetrics`
-  in the UI reconciler. No bearer token (plain HTTP scrape).
+No components remain on legacy interim. All metrics-enabled operands use the operator
+scrape-token model.
 
-**Why legacy interim remains:** Those controllers do not expose HTTPS authenticated metrics
-yet; Prometheus can scrape without waiting for upstream `--metrics-secure` and cert-manager.
+**Why legacy interim remains:** This model is available for operands that do not yet
+expose HTTPS authenticated metrics; Prometheus can scrape without waiting for upstream
+`--metrics-secure` and cert-manager. See [Migrate a component](#migrate-a-component-legacy-interim--unified)
+for the migration path.
 
 ## Migrate a component: legacy interim → unified
 
