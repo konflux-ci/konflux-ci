@@ -2,6 +2,7 @@ package go_tests
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	htmlpkg "html"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/oauth2proxy"
 )
@@ -20,11 +22,83 @@ const (
 	proxyLoginMaxHops      = 20
 )
 
+// proxyLoginTransientAttempts is how many times to start the browser login when
+// a hop returns a transient status. The API server asks for a retry after one
+// second, so a handful of attempts covers that window. Tests shorten it.
+// proxyLoginTransientBackoff is the pause between those attempts.
+var (
+	proxyLoginTransientAttempts = 5
+	proxyLoginTransientBackoff  = time.Second
+)
+
+// proxyLoginStatusError is an unexpected HTTP status during browser login.
+type proxyLoginStatusError struct {
+	status int
+	url    string
+}
+
+func (e *proxyLoginStatusError) Error() string {
+	return fmt.Sprintf("unexpected login response (http=%d, url=%s)", e.status, redactOAuthURL(e.url))
+}
+
+// proxyLoginTransientStatus reports login responses worth retrying. Dex returns
+// 500 when listing connectors hits an API server that is still building that
+// resource's watch cache (429 "storage is (re)initializing"). 504 is included
+// for an ingress that turns a slow API server into a gateway timeout.
+func proxyLoginTransientStatus(status int) bool {
+	switch status {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isProxyLoginTransient(err error) bool {
+	var statusErr *proxyLoginStatusError
+	return errors.As(err, &statusErr) && proxyLoginTransientStatus(statusErr.status)
+}
+
 // obtainProxySessionCookie completes the browser login through /oauth2/start
 // and returns the oauth2-proxy session cookies. On Kind that is the Dex static
 // password form. On OpenShift it follows the same login and grant pages as the
 // ID-token helper, then lets oauth2-proxy's callback set the cookie.
+//
+// A transient hop status retries the login from the start. Each attempt uses a
+// new cookie jar.
 func obtainProxySessionCookie(ctx context.Context) ([]*http.Cookie, error) {
+	var err error
+	for attempt := 1; attempt <= proxyLoginTransientAttempts; attempt++ {
+		var cookies []*http.Cookie
+		cookies, err = obtainProxySessionCookieOnce(ctx)
+		if err == nil || !isProxyLoginTransient(err) || attempt == proxyLoginTransientAttempts {
+			return cookies, err
+		}
+		if waitErr := waitProxyLoginRetry(ctx); waitErr != nil {
+			return nil, waitErr
+		}
+	}
+	return nil, err
+}
+
+func waitProxyLoginRetry(ctx context.Context) error {
+	timer := time.NewTimer(proxyLoginTransientBackoff)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// obtainProxySessionCookieOnce follows one login attempt until the session
+// cookie is set or a hop returns a response this client does not understand.
+func obtainProxySessionCookieOnce(ctx context.Context) ([]*http.Cookie, error) {
 	user, pass, err := proxyLoginCredentials()
 	if err != nil {
 		return nil, err
@@ -92,7 +166,7 @@ func obtainProxySessionCookie(ctx context.Context) ([]*http.Cookie, error) {
 			continue
 		}
 
-		return nil, fmt.Errorf("unexpected login response (http=%d, url=%s)", status, redactOAuthURL(current))
+		return nil, &proxyLoginStatusError{status: status, url: current}
 	}
 	return nil, fmt.Errorf("session cookie %s was not set after %d hops", proxySessionCookieName, proxyLoginMaxHops)
 }
@@ -202,6 +276,9 @@ func postFormForRedirect(ctx context.Context, client *http.Client, actionURL str
 	}
 	if status >= 300 && status < 400 && location != "" {
 		return resolveURL(actionURL, location)
+	}
+	if proxyLoginTransientStatus(status) {
+		return "", &proxyLoginStatusError{status: status, url: actionURL}
 	}
 	return "", fmt.Errorf("login form at %s returned HTTP %d without a redirect", redactOAuthURL(actionURL), status)
 }
