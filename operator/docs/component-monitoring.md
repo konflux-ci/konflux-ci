@@ -103,19 +103,37 @@ ServiceMonitor it manages carries a stable label you can select on:
 informational. Tests (`pkg/manifests`, `internal/operatormetrics`) fail if a managed
 ServiceMonitor loses the label.
 
-Example `kube-prometheus-stack` values:
+With default values, kube-prometheus-stack's Prometheus selects only ServiceMonitors
+labeled `release: <helm release name>`. Konflux ServiceMonitors do not carry that
+label, so the default stack does not scrape them. A Prometheus `serviceMonitorSelector`
+is a single label selector (all requirements must match), so it cannot select "the
+chart's monitors or Konflux's" at once. Pick one of:
 
-```yaml
-prometheus:
-  prometheusSpec:
-    serviceMonitorSelector:
-      matchLabels:
-        konflux.konflux-ci.dev/metrics: "true"
-    serviceMonitorNamespaceSelector: {}
-```
+- **Scrape every ServiceMonitor in the cluster** (chart monitors and Konflux monitors)
+  from the existing Prometheus: leave `serviceMonitorSelector` empty and turn off the
+  Helm-values default.
 
-Add `serviceMonitorSelectorNilUsesHelmValues: false` only if you also want Prometheus to
-keep selecting other ServiceMonitors without the `release` label.
+  ```yaml
+  prometheus:
+    prometheusSpec:
+      serviceMonitorSelectorNilUsesHelmValues: false
+      serviceMonitorNamespaceSelector: {}
+  ```
+
+- **Scrape only Konflux ServiceMonitors** with a Prometheus dedicated to Konflux. A
+  non-empty `serviceMonitorSelector` replaces the chart's default
+  `release: <helm release name>` selector (`serviceMonitorSelectorNilUsesHelmValues` is
+  read only when the selector is empty), so this Prometheus drops node-exporter,
+  kube-state-metrics and every other ServiceMonitor without the Konflux label.
+
+  ```yaml
+  prometheus:
+    prometheusSpec:
+      serviceMonitorSelector:
+        matchLabels:
+          konflux.konflux-ci.dev/metrics: "true"
+      serviceMonitorNamespaceSelector: {}
+  ```
 
 ## Target architecture (unified)
 

@@ -10,6 +10,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 )
 
 func TestAllComponents(t *testing.T) {
@@ -258,8 +260,6 @@ func TestGetCRDNamesForComponent(t *testing.T) {
 // docs/component-monitoring.md: every embedded ServiceMonitor must carry the
 // stable metrics label so users can select them with serviceMonitorSelector.
 func TestServiceMonitorsCarryMetricsLabel(t *testing.T) {
-	const labelKey = "konflux.konflux-ci.dev/metrics"
-
 	scheme := runtime.NewScheme()
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	store, err := NewObjectStore(scheme)
@@ -274,9 +274,10 @@ func TestServiceMonitorsCarryMetricsLabel(t *testing.T) {
 				continue
 			}
 			found[info.Component] = obj.GetName()
-			if got := obj.GetLabels()[labelKey]; got != "true" {
-				t.Errorf("%s ServiceMonitor %s: label %s = %q, want \"true\"",
-					info.Component, obj.GetName(), labelKey, got)
+			if got := obj.GetLabels()[kubernetes.ServiceMonitorMetricsLabelKey]; got != kubernetes.ServiceMonitorMetricsLabelValue {
+				t.Errorf("%s ServiceMonitor %s: label %s = %q, want %q",
+					info.Component, obj.GetName(), kubernetes.ServiceMonitorMetricsLabelKey, got,
+					kubernetes.ServiceMonitorMetricsLabelValue)
 			}
 		}
 		return nil
