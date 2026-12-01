@@ -73,7 +73,7 @@ spec:
       containers:
       - args:
         - /etc/zot/config.json
-        image: quay.io/konflux-ci/zot@sha256:0db02daf7b9f5edc320ef4986aa75480effb2ee49d2c13dc285c123e5d73d95e
+        image: quay.io/konflux-ci/zot@sha256:ea4d800116ab45abbfe6171638886b007d3df3926a0bebba6ce87f56a8b34e3f
         livenessProbe:
           initialDelaySeconds: 15
           periodSeconds: 20
