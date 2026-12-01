@@ -14,7 +14,7 @@ configMapGenerator:
   - name: ec-defaults
     namespace: enterprise-contract-service
     literals:
-      - verify_ec_task_bundle=quay.io/conforma/tekton-task:latest@sha256:e4851f808cf05d81a35b26b13529a57a09651e81163d8d56435a41aaeb5788f9
+      - verify_ec_task_bundle=quay.io/conforma/tekton-task:latest@sha256:00b41d30e729c7cc3542060957bf08e4b9307af004b42ceb4f33b6bfb4034e15
       - verify_ec_task_git_url=https://github.com/conforma/cli.git
       - verify_ec_task_git_revision=2b84161d2e284186b5a85b5484133b305060c31e
       - verify_ec_task_git_pathInRepo=tasks/verify-enterprise-contract/0.1/verify-enterprise-contract.yaml
