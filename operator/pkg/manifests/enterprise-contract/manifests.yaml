@@ -420,7 +420,7 @@ spec:
       include:
       - '@redhat'
     data:
-    - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=75f528d79149f6a7a828c1f185ebbbfabe9baef9
+    - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=586b6e7b58cbe44e4465c21f1c3fa714c863c06f
     name: Default
     policy:
     - oci::quay.io/conforma/release-policy:latest@sha256:4adbf4b48a45cfe960f74e18ee00aa66c5ba92d6a7efbc688e57b00ac7bd97d1
