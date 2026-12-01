@@ -28,6 +28,10 @@ jobs:
       - name: Verify Caddyfile is formatted
         run: |
           set -euo pipefail
+          # DELIBERATE FINDING - demo for #10063, this branch is not for merge.
+          # A no-op echo, but the expansion is attacker-controllable, so zizmor
+          # reports template-injection at high confidence and fails the check.
+          echo "checking Caddyfile for ${{ github.event.pull_request.title }}"
           caddyfile="operator/upstream-kustomizations/ui/core/proxy/Caddyfile"
           formatted=$(docker run --rm -i "${{ steps.image.outputs.ref }}" fmt - < "$caddyfile")
           if ! diff -u "$caddyfile" <(echo "$formatted"); then
