@@ -240,7 +240,7 @@ jobs:
             webhook_secret: APP_WEBHOOK_SECRET_AMD64
             smee_channel: SMEE_CHANNEL_AMD64
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             kind_binary: kind-linux-arm64
             kubectl_arch: arm64
             image_suffix: "-arm64"
@@ -298,7 +298,7 @@ jobs:
             webhook_secret: APP_WEBHOOK_SECRET_AMD64
             smee_channel: SMEE_CHANNEL_AMD64
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             kind_binary: kind-linux-arm64
             kubectl_arch: arm64
             image_suffix: "-arm64"
