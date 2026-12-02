@@ -1,8 +1,8 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/konflux-ci/segment-bridge/config/base?ref=39cc81fd1783dc2facff1b7de3866a77b99d61e0
+- https://github.com/konflux-ci/segment-bridge/config/base?ref=b2ff4a3bd6ae2f8ef533c8ce0186373372c5828f
 images:
 - name: quay.io/konflux-ci/segment-bridge
   newName: quay.io/konflux-ci/segment-bridge
-  newTag: 39cc81fd1783dc2facff1b7de3866a77b99d61e0
+  newTag: b2ff4a3bd6ae2f8ef533c8ce0186373372c5828f
