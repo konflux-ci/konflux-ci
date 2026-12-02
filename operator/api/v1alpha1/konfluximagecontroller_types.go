@@ -67,6 +67,8 @@ type KonfluxImageControllerConfigSpec struct {
 
 // KonfluxImageControllerSpec defines the desired state of KonfluxImageController.
 type KonfluxImageControllerSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	KonfluxImageControllerConfigSpec `json:",inline"`
 
 	// ComponentMetrics controls Prometheus scrape resources for this component.

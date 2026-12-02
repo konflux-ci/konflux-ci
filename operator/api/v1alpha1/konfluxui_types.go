@@ -310,6 +310,8 @@ type KonfluxUIConfigSpec struct {
 
 // KonfluxUISpec defines the desired state of KonfluxUI.
 type KonfluxUISpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	KonfluxUIConfigSpec `json:",inline"`
 
 	// ComponentMetrics controls Prometheus scrape resources for this component.

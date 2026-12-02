@@ -29,15 +29,13 @@ const (
 	// renovate: datasource=docker depName=registry.access.redhat.com/ubi10/go-toolset
 	echoServerImage = "registry.access.redhat.com/ubi10/go-toolset@sha256:02110e644abc86921c5f96128c59531652482d950f5196a2d421e116d8834627"
 
-	echoConfigMapName         = "echo-server-src"
-	defaultEchoDeployTimeout  = 300 * time.Second
-	echoDeployInterval        = 2 * time.Second
+	echoConfigMapName        = "echo-server-src"
+	defaultEchoDeployTimeout = 300 * time.Second
+	echoDeployInterval       = 2 * time.Second
 
 	watsonTestAPIKey    = "test-api-key"
 	watsonSecretName    = "watson-config"
 	watsonEchoNamespace = "test-echo-watson"
-
-	proxyNamespace = "konflux-ui"
 
 	// servingCertVolumeName is the volume name for OpenShift service-serving certs.
 	// On OpenShift the service-ca-operator populates the Secret; on Kind the
@@ -49,6 +47,8 @@ const (
 	// a TLS Secret for the annotated Service.
 	openShiftServingCertAnnotation = "service.beta.openshift.io/serving-cert-secret-name"
 )
+
+var proxyNamespace = uiNamespaceForProxyTests()
 
 type endpointTestMode string
 

@@ -292,6 +292,7 @@ jobs:
             cluster_suffix: ""
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
+            namespace_prefix: ""
             job_name: "Run Operator E2E Tests (AMD64)"
             github_app_id: APP_ID_AMD64
             github_private_key: APP_PRIVATE_KEY_AMD64
@@ -305,6 +306,7 @@ jobs:
             cluster_suffix: "-arm"
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
+            namespace_prefix: "e2e-"
             job_name: "Run Operator E2E Tests (ARM64)"
             github_app_id: APP_ID_ARM64
             github_private_key: APP_PRIVATE_KEY_ARM64
@@ -382,6 +384,7 @@ jobs:
           # SET_SKIP_CHECKS: "true"
 
           KONFLUX_CR: ${{ matrix.konflux_cr }}
+          KONFLUX_NAMESPACE_PREFIX: ${{ matrix.namespace_prefix }}
 
           # GitHub App secrets (secret names in matrix; one set per row to avoid shared rate limits)
           GITHUB_PRIVATE_KEY: ${{ secrets[matrix.github_private_key] }}
@@ -430,7 +433,8 @@ jobs:
           # Test framework reads GITHUB_TOKEN and MY_GITHUB_ORG (see pkg/clients/common/controller.go, e2e.env.template)
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           MY_GITHUB_ORG: ${{ secrets.GH_ORG }}
-          E2E_APPLICATIONS_NAMESPACE: default-tenant
+          KONFLUX_NAMESPACE_PREFIX: ${{ matrix.namespace_prefix }}
+          E2E_APPLICATIONS_NAMESPACE: ${{ matrix.namespace_prefix }}default-tenant
           E2E_DEPLOY_TEST_RESOURCES: "true"
         run: |
           ./test/e2e/run-e2e.sh \

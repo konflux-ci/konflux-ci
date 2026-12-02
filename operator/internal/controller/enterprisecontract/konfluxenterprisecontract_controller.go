@@ -106,6 +106,7 @@ func (r *KonfluxEnterpriseContractReconciler) Reconcile(ctx context.Context, req
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.EnterpriseContract),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konfluxEnterpriseContract.Spec.NamespacePrefix,
 	})
 
 	// Apply embedded manifests (policies are skipped when spec.skipPolicies is true)
@@ -140,7 +141,7 @@ func (r *KonfluxEnterpriseContractReconciler) Reconcile(ctx context.Context, req
 func (r *KonfluxEnterpriseContractReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxEnterpriseContractSpec) error {
 	log := logf.FromContext(ctx)
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.EnterpriseContract)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.EnterpriseContract, spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for EnterpriseContract: %w", err)
 	}

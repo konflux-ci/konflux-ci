@@ -53,6 +53,10 @@ const (
 	// ReasonNamespaceCreationFailed indicates that namespace creation failed.
 	ReasonNamespaceCreationFailed = "NamespaceCreationFailed"
 
+	// ReasonNamespacePrefixImmutable indicates that spec.namespacePrefix was
+	// changed after the installation was initialized.
+	ReasonNamespacePrefixImmutable = "NamespacePrefixImmutable"
+
 	// ReasonEndpointDeterminationFailed indicates that endpoint URL determination failed.
 	ReasonEndpointDeterminationFailed = "EndpointDeterminationFailed"
 

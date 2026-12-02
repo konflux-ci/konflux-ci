@@ -199,11 +199,23 @@ ENABLE_IMAGE_CACHE="${ENABLE_IMAGE_CACHE:-0}"
 OPERATOR_INSTALL_METHOD="${OPERATOR_INSTALL_METHOD:-checkout}"
 OPERATOR_RELEASE="${OPERATOR_RELEASE:-latest}"
 SKIP_SECRETS="${SKIP_SECRETS:-false}"
+KONFLUX_NAMESPACE_PREFIX="${KONFLUX_NAMESPACE_PREFIX:-}"
 
 # Export variables for child scripts
 export KIND_CLUSTER KIND_MEMORY_GB PODMAN_MACHINE_NAME REGISTRY_HOST_PORT ENABLE_REGISTRY_PORT
 export INCREASE_PODMAN_PIDS_LIMIT ENABLE_IMAGE_CACHE
 export GITHUB_PRIVATE_KEY GITHUB_PRIVATE_KEY_PATH GITHUB_APP_ID WEBHOOK_SECRET QUAY_TOKEN QUAY_ORGANIZATION QUAY_API_URL
+export KONFLUX_NAMESPACE_PREFIX
+
+if [ -n "${KONFLUX_NAMESPACE_PREFIX}" ]; then
+    case "${KONFLUX_NAMESPACE_PREFIX}" in
+        *-) ;;
+        *)
+            echo "ERROR: KONFLUX_NAMESPACE_PREFIX must end with a hyphen (for example e2e-)" >&2
+            exit 1
+            ;;
+    esac
+fi
 
 # Child scripts only see exported variables (values from deploy-local.env are not
 # exported by sourcing); validate secrets after exports so checks see the same env.
@@ -224,6 +236,12 @@ case "${INSTALL_METHOD}" in
         exit 1
         ;;
 esac
+
+if [ "${INSTALL_METHOD}" = "none" ] && [ -n "${KONFLUX_NAMESPACE_PREFIX}" ]; then
+    echo "ERROR: KONFLUX_NAMESPACE_PREFIX is not supported with OPERATOR_INSTALL_METHOD=none." >&2
+    echo "Secret setup precreates managed namespaces before the operator can own them." >&2
+    exit 1
+fi
 
 # Resolve operator image (and git SHA only for checkout — release/none/build
 # must not require a .git directory).
@@ -286,6 +304,19 @@ else
 fi
 export KONFLUX_CR
 
+if [ -n "${KONFLUX_NAMESPACE_PREFIX}" ]; then
+    if ! command -v yq >/dev/null 2>&1; then
+        echo "ERROR: yq is required when KONFLUX_NAMESPACE_PREFIX is set" >&2
+        exit 1
+    fi
+    PREFIXED_CR_DIR="${REPO_ROOT}/.tmp/namespace-prefix"
+    mkdir -p "${PREFIXED_CR_DIR}"
+    PREFIXED_KONFLUX_CR="${PREFIXED_CR_DIR}/$(basename "${KONFLUX_CR}")"
+    yq ".spec.namespacePrefix = strenv(KONFLUX_NAMESPACE_PREFIX)" "${KONFLUX_CR}" > "${PREFIXED_KONFLUX_CR}"
+    KONFLUX_CR="${PREFIXED_KONFLUX_CR}"
+    export KONFLUX_CR
+fi
+
 echo "========================================="
 echo "Konflux Local Development Deployment"
 echo "========================================="
@@ -294,6 +325,9 @@ echo "Configuration:"
 echo "  Environment:     ${ENV_FILE}"
 echo "  Install method:  ${INSTALL_METHOD}"
 echo "  Konflux CR:      ${KONFLUX_CR}"
+if [ -n "${KONFLUX_NAMESPACE_PREFIX}" ]; then
+    echo "  Namespace prefix: ${KONFLUX_NAMESPACE_PREFIX}"
+fi
 if [ -n "${OPERATOR_IMG}" ]; then
     echo "  Operator image:  ${OPERATOR_IMG}"
 fi

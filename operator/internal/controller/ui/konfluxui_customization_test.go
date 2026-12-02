@@ -333,6 +333,24 @@ func TestBuildProxyOverlay(t *testing.T) {
 }
 
 func TestBuildOAuth2ProxyOptions(t *testing.T) {
+	t.Run("uses the effective namespace for internal Dex URLs", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		opts := buildOAuth2ProxyOptionsForNamespace(testEndpoint, false, nil, "e2e-konflux-ui")
+		c := &corev1.Container{}
+		for _, opt := range opts {
+			opt(c, customization.DeploymentContext{})
+		}
+
+		envMap := envToMap(c.Env)
+		g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(gomega.Equal(
+			"https://dex.e2e-konflux-ui.svc.cluster.local:9443/idp/token",
+		))
+		g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(gomega.Equal(
+			"https://dex.e2e-konflux-ui.svc.cluster.local:9443/idp/keys",
+		))
+	})
+
 	t.Run("returns default options for empty spec", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 

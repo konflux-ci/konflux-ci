@@ -25,6 +25,8 @@ import (
 
 // KonfluxRBACSpec defines the desired state of KonfluxRBAC.
 type KonfluxRBACSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
 

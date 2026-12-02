@@ -130,6 +130,8 @@ type TimeoutAdjustment struct {
 
 // KonfluxReleaseServiceSpec defines the desired state of KonfluxReleaseService.
 type KonfluxReleaseServiceSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	KonfluxReleaseServiceConfigSpec `json:",inline"`
 
 	// ComponentMetrics controls Prometheus scrape resources for this component.

@@ -155,7 +155,7 @@ var _ = Describe("Test bearer credentials", func() {
 func kubernetesServiceAccountToken(ctx context.Context) (string, error) {
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
 		Name:      "proxy",
-		Namespace: "konflux-ui",
+		Namespace: proxyNamespace,
 	}}
 	expiration := int64(600)
 	tokenRequest := &authenticationv1.TokenRequest{

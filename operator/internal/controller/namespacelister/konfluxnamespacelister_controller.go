@@ -158,6 +158,12 @@ func (r *KonfluxNamespaceListerReconciler) Reconcile(ctx context.Context, req ct
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), konfluxNamespaceLister, crKind)
 
+	effectiveNamespace, err := manifests.EffectiveNamespace(
+		konfluxNamespaceLister.Spec.NamespacePrefix, namespaceListerNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve namespace-lister namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             konfluxNamespaceLister,
@@ -165,16 +171,17 @@ func (r *KonfluxNamespaceListerReconciler) Reconcile(ctx context.Context, req ct
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.NamespaceLister),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konfluxNamespaceLister.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, konfluxNamespaceLister); err != nil {
+	if err := r.applyManifests(ctx, tc, konfluxNamespaceLister, effectiveNamespace); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	scrapeResult := reconcile.Result{}
 	if konfluxNamespaceLister.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
-		scraper := kubernetes.OperandMetricsScraperSA(namespaceListerNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(effectiveNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:               r.Client,
@@ -182,23 +189,23 @@ func (r *KonfluxNamespaceListerReconciler) Reconcile(ctx context.Context, req ct
 			Clock:                r.Clock,
 			TokenCreator:         r.TokenCreator,
 			Scraper:              scraper,
-			OperandNamespace:     namespaceListerNamespace,
+			OperandNamespace:     effectiveNamespace,
 			ServiceMonitorName:   namespaceListerServiceMonitorName,
 			MetricsTLSSecretName: namespaceListerTLSSecretName,
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.NamespaceLister)
+				objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.NamespaceLister, konfluxNamespaceLister.Spec.NamespacePrefix)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, namespaceListerNamespace, namespaceListerServiceMonitorName)
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, effectiveNamespace, namespaceListerServiceMonitorName)
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-						namespaceListerNamespace, namespaceListerServiceMonitorName)
+						effectiveNamespace, namespaceListerServiceMonitorName)
 				}
-				if err := common.ApplyMetricsScraperBindingSubjects(namespaceListerNamespace, sm); err != nil {
+				if err := common.ApplyMetricsScraperBindingSubjects(effectiveNamespace, sm); err != nil {
 					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 				}
 				return tc.ApplyOwned(applyCtx, sm)
@@ -232,13 +239,13 @@ func (r *KonfluxNamespaceListerReconciler) Reconcile(ctx context.Context, req ct
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxNamespaceListerReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxNamespaceLister) error {
+func (r *KonfluxNamespaceListerReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxNamespaceLister, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.NamespaceLister)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.NamespaceLister, owner.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for NamespaceLister: %w", err)
 	}
@@ -270,7 +277,7 @@ func (r *KonfluxNamespaceListerReconciler) applyManifests(ctx context.Context, t
 			}
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(namespaceListerNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -348,9 +355,6 @@ func (r *KonfluxNamespaceListerReconciler) SetupWithManager(mgr ctrl.Manager) er
 		controllerBuilder = controllerBuilder.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != namespaceListerNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretNamedPredicate(namespaceListerTLSSecretName)),

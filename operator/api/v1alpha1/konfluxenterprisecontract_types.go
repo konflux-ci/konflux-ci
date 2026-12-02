@@ -25,6 +25,8 @@ import (
 
 // KonfluxEnterpriseContractSpec defines the desired state of KonfluxEnterpriseContract.
 type KonfluxEnterpriseContractSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// SkipPolicies disables deployment of EnterpriseContractPolicy resources.
 	// When true, only CRDs, namespace, RBAC, and ConfigMap are deployed;
 	// users are expected to manage policies externally.

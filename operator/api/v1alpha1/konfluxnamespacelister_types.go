@@ -55,6 +55,8 @@ type KonfluxNamespaceListerConfigSpec struct {
 
 // KonfluxNamespaceListerSpec defines the desired state of KonfluxNamespaceLister.
 type KonfluxNamespaceListerSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	KonfluxNamespaceListerConfigSpec `json:",inline"`
 
 	// ComponentMetrics controls Prometheus scrape resources for this component.

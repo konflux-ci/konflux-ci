@@ -23,8 +23,25 @@
 #                              for the operator to create them (for OPERATOR_INSTALL_METHOD=none)
 #   WAIT_FOR_PODS            - Set to "false" to skip waiting for pods to become ready
 #                              (default: true)
+#   KONFLUX_NAMESPACE_PREFIX - Prefix for managed Konflux namespaces; must end with
+#                              a hyphen if set (default: no prefix)
 
 set -euo pipefail
+
+KONFLUX_NAMESPACE_PREFIX="${KONFLUX_NAMESPACE_PREFIX:-}"
+if [ -n "${KONFLUX_NAMESPACE_PREFIX}" ]; then
+    case "${KONFLUX_NAMESPACE_PREFIX}" in
+        *-) ;;
+        *)
+            echo "ERROR: KONFLUX_NAMESPACE_PREFIX must end with a hyphen" >&2
+            exit 1
+            ;;
+    esac
+fi
+
+prefixed_namespace() {
+    echo "${KONFLUX_NAMESPACE_PREFIX}${1}"
+}
 
 validate_inputs() {
     GITHUB_APP_ID="${GITHUB_APP_ID:?GITHUB_APP_ID is required}"
@@ -83,7 +100,7 @@ create_github_integration_secrets() {
         pac_ns="openshift-pipelines"
     fi
 
-    for ns in "${pac_ns}" build-service integration-service; do
+    for ns in "${pac_ns}" "$(prefixed_namespace build-service)" "$(prefixed_namespace integration-service)"; do
         if ! ensure_namespace "${ns}"; then
             echo "         Secret will need to be created manually in ${ns}"
             continue
@@ -113,7 +130,8 @@ create_image_controller_secret() {
         echo ""
         echo "=== Creating image-controller Quay secret ==="
 
-        if ! ensure_namespace "image-controller"; then
+        image_controller_ns="$(prefixed_namespace image-controller)"
+        if ! ensure_namespace "${image_controller_ns}"; then
             echo "         Secret will need to be created manually"
             return
         fi
@@ -126,7 +144,7 @@ create_image_controller_secret() {
             quay_secret_args+=(--from-literal=quayapiurl="${QUAY_API_URL}")
             echo "Using custom Quay API URL: ${QUAY_API_URL}"
         fi
-        kubectl -n image-controller create secret generic quaytoken \
+        kubectl -n "${image_controller_ns}" create secret generic quaytoken \
             "${quay_secret_args[@]}" \
             --dry-run=client -o yaml | kubectl apply -f -
         echo "Image-controller secret created."
@@ -134,7 +152,7 @@ create_image_controller_secret() {
         if [ "${WAIT_FOR_PODS:-true}" = "true" ]; then
             echo "Waiting for image-controller pods..."
             if kubectl wait --for=condition=Ready --timeout=240s \
-                -l control-plane=controller-manager -n image-controller pod 2>/dev/null; then
+                -l control-plane=controller-manager -n "${image_controller_ns}" pod 2>/dev/null; then
                 echo "Image-controller is ready."
             else
                 echo "WARNING: Image-controller pods did not become ready within 4 minutes"

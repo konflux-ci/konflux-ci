@@ -68,7 +68,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res).To(Equal(ctrl.Result{}))
 	})
@@ -85,7 +85,7 @@ var _ = Describe("Secret copy helpers", func() {
 		tc := buildTrackingClient(cl, dt)
 
 		// Initial reconcile: registry CR does not exist yet.
-		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res).To(Equal(ctrl.Result{}))
 
@@ -98,7 +98,7 @@ var _ = Describe("Secret copy helpers", func() {
 		}
 		Expect(cl.Create(ctx, src)).To(Succeed())
 
-		res, err = r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		res, err = r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeZero())
 
@@ -119,7 +119,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(Equal(10 * time.Second))
 	})
@@ -144,7 +144,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		res, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeZero())
 
@@ -173,7 +173,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		sourceOut := &corev1.Secret{}
@@ -181,7 +181,7 @@ var _ = Describe("Secret copy helpers", func() {
 		sourceOut.Data[corev1.DockerConfigJsonKey] = []byte("v2")
 		Expect(cl.Update(ctx, sourceOut)).To(Succeed())
 
-		_, err = r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		_, err = r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		targetOut := &corev1.Secret{}
@@ -208,7 +208,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("get source secret"))
 	})
@@ -237,7 +237,7 @@ var _ = Describe("Secret copy helpers", func() {
 		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
 		tc := buildTrackingClient(cl, dt)
 
-		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc)
+		_, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, DefaultTenantNamespace)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("sync target secret"))
 	})

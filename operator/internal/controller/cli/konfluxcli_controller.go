@@ -86,9 +86,10 @@ func (r *KonfluxCLIReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.CLI),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konfluxCLI.Spec.NamespacePrefix,
 	})
 
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, konfluxCLI.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -109,8 +110,8 @@ func (r *KonfluxCLIReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	return ctrl.Result{}, nil
 }
 
-func (r *KonfluxCLIReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.CLI)
+func (r *KonfluxCLIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.CLI, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get manifests for CLI: %w", err)
 	}

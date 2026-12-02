@@ -25,6 +25,8 @@ import (
 
 // KonfluxInternalRegistrySpec defines the desired state of KonfluxInternalRegistry.
 type KonfluxInternalRegistrySpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
 }

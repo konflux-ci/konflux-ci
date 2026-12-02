@@ -22,6 +22,7 @@ import (
 
 // KonfluxCLISpec defines the desired state of KonfluxCLI.
 type KonfluxCLISpec struct {
+	OperandNamespaceSpec `json:",inline"`
 }
 
 // KonfluxCLIStatus defines the observed state of KonfluxCLI.

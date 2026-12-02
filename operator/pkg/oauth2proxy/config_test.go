@@ -126,14 +126,35 @@ func TestWithOIDCURLs(t *testing.T) {
 }
 
 func TestWithInternalDexURLs(t *testing.T) {
-	g := NewGomegaWithT(t)
+	tests := []struct {
+		name      string
+		namespace string
+		host      string
+	}{
+		{
+			name:      "without a namespace prefix",
+			namespace: "konflux-ui",
+			host:      "dex.konflux-ui.svc.cluster.local:9443",
+		},
+		{
+			name:      "with a namespace prefix",
+			namespace: "e2e-konflux-ui",
+			host:      "dex.e2e-konflux-ui.svc.cluster.local:9443",
+		},
+	}
 
-	envVars := applyOption(WithInternalDexURLs())
-	envMap := envVarsToMap(envVars)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
 
-	g.Expect(envMap["OAUTH2_PROXY_SKIP_OIDC_DISCOVERY"]).To(Equal("true"))
-	g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/token"))
-	g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/keys"))
+			envVars := applyOption(WithInternalDexURLs(tt.namespace))
+			envMap := envVarsToMap(envVars)
+
+			g.Expect(envMap["OAUTH2_PROXY_SKIP_OIDC_DISCOVERY"]).To(Equal("true"))
+			g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(Equal("https://" + tt.host + "/idp/token"))
+			g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(Equal("https://" + tt.host + "/idp/keys"))
+		})
+	}
 }
 
 func TestWithCookieConfig(t *testing.T) {

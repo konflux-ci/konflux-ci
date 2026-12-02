@@ -168,6 +168,12 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), integrationService, crKind)
 
+	integrationNamespace, err := manifests.EffectiveNamespace(
+		integrationService.Spec.NamespacePrefix, integrationServiceNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve integration-service namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             integrationService,
@@ -175,6 +181,7 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.Integration),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   integrationService.Spec.NamespacePrefix,
 	})
 
 	// Fetch KonfluxUI to get console URL
@@ -189,7 +196,7 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 	}
 
 	// Ensure the integration-service namespace exists before creating resources in it.
-	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.Integration, integrationServiceNamespace, tc); err != nil {
+	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.Integration, integrationService.Spec.NamespacePrefix, integrationNamespace, tc); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
 	}
 
@@ -200,20 +207,20 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 	// operator-owned trusted-ca is then deleted by CleanupOrphans. Clearing
 	// the field restores the platform-injected object on the next reconcile.
 	if integrationService.Spec.TrustedCA == nil {
-		if err := common.EnsureTrustedCAConfigMap(ctx, integrationServiceNamespace, tc, r.ClusterInfo); err != nil {
+		if err := common.EnsureTrustedCAConfigMap(ctx, integrationNamespace, tc, r.ClusterInfo); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "ensure trusted-ca ConfigMap")
 		}
 	}
 
 	// Apply all embedded manifests (namespace is already ensured above).
-	if err := r.applyManifests(ctx, tc, integrationService, consoleURL); err != nil {
+	if err := r.applyManifests(ctx, tc, integrationService, integrationNamespace, consoleURL); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	scrapeResult := reconcile.Result{}
 	if integrationService.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
 		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
-		scraper := kubernetes.OperandMetricsScraperSA(integrationServiceNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(integrationNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:             r.Client,
@@ -221,22 +228,22 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 			Clock:              r.Clock,
 			TokenCreator:       r.TokenCreator,
 			Scraper:            scraper,
-			OperandNamespace:   integrationServiceNamespace,
+			OperandNamespace:   integrationNamespace,
 			ServiceMonitorName: "integration-service",
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.Integration)
+				objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Integration, integrationService.Spec.NamespacePrefix)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, integrationServiceNamespace, "integration-service")
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, integrationNamespace, "integration-service")
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-						integrationServiceNamespace, "integration-service")
+						integrationNamespace, "integration-service")
 				}
-				if err := common.ApplyMetricsScraperBindingSubjects(integrationServiceNamespace, sm); err != nil {
+				if err := common.ApplyMetricsScraperBindingSubjects(integrationNamespace, sm); err != nil {
 					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 				}
 				return tc.ApplyOwned(applyCtx, sm)
@@ -275,18 +282,20 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 // ConfigMap or key is missing, a live annotation is reused so SSA cannot
 // prune it and roll running pods. When spec.trustedCA is omitted on
 // OpenShift, the hash is of the platform trusted-ca bundle instead.
-func (r *KonfluxIntegrationServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxIntegrationService, consoleURL string) error {
+func (r *KonfluxIntegrationServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxIntegrationService, namespace string, consoleURL string) error {
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.Integration)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Integration, owner.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for Integration: %w", err)
 	}
 
-	trustedCAHash, err := common.TrustedCAHashForApply(ctx, r.Client, r.ClusterInfo, owner.Spec.TrustedCA, integrationServiceTrustedCATarget)
+	trustedCATarget := integrationServiceTrustedCATarget
+	trustedCATarget.Namespace = namespace
+	trustedCAHash, err := common.TrustedCAHashForApply(ctx, r.Client, r.ClusterInfo, owner.Spec.TrustedCA, trustedCATarget)
 	if err != nil {
 		return fmt.Errorf("lookup trusted CA hash: %w", err)
 	}
@@ -325,7 +334,7 @@ func (r *KonfluxIntegrationServiceReconciler) applyManifests(ctx context.Context
 			}
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(integrationServiceNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -501,9 +510,6 @@ func (r *KonfluxIntegrationServiceReconciler) SetupWithManager(mgr ctrl.Manager)
 		controllerBuilder = controllerBuilder.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != integrationServiceNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),

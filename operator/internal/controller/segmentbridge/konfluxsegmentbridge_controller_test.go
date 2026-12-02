@@ -68,7 +68,7 @@ var _ clusterinfo.DiscoveryClient = (*mockDiscoveryClient)(nil)
 // used to exercise the Reconcile error-handling branch for applyManifests failures.
 type failingManifestSource struct{ err error }
 
-func (f *failingManifestSource) GetForComponent(_ manifests.Component) ([]client.Object, error) {
+func (f *failingManifestSource) GetForComponentWithNamespacePrefix(_ manifests.Component, _ string) ([]client.Object, error) {
 	return nil, f.err
 }
 

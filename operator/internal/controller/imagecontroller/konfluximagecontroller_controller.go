@@ -147,6 +147,12 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), imageController, crKind)
 
+	effectiveNamespace, err := manifests.EffectiveNamespace(
+		imageController.Spec.NamespacePrefix, imageControllerNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve image-controller namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             imageController,
@@ -154,17 +160,18 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.ImageController),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   imageController.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, imageController); err != nil {
+	if err := r.applyManifests(ctx, tc, imageController, effectiveNamespace); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	scrapeResult := reconcile.Result{}
 	if imageController.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
 		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
-		scraper := kubernetes.OperandMetricsScraperSA(imageControllerNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(effectiveNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:             r.Client,
@@ -172,22 +179,22 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 			Clock:              r.Clock,
 			TokenCreator:       r.TokenCreator,
 			Scraper:            scraper,
-			OperandNamespace:   imageControllerNamespace,
+			OperandNamespace:   effectiveNamespace,
 			ServiceMonitorName: "image-controller",
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.ImageController)
+				objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.ImageController, imageController.Spec.NamespacePrefix)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, imageControllerNamespace, "image-controller")
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, effectiveNamespace, "image-controller")
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-						imageControllerNamespace, "image-controller")
+						effectiveNamespace, "image-controller")
 				}
-				if err := common.ApplyMetricsScraperBindingSubjects(imageControllerNamespace, sm); err != nil {
+				if err := common.ApplyMetricsScraperBindingSubjects(effectiveNamespace, sm); err != nil {
 					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 				}
 				return tc.ApplyOwned(applyCtx, sm)
@@ -221,13 +228,13 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxImageController) error {
+func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxImageController, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.ImageController)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.ImageController, owner.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for ImageController: %w", err)
 	}
@@ -272,7 +279,7 @@ func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, t
 			}
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(imageControllerNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -401,9 +408,6 @@ func (r *KonfluxImageControllerReconciler) SetupWithManager(mgr ctrl.Manager) er
 		controllerBuilder = controllerBuilder.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != imageControllerNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),

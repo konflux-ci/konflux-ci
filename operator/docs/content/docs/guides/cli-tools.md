@@ -55,6 +55,13 @@ ReleasePlanAdmission, and wires up a ReleasePlan in the tenant namespace.
 
 Run `./setup-release.sh -h` for the full list of options.
 
+If Konflux was installed with a namespace prefix, export the same prefix before
+running the script:
+
+```bash
+export KONFLUX_NAMESPACE_PREFIX=<prefix>
+```
+
 ## Why scripts are shipped with the operator
 
 Delivering the scripts as part of the operator deployment ensures that the tools

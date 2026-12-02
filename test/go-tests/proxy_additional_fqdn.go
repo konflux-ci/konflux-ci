@@ -55,6 +55,9 @@ func uiNamespaceForProxyTests() string {
 	if ns := strings.TrimSpace(os.Getenv("KONFLUX_UI_NAMESPACE")); ns != "" {
 		return ns
 	}
+	if prefix := strings.TrimSpace(os.Getenv("KONFLUX_NAMESPACE_PREFIX")); prefix != "" {
+		return prefix + "konflux-ui"
+	}
 	return "konflux-ui"
 }
 

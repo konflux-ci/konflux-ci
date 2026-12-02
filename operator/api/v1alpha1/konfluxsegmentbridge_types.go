@@ -36,6 +36,8 @@ const (
 
 // KonfluxSegmentBridgeSpec defines the desired state of KonfluxSegmentBridge.
 type KonfluxSegmentBridgeSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// SegmentKey is the write key used to authenticate with the Segment API.
 	// When not specified, no telemetry data is sent unless SegmentKeySecretRef
 	// is set. Provide your own Segment write key to enable telemetry.

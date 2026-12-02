@@ -887,6 +887,110 @@ func TestClient_ApplyOwned(t *testing.T) {
 	g.Expect(fetched.Data["key"]).To(Equal("value"))
 }
 
+func TestClient_ApplyOwned_RejectsUnownedNamespace(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "existing-namespace"}},
+	).Build()
+	owner := createClusterScopedTestOwner(g, fakeClient)
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+		NamespacePrefix:   "e2e-",
+	})
+
+	namespace := &corev1.Namespace{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{Name: "existing-namespace"},
+	}
+	err := tc.ApplyOwned(ctx, namespace)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("not owned by"))
+}
+
+func TestClient_ApplyOwned_AcceptsOwnedNamespace(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	owner := createClusterScopedTestOwner(g, fakeClient)
+	existing := &corev1.Namespace{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "owned-namespace",
+			Labels: map[string]string{
+				testOwnerLabel: owner.Name,
+			},
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "v1",
+					Kind:       "Namespace",
+					Name:       owner.Name,
+					UID:        owner.UID,
+					Controller: ptr.To(true),
+				},
+			},
+		},
+	}
+	g.Expect(fakeClient.Create(ctx, existing)).To(Succeed())
+
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+		NamespacePrefix:   "e2e-",
+	})
+	desired := existing.DeepCopy()
+	desired.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"}
+	err := tc.ApplyOwned(ctx, desired)
+	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestClient_ApplyOwned_EmptyPrefixAdoptsExistingNamespace(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "existing-namespace"}},
+	).Build()
+	owner := createClusterScopedTestOwner(g, fakeClient)
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+
+	namespace := &corev1.Namespace{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{Name: "existing-namespace"},
+	}
+	g.Expect(tc.ApplyOwned(ctx, namespace)).To(Succeed())
+}
+
+func createClusterScopedTestOwner(g *WithT, fakeClient client.Client) *corev1.Namespace {
+	owner := &corev1.Namespace{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "test-owner",
+			UID:  "test-owner-uid",
+		},
+	}
+	g.Expect(fakeClient.Create(context.Background(), owner)).To(Succeed())
+	return owner
+}
+
 func TestClient_ApplyOwned_ErrorWithoutOwnershipConfig(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()

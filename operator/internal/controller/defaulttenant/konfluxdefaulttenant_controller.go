@@ -105,6 +105,12 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), defaultTenant, crKind)
 
+	defaultTenantNamespace, err := manifests.EffectiveNamespace(
+		defaultTenant.Spec.NamespacePrefix, DefaultTenantNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve default-tenant namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             defaultTenant,
@@ -112,14 +118,15 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.DefaultTenant),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   defaultTenant.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, defaultTenant.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if result, err := r.syncInternalRegistryCredentialsSecret(ctx, tc); err != nil {
+	if result, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, defaultTenantNamespace); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	} else if result.RequeueAfter > 0 {
 		return result, nil
@@ -149,10 +156,10 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
 	log := logf.FromContext(ctx)
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.DefaultTenant)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.DefaultTenant, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for DefaultTenant: %w", err)
 	}
@@ -178,6 +185,7 @@ func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc 
 func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	ctx context.Context,
 	tc *tracking.Client,
+	defaultTenantNamespace string,
 ) (ctrl.Result, error) {
 	registry := &konfluxv1alpha1.KonfluxInternalRegistry{}
 	if err := r.Get(ctx, client.ObjectKey{Name: internalregistry.CRName}, registry); err != nil {
@@ -188,21 +196,25 @@ func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	}
 
 	source := &corev1.Secret{}
+	sourceNamespace, err := manifests.EffectiveNamespace(registry.Spec.NamespacePrefix, internalregistry.RegistryNamespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	if err := r.Get(ctx, client.ObjectKey{
-		Namespace: RegistrySourceSecretNamespace,
+		Namespace: sourceNamespace,
 		Name:      RegistrySourceSecretName,
 	}, source); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
-		return ctrl.Result{}, fmt.Errorf("get source secret %s/%s: %w", RegistrySourceSecretNamespace, RegistrySourceSecretName, err)
+		return ctrl.Result{}, fmt.Errorf("get source secret %s/%s: %w", sourceNamespace, RegistrySourceSecretName, err)
 	}
 
 	target := &corev1.Secret{}
 	target.APIVersion = "v1"
 	target.Kind = "Secret"
 	target.SetName(RegistryCredentialsSecretName)
-	target.SetNamespace(DefaultTenantNamespace)
+	target.SetNamespace(defaultTenantNamespace)
 	target.Type = source.Type
 	// Keep copied secrets mutable so source credential rotations can be propagated.
 	target.Immutable = nil
@@ -212,7 +224,7 @@ func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	}
 	target.StringData = nil
 	if err := tc.ApplyOwned(ctx, target); err != nil {
-		return ctrl.Result{}, fmt.Errorf("sync target secret %s/%s: %w", DefaultTenantNamespace, RegistryCredentialsSecretName, err)
+		return ctrl.Result{}, fmt.Errorf("sync target secret %s/%s: %w", defaultTenantNamespace, RegistryCredentialsSecretName, err)
 	}
 
 	return ctrl.Result{}, nil
@@ -228,12 +240,16 @@ func (r *KonfluxDefaultTenantReconciler) mapSourceSecretToDefaultTenant(
 	if !ok {
 		return nil
 	}
-	if secret.GetNamespace() != RegistrySourceSecretNamespace || secret.GetName() != RegistrySourceSecretName {
+	if secret.GetName() != RegistrySourceSecretName {
 		return nil
 	}
 
 	dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
 	if err := r.Get(ctx, client.ObjectKey{Name: CRName}, dt); err != nil {
+		return nil
+	}
+	sourceNamespace, err := manifests.EffectiveNamespace(dt.Spec.NamespacePrefix, internalregistry.RegistryNamespace)
+	if err != nil || secret.GetNamespace() != sourceNamespace {
 		return nil
 	}
 	return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
@@ -253,7 +269,7 @@ func (r *KonfluxDefaultTenantReconciler) SetupWithManager(mgr ctrl.Manager) erro
 			handler.EnqueueRequestsFromMapFunc(r.mapSourceSecretToDefaultTenant),
 			builder.WithPredicates(
 				crpredicate.NewPredicateFuncs(func(o client.Object) bool {
-					return o.GetNamespace() == RegistrySourceSecretNamespace && o.GetName() == RegistrySourceSecretName
+					return o.GetName() == RegistrySourceSecretName
 				}),
 			)).
 		Complete(r)

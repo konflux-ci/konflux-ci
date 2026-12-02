@@ -146,6 +146,7 @@ func (r *KonfluxCertManagerReconciler) Reconcile(ctx context.Context, req ctrl.R
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.CertManager),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   certManager.Spec.NamespacePrefix,
 	})
 
 	// Apply PKI manifests (Certificate + ClusterIssuers) when createClusterIssuer is enabled.

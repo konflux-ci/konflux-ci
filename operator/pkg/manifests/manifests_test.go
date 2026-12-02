@@ -1,11 +1,15 @@
 package manifests
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -251,5 +255,203 @@ func TestGetCRDNamesForComponent(t *testing.T) {
 				t.Errorf("GetCRDNamesForComponent(%s) expected non-empty names", tt.component)
 			}
 		})
+	}
+}
+
+func TestTransformNamespacePrefix(t *testing.T) {
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "build-service"},
+	}
+	if err := TransformNamespacePrefix(namespace, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if namespace.Name != "e2e-build-service" {
+		t.Fatalf("namespace name = %q, want %q", namespace.Name, "e2e-build-service")
+	}
+}
+
+func TestTransformNamespacePrefixEmptyIsUnchanged(t *testing.T) {
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "build-service"},
+		Data: map[string]string{
+			"endpoint": "https://service.build-service.svc:8443",
+			"registry": "registry-service.kind-registry",
+		},
+	}
+	before := configMap.DeepCopy()
+	if err := TransformNamespacePrefix(configMap, ""); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if !reflect.DeepEqual(configMap, before) {
+		t.Fatalf("empty prefix changed object: got %#v, want %#v", configMap, before)
+	}
+}
+
+func TestTransformNamespacePrefixRewritesManagedReferencesOnly(t *testing.T) {
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "config", Namespace: "build-service"},
+		Data: map[string]string{
+			"managed":       "https://service.build-service.svc:8443",
+			"registry":      "registry-service.kind-registry",
+			"short-host":    "dex.konflux-ui",
+			"cert-manager":  "https://service.cert-manager.svc",
+			"tekton":        "https://service.tekton-pipelines.svc",
+			"resource-name": "build-service",
+		},
+	}
+	if err := TransformNamespacePrefix(configMap, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+
+	assertEqual := func(key, want string) {
+		t.Helper()
+		if got := configMap.Data[key]; got != want {
+			t.Fatalf("%s = %q, want %q", key, got, want)
+		}
+	}
+	assertEqual("managed", "https://service.e2e-build-service.svc:8443")
+	assertEqual("registry", "registry-service.e2e-kind-registry")
+	assertEqual("short-host", "dex.e2e-konflux-ui")
+	assertEqual("cert-manager", "https://service.cert-manager.svc")
+	assertEqual("tekton", "https://service.tekton-pipelines.svc")
+	assertEqual("resource-name", "build-service")
+}
+
+func TestTransformNamespacePrefixRewritesNetworkPolicySelectors(t *testing.T) {
+	policy := &networkingv1.NetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "allow", Namespace: "namespace-lister"},
+		Spec: networkingv1.NetworkPolicySpec{
+			Ingress: []networkingv1.NetworkPolicyIngressRule{{
+				From: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{namespaceNameLabel: "konflux-ui"},
+					},
+				}, {
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchLabels: map[string]string{namespaceNameLabel: "openshift-user-workload-monitoring"},
+					},
+				}},
+			}},
+			Egress: []networkingv1.NetworkPolicyEgressRule{{
+				To: []networkingv1.NetworkPolicyPeer{{
+					NamespaceSelector: &metav1.LabelSelector{
+						MatchExpressions: []metav1.LabelSelectorRequirement{{
+							Key:      namespaceNameLabel,
+							Operator: metav1.LabelSelectorOpIn,
+							Values:   []string{"build-service", "cert-manager"},
+						}, {
+							Key:      namespaceNameLabel,
+							Operator: metav1.LabelSelectorOpNotIn,
+							Values:   []string{"release-service", "kube-system"},
+						}},
+					},
+				}},
+			}},
+		},
+	}
+
+	if err := TransformNamespacePrefix(policy, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if got := policy.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels[namespaceNameLabel]; got != "e2e-konflux-ui" {
+		t.Fatalf("managed namespace selector = %q, want %q", got, "e2e-konflux-ui")
+	}
+	dependencySelector := policy.Spec.Ingress[0].From[1].NamespaceSelector.MatchLabels[namespaceNameLabel]
+	if got := dependencySelector; got != "openshift-user-workload-monitoring" {
+		t.Fatalf("dependency namespace selector = %q, want %q", got, "openshift-user-workload-monitoring")
+	}
+	if got := policy.Spec.Egress[0].To[0].NamespaceSelector.MatchExpressions[0].Values[0]; got != "e2e-build-service" {
+		t.Fatalf("managed match expression value = %q, want %q", got, "e2e-build-service")
+	}
+	if got := policy.Spec.Egress[0].To[0].NamespaceSelector.MatchExpressions[0].Values[1]; got != "cert-manager" {
+		t.Fatalf("dependency match expression value = %q, want %q", got, "cert-manager")
+	}
+	if got := policy.Spec.Egress[0].To[0].NamespaceSelector.MatchExpressions[1].Values[0]; got != "e2e-release-service" {
+		t.Fatalf("managed NotIn match expression value = %q, want %q", got, "e2e-release-service")
+	}
+	if got := policy.Spec.Egress[0].To[0].NamespaceSelector.MatchExpressions[1].Values[1]; got != "kube-system" {
+		t.Fatalf("dependency NotIn match expression value = %q, want %q", got, "kube-system")
+	}
+}
+
+func TestTransformNamespacePrefixRewritesCertManagerCAAnnotation(t *testing.T) {
+	object := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "webhook",
+			Annotations: map[string]string{
+				"cert-manager.io/inject-ca-from": "release-service/serving-cert",
+			},
+		},
+	}
+
+	if err := TransformNamespacePrefix(object, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if got := object.Annotations["cert-manager.io/inject-ca-from"]; got != "e2e-release-service/serving-cert" {
+		t.Fatalf("inject-ca-from annotation = %q, want %q", got, "e2e-release-service/serving-cert")
+	}
+}
+
+func TestTransformNamespacePrefixRewritesEmbeddedWebhookCAAnnotations(t *testing.T) {
+	store, err := NewObjectStore(testScheme(t))
+	if err != nil {
+		t.Fatalf("NewObjectStore() error = %v", err)
+	}
+
+	objects, err := store.GetForComponentWithNamespacePrefix(Release, "e2e-")
+	if err != nil {
+		t.Fatalf("GetForComponentWithNamespacePrefix(Release) error = %v", err)
+	}
+
+	checked := 0
+	for _, object := range objects {
+		value, exists := object.GetAnnotations()["cert-manager.io/inject-ca-from"]
+		if !exists {
+			continue
+		}
+		checked++
+		if value != "e2e-release-service/serving-cert" {
+			t.Fatalf("inject-ca-from annotation on %s = %q, want %q",
+				object.GetObjectKind().GroupVersionKind().Kind, value, "e2e-release-service/serving-cert")
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no release objects contained cert-manager.io/inject-ca-from")
+	}
+}
+
+func TestTransformNamespacePrefixRewritesNamespaceFields(t *testing.T) {
+	object := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "example.com/v1",
+		"kind":       "Example",
+		"metadata":   map[string]interface{}{"name": "example"},
+		"spec":       map[string]interface{}{"namespace": "release-service"},
+	}}
+	if err := TransformNamespacePrefix(object, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if got, _, _ := unstructured.NestedString(object.Object, "spec", "namespace"); got != "e2e-release-service" {
+		t.Fatalf("spec.namespace = %q, want %q", got, "e2e-release-service")
+	}
+}
+
+func TestTransformNamespacePrefixKeepsSharedNamespacesUnprefixed(t *testing.T) {
+	object := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-config", Namespace: "konflux-info"},
+	}
+
+	if err := TransformNamespacePrefix(object, "e2e-"); err != nil {
+		t.Fatalf("TransformNamespacePrefix() error = %v", err)
+	}
+	if object.Namespace != "konflux-info" {
+		t.Fatalf("namespace = %q, want %q", object.Namespace, "konflux-info")
+	}
+
+	effective, err := EffectiveNamespace("e2e-", "konflux-info")
+	if err != nil {
+		t.Fatalf("EffectiveNamespace() error = %v", err)
+	}
+	if effective != "konflux-info" {
+		t.Fatalf("effective namespace = %q, want %q", effective, "konflux-info")
 	}
 }

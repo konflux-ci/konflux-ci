@@ -233,6 +233,24 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), konflux, crKind)
 
+	if konflux.Status.EffectiveNamespacePrefix == "" {
+		konflux.Status.EffectiveNamespacePrefix = konflux.Spec.NamespacePrefix
+		if err := r.Status().Update(ctx, konflux); err != nil {
+			return errHandler.HandleStatusUpdateError(ctx, err)
+		}
+	} else if konflux.Status.EffectiveNamespacePrefix != konflux.Spec.NamespacePrefix {
+		condition.SetCondition(konflux, metav1.Condition{
+			Type:    constant.ConditionTypeReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  condition.ReasonNamespacePrefixImmutable,
+			Message: "spec.namespacePrefix is immutable after installation",
+		})
+		if err := r.Status().Update(ctx, konflux); err != nil {
+			return errHandler.HandleStatusUpdateError(ctx, err)
+		}
+		return ctrl.Result{}, nil
+	}
+
 	// Initialize tracking client for declarative resource management
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             konflux,
@@ -240,11 +258,12 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         "konflux",
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konflux.Spec.NamespacePrefix,
 	})
 
 	// Apply the KonfluxApplicationAPI CR (enabled by default)
 	if konflux.Spec.IsApplicationAPIEnabled() {
-		if err := r.applyKonfluxApplicationAPI(ctx, tc); err != nil {
+		if err := r.applyKonfluxApplicationAPI(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxApplicationAPI")
 		}
 	}
@@ -279,7 +298,7 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Apply the KonfluxRBAC CR (enabled by default)
 	if konflux.Spec.IsRBACEnabled() {
-		if err := r.applyKonfluxRBAC(ctx, tc); err != nil {
+		if err := r.applyKonfluxRBAC(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxRBAC")
 		}
 	}
@@ -321,14 +340,14 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Apply the KonfluxInternalRegistry CR (only if enabled, defaults to false)
 	if konflux.Spec.IsInternalRegistryEnabled() {
-		if err := r.applyKonfluxInternalRegistry(ctx, tc); err != nil {
+		if err := r.applyKonfluxInternalRegistry(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxInternalRegistry")
 		}
 	}
 
 	// Apply the KonfluxDefaultTenant CR (enabled by default)
 	if konflux.Spec.IsDefaultTenantEnabled() {
-		if err := r.applyKonfluxDefaultTenant(ctx, tc); err != nil {
+		if err := r.applyKonfluxDefaultTenant(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxDefaultTenant")
 		}
 	}
@@ -342,7 +361,7 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Apply the KonfluxCLI CR (enabled by default)
 	if konflux.Spec.IsCLIEnabled() {
-		if err := r.applyKonfluxCLI(ctx, tc); err != nil {
+		if err := r.applyKonfluxCLI(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxCLI")
 		}
 	}
@@ -621,6 +640,7 @@ func (r *KonfluxReconciler) applyKonfluxBuildService(ctx context.Context, tc *tr
 	if owner.Spec.KonfluxBuildService != nil && owner.Spec.KonfluxBuildService.Spec != nil {
 		spec.KonfluxBuildServiceConfigSpec = *owner.Spec.KonfluxBuildService.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	// Ensure PipelineConfig is always present in the SSA payload so the
@@ -653,6 +673,7 @@ func (r *KonfluxReconciler) applyKonfluxIntegrationService(ctx context.Context, 
 	if owner.Spec.KonfluxIntegrationService != nil && owner.Spec.KonfluxIntegrationService.Spec != nil {
 		spec.KonfluxIntegrationServiceConfigSpec = *owner.Spec.KonfluxIntegrationService.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	integrationService := &konfluxv1alpha1.KonfluxIntegrationService{
@@ -678,6 +699,7 @@ func (r *KonfluxReconciler) applyKonfluxReleaseService(ctx context.Context, tc *
 	if owner.Spec.KonfluxReleaseService != nil && owner.Spec.KonfluxReleaseService.Spec != nil {
 		spec.KonfluxReleaseServiceConfigSpec = *owner.Spec.KonfluxReleaseService.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	releaseService := &konfluxv1alpha1.KonfluxReleaseService{
@@ -702,6 +724,7 @@ func (r *KonfluxReconciler) applyKonfluxUI(ctx context.Context, tc *tracking.Cli
 	if owner.Spec.KonfluxUI != nil && owner.Spec.KonfluxUI.Spec != nil {
 		spec.KonfluxUIConfigSpec = *owner.Spec.KonfluxUI.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	ui := &konfluxv1alpha1.KonfluxUI{
@@ -720,7 +743,7 @@ func (r *KonfluxReconciler) applyKonfluxUI(ctx context.Context, tc *tracking.Cli
 }
 
 // applyKonfluxRBAC creates or updates the KonfluxRBAC CR.
-func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	konfluxRBAC := &konfluxv1alpha1.KonfluxRBAC{
@@ -732,6 +755,7 @@ func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.C
 			Name: rbac.CRName,
 		},
 	}
+	konfluxRBAC.Spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	log.Info("Applying KonfluxRBAC CR", "name", konfluxRBAC.Name)
 	return tc.ApplyOwned(ctx, konfluxRBAC)
@@ -745,6 +769,7 @@ func (r *KonfluxReconciler) applyKonfluxInfo(ctx context.Context, tc *tracking.C
 	if owner.Spec.KonfluxInfo != nil && owner.Spec.KonfluxInfo.Spec != nil {
 		spec = *owner.Spec.KonfluxInfo.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	// Normalize Banner field to prevent empty banner array from being serialized
 	if spec.Banner != nil && (spec.Banner.Items == nil || len(*spec.Banner.Items) == 0) {
@@ -774,6 +799,7 @@ func (r *KonfluxReconciler) applyKonfluxNamespaceLister(ctx context.Context, tc 
 	if owner.Spec.NamespaceLister != nil && owner.Spec.NamespaceLister.Spec != nil {
 		spec.KonfluxNamespaceListerConfigSpec = *owner.Spec.NamespaceLister.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	konfluxNamespaceLister := &konfluxv1alpha1.KonfluxNamespaceLister{
@@ -799,6 +825,7 @@ func (r *KonfluxReconciler) applyKonfluxEnterpriseContract(ctx context.Context, 
 	if owner.Spec.EnterpriseContract != nil {
 		spec.SkipPolicies = owner.Spec.EnterpriseContract.SkipPolicies
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	konfluxEnterpriseContract := &konfluxv1alpha1.KonfluxEnterpriseContract{
 		TypeMeta: metav1.TypeMeta{
@@ -816,7 +843,7 @@ func (r *KonfluxReconciler) applyKonfluxEnterpriseContract(ctx context.Context, 
 }
 
 // applyKonfluxApplicationAPI creates or updates the KonfluxApplicationAPI CR.
-func (r *KonfluxReconciler) applyKonfluxApplicationAPI(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxApplicationAPI(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	applicationAPI := &konfluxv1alpha1.KonfluxApplicationAPI{
@@ -828,6 +855,7 @@ func (r *KonfluxReconciler) applyKonfluxApplicationAPI(ctx context.Context, tc *
 			Name: applicationapi.CRName,
 		},
 	}
+	applicationAPI.Spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	log.Info("Applying KonfluxApplicationAPI CR", "name", applicationAPI.Name)
 	return tc.ApplyOwned(ctx, applicationAPI)
@@ -842,6 +870,7 @@ func (r *KonfluxReconciler) applyKonfluxImageController(ctx context.Context, tc 
 	if owner.Spec.ImageController != nil && owner.Spec.ImageController.Spec != nil {
 		spec.KonfluxImageControllerConfigSpec = *owner.Spec.ImageController.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 	spec.ComponentMetrics = common.ForwardedComponentMetrics(owner)
 
 	imageController := &konfluxv1alpha1.KonfluxImageController{
@@ -868,6 +897,7 @@ func (r *KonfluxReconciler) applyKonfluxCertManager(ctx context.Context, tc *tra
 		spec.CreateClusterIssuer = owner.Spec.CertManager.CreateClusterIssuer
 		spec.DistributeClusterCABundle = owner.Spec.CertManager.DistributeClusterCABundle
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	certManager := &konfluxv1alpha1.KonfluxCertManager{
 		TypeMeta: metav1.TypeMeta{
@@ -886,7 +916,7 @@ func (r *KonfluxReconciler) applyKonfluxCertManager(ctx context.Context, tc *tra
 
 // applyKonfluxInternalRegistry creates or updates the KonfluxInternalRegistry CR.
 // The caller is responsible for checking if internal registry is enabled.
-func (r *KonfluxReconciler) applyKonfluxInternalRegistry(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxInternalRegistry(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	registry := &konfluxv1alpha1.KonfluxInternalRegistry{
@@ -898,6 +928,7 @@ func (r *KonfluxReconciler) applyKonfluxInternalRegistry(ctx context.Context, tc
 			Name: internalregistry.CRName,
 		},
 	}
+	registry.Spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	log.Info("Applying KonfluxInternalRegistry CR", "name", registry.Name)
 	return tc.ApplyOwned(ctx, registry)
@@ -905,7 +936,7 @@ func (r *KonfluxReconciler) applyKonfluxInternalRegistry(ctx context.Context, tc
 
 // applyKonfluxDefaultTenant creates or updates the KonfluxDefaultTenant CR.
 // The caller is responsible for checking if default tenant is enabled.
-func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	defaultTenantCR := &konfluxv1alpha1.KonfluxDefaultTenant{
@@ -917,6 +948,7 @@ func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *t
 			Name: defaulttenant.CRName,
 		},
 	}
+	defaultTenantCR.Spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	log.Info("Applying KonfluxDefaultTenant CR", "name", defaultTenantCR.Name)
 	return tc.ApplyOwned(ctx, defaultTenantCR)
@@ -931,6 +963,7 @@ func (r *KonfluxReconciler) applyKonfluxSegmentBridge(ctx context.Context, tc *t
 	if owner.Spec.Telemetry != nil && owner.Spec.Telemetry.Spec != nil {
 		spec = *owner.Spec.Telemetry.Spec
 	}
+	spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	segmentBridgeCR := &konfluxv1alpha1.KonfluxSegmentBridge{
 		TypeMeta: metav1.TypeMeta{
@@ -948,7 +981,7 @@ func (r *KonfluxReconciler) applyKonfluxSegmentBridge(ctx context.Context, tc *t
 }
 
 // applyKonfluxCLI creates or updates the KonfluxCLI CR.
-func (r *KonfluxReconciler) applyKonfluxCLI(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxCLI(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	cliCR := &konfluxv1alpha1.KonfluxCLI{
@@ -960,6 +993,7 @@ func (r *KonfluxReconciler) applyKonfluxCLI(ctx context.Context, tc *tracking.Cl
 			Name: clictrl.CRName,
 		},
 	}
+	cliCR.Spec.NamespacePrefix = owner.Spec.NamespacePrefix
 
 	log.Info("Applying KonfluxCLI CR", "name", cliCR.Name)
 	return tc.ApplyOwned(ctx, cliCR)

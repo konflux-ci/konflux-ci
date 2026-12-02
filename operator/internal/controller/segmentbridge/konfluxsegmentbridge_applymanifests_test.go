@@ -42,7 +42,7 @@ type fakeManifestSource struct {
 	err     error
 }
 
-func (f *fakeManifestSource) GetForComponent(_ manifests.Component) ([]client.Object, error) {
+func (f *fakeManifestSource) GetForComponentWithNamespacePrefix(_ manifests.Component, _ string) ([]client.Object, error) {
 	return f.objects, f.err
 }
 

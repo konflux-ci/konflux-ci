@@ -90,12 +90,17 @@ type setupReleaseResult struct {
 // namespace, ImageRepositories, EnterpriseContractPolicy, ReleasePlanAdmission,
 // and ReleasePlan needed by the release flow. releaseName controls the name of the
 // ReleasePlan and ReleasePlanAdmission resources (randomized per run to avoid collisions).
+func konfluxCLINamespace() string {
+	return strings.TrimSpace(os.Getenv("KONFLUX_NAMESPACE_PREFIX")) + "konflux-cli"
+}
+
 func runSetupRelease(appName, componentName, tenantNS, managedNS, releaseName string) (setupReleaseResult, error) {
 	var result setupReleaseResult
 	result.ECPName = "default"
 	result.TrustedArtifactsIR = "trusted-artifacts"
 
-	scriptContent, err := downloadScriptFromConfigMap("konflux-cli", "setup-release", "setup-release.sh")
+	cliNamespace := konfluxCLINamespace()
+	scriptContent, err := downloadScriptFromConfigMap(cliNamespace, "setup-release", "setup-release.sh")
 	if err != nil {
 		return result, fmt.Errorf("download setup-release.sh from ConfigMap: %w", err)
 	}
@@ -141,9 +146,9 @@ func runSetupRelease(appName, componentName, tenantNS, managedNS, releaseName st
 		}
 		patches := []scriptPatch{
 			{
-			// Rename the ECP in the heredoc so the managed-namespace copy matches
-			// the name the ReleasePlanAdmission points at.  fatal=true: a no-op here
-			// silently breaks the release run.
+				// Rename the ECP in the heredoc so the managed-namespace copy matches
+				// the name the ReleasePlanAdmission points at.  fatal=true: a no-op here
+				// silently breaks the release run.
 				name:          "ecp-rename",
 				re:            regexp.MustCompile(`(?m)^  name: \$\{CONFORMA_POLICY\}$`),
 				repl:          []byte("  name: " + ecpName),
@@ -211,7 +216,7 @@ func runSetupRelease(appName, componentName, tenantNS, managedNS, releaseName st
 		"-c", componentName,
 		"-r", releaseName,
 	}
-	klog.Infof("conformance: running setup-release.sh %v (from ConfigMap konflux-cli/setup-release)", args)
+	klog.Infof("conformance: running setup-release.sh %v (from ConfigMap %s/setup-release)", args, cliNamespace)
 	cmd := exec.Command(scriptPath, args...)
 	cmd.Stdout = ginkgo.GinkgoWriter
 	cmd.Stderr = ginkgo.GinkgoWriter

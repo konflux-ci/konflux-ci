@@ -110,6 +110,8 @@ type KonfluxIntegrationServiceConfigSpec struct {
 
 // KonfluxIntegrationServiceSpec defines the desired state of KonfluxIntegrationService.
 type KonfluxIntegrationServiceSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	KonfluxIntegrationServiceConfigSpec `json:",inline"`
 
 	// ComponentMetrics controls Prometheus scrape resources for this component.

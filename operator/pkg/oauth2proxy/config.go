@@ -23,6 +23,7 @@ limitations under the License.
 package oauth2proxy
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 
@@ -49,14 +50,6 @@ const (
 	// SessionCookieName is the oauth2-proxy session cookie (OAUTH2_PROXY_COOKIE_NAME).
 	// The __Host- prefix requires Secure, Path=/, and no Domain attribute.
 	SessionCookieName = "__Host-konflux-ci-cookie"
-)
-
-var (
-	// dexInternalURL is the internal Dex service URL used for token redemption and JWKS.
-	dexInternalURL = &url.URL{
-		Scheme: "https",
-		Host:   "dex.konflux-ui.svc.cluster.local:9443",
-	}
 )
 
 // --- Provider Configuration ---
@@ -102,7 +95,12 @@ func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.Contai
 
 // WithInternalDexURLs configures the internal URLs for direct Dex communication.
 // Uses cluster DNS to communicate with Dex for token redemption and JWKS.
-func WithInternalDexURLs() customization.ContainerOption {
+func WithInternalDexURLs(namespace string) customization.ContainerOption {
+	dexInternalURL := &url.URL{
+		Scheme: "https",
+		Host:   fmt.Sprintf("dex.%s.svc.cluster.local:9443", namespace),
+	}
+
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_OIDC_DISCOVERY", Value: "true"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_REDEEM_URL", Value: dexInternalURL.JoinPath("/idp/token").String()},

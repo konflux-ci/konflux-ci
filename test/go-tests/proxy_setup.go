@@ -155,6 +155,9 @@ func proxyTenantNamespace() string {
 	if ns := strings.TrimSpace(os.Getenv("KONFLUX_PROXY_TEST_NAMESPACE")); ns != "" {
 		return ns
 	}
+	if prefix := strings.TrimSpace(os.Getenv("KONFLUX_NAMESPACE_PREFIX")); prefix != "" {
+		return prefix + defaultProxyTenantNamespace
+	}
 	return defaultProxyTenantNamespace
 }
 
@@ -203,7 +206,11 @@ func proxyTektonWSPath(resource string) string {
 // not forwarded, so kubeadmin does not retain cluster-admin through the proxy and
 // secrets list follows the same tenant RBAC as Dex.
 func proxySecretsListExpectedStatus() int {
-	if proxyTenantNamespace() == defaultProxyTenantNamespace {
+	tenantNamespace := proxyTenantNamespace()
+	if prefix := strings.TrimSpace(os.Getenv("KONFLUX_NAMESPACE_PREFIX")); prefix != "" {
+		tenantNamespace = strings.TrimPrefix(tenantNamespace, prefix)
+	}
+	if tenantNamespace == defaultProxyTenantNamespace {
 		return http.StatusForbidden
 	}
 	return http.StatusOK

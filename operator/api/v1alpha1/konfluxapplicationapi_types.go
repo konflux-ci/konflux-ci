@@ -22,6 +22,8 @@ import (
 
 // KonfluxApplicationAPISpec defines the desired state of KonfluxApplicationAPI.
 type KonfluxApplicationAPISpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
 	// Important: Run "make" to regenerate code after modifying this file
 }

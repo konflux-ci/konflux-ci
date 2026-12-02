@@ -89,7 +89,7 @@ var SegmentBridgeClusterScopedAllowList tracking.ClusterScopedAllowList = nil
 // error-handling branches in applyManifests are exercised for real instead of
 // being structurally unreachable through the always-succeeding embedded manifests.
 type manifestSource interface {
-	GetForComponent(component manifests.Component) ([]client.Object, error)
+	GetForComponentWithNamespacePrefix(component manifests.Component, namespacePrefix string) ([]client.Object, error)
 }
 
 // KonfluxSegmentBridgeReconciler reconciles a KonfluxSegmentBridge object
@@ -125,19 +125,26 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), segmentBridge, crKind)
 
+	effectiveNamespace, err := manifests.EffectiveNamespace(
+		segmentBridge.Spec.NamespacePrefix, segmentBridgeNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve segment-bridge namespace")
+	}
+
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             segmentBridge,
 		OwnerLabelKey:     constant.KonfluxOwnerLabel,
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.SegmentBridge),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   segmentBridge.Spec.NamespacePrefix,
 	})
 
 	if err := r.applyManifests(ctx, tc, segmentBridge.Spec); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if err := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec); err != nil {
+	if err := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec, effectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment-bridge secret")
 	}
 
@@ -161,7 +168,7 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.SegmentBridge)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.SegmentBridge, spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for SegmentBridge: %w", err)
 	}
@@ -211,13 +218,13 @@ func (r *KonfluxSegmentBridgeReconciler) tektonResultsAPIAddr() string {
 //  3. Empty -- Secret is still created so the CronJob can reach the Results API;
 //     the segment-bridge scripts handle the missing key gracefully by skipping the
 //     upload step.
-func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx context.Context, tc *tracking.Client, spec *konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
+func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx context.Context, tc *tracking.Client, spec *konfluxv1alpha1.KonfluxSegmentBridgeSpec, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	var secretKey string
 	if spec.GetSegmentKey() == "" {
 		var err error
-		secretKey, err = segment.ResolveWriteKeySecretRef(ctx, r.Client, segmentBridgeNamespace, spec.GetSegmentKeySecretRef())
+		secretKey, err = segment.ResolveWriteKeySecretRef(ctx, r.Client, namespace, spec.GetSegmentKeySecretRef())
 		if err != nil {
 			return fmt.Errorf("failed to resolve segmentKeySecretRef: %w", err)
 		}
@@ -245,7 +252,7 @@ func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx contex
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      segmentBridgeSecretName,
-			Namespace: segmentBridgeNamespace,
+			Namespace: namespace,
 		},
 		StringData: data,
 	}
@@ -264,12 +271,16 @@ func (r *KonfluxSegmentBridgeReconciler) mapSegmentKeySecretToSegmentBridge(
 	obj client.Object,
 ) []ctrl.Request {
 	secret, ok := obj.(*corev1.Secret)
-	if !ok || secret.GetNamespace() != segmentBridgeNamespace {
+	if !ok {
 		return nil
 	}
 
 	sb := &konfluxv1alpha1.KonfluxSegmentBridge{}
 	if err := r.Get(ctx, client.ObjectKey{Name: CRName}, sb); err != nil {
+		return nil
+	}
+	effectiveNamespace, err := manifests.EffectiveNamespace(sb.Spec.NamespacePrefix, segmentBridgeNamespace)
+	if err != nil || secret.GetNamespace() != effectiveNamespace {
 		return nil
 	}
 

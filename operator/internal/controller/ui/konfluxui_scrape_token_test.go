@@ -370,12 +370,12 @@ var _ = Describe("UI Prometheus scrape token", func() {
 			reconciler := &KonfluxUIReconciler{
 				ObjectStore: &manifests.ObjectStore{},
 			}
-			err := reconciler.applyOperandServiceMonitor(ctx, nil)
+			err := reconciler.applyOperandServiceMonitor(ctx, nil, "", uiNamespace)
 			Expect(err).To(MatchError(ContainSubstring("get manifests for ServiceMonitor apply")))
 		})
 
 		It("returns an error when ServiceMonitor is missing from manifests", func(ctx context.Context) {
-			err := applyServiceMonitorFromObjects(ctx, nil, nil)
+			err := applyServiceMonitorFromObjects(ctx, nil, nil, uiNamespace)
 			Expect(err).To(MatchError(ContainSubstring("not found in embedded manifests")))
 		})
 	})

@@ -118,7 +118,7 @@ var _ = Describe("Internal registry credential helpers", func() {
 		})
 
 		r := &KonfluxInternalRegistryReconciler{Client: cl, Scheme: scheme}
-		Expect(r.ensureRegistryCredentials(ctx, tc)).To(Succeed())
+		Expect(r.ensureRegistryCredentials(ctx, tc, RegistryNamespace)).To(Succeed())
 
 		gotHtpasswd := &corev1.Secret{}
 		Expect(cl.Get(ctx, types.NamespacedName{Name: HtpasswdSecretName, Namespace: RegistryNamespace}, gotHtpasswd)).To(Succeed())
@@ -164,7 +164,7 @@ var _ = Describe("Internal registry credential helpers", func() {
 		})
 
 		r := &KonfluxInternalRegistryReconciler{Client: cl, Scheme: scheme}
-		Expect(r.ensureRegistryCredentials(ctx, tc)).To(Succeed())
+		Expect(r.ensureRegistryCredentials(ctx, tc, RegistryNamespace)).To(Succeed())
 
 		gotHtpasswd := &corev1.Secret{}
 		Expect(cl.Get(ctx, types.NamespacedName{Name: HtpasswdSecretName, Namespace: RegistryNamespace}, gotHtpasswd)).To(Succeed())
@@ -207,7 +207,7 @@ var _ = Describe("Internal registry credential helpers", func() {
 		})
 		r := &KonfluxInternalRegistryReconciler{Client: cl, Scheme: scheme}
 
-		err := r.ensureRegistryCredentials(ctx, tc)
+		err := r.ensureRegistryCredentials(ctx, tc, RegistryNamespace)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring(HtpasswdSecretName))
 	})

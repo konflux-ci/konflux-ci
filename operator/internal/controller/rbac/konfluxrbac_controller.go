@@ -100,10 +100,11 @@ func (r *KonfluxRBACReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.RBAC),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konfluxRBAC.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, konfluxRBAC.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -129,8 +130,8 @@ func (r *KonfluxRBACReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
-func (r *KonfluxRBACReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.RBAC)
+func (r *KonfluxRBACReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.RBAC, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get manifests for RBAC: %w", err)
 	}

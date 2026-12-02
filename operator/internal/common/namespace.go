@@ -35,10 +35,11 @@ func EnsureNamespaceExists(
 	ctx context.Context,
 	store *manifests.ObjectStore,
 	component manifests.Component,
+	namespacePrefix string,
 	expectedName string,
 	tc *tracking.Client,
 ) error {
-	objects, err := store.GetForComponent(component)
+	objects, err := store.GetForComponentWithNamespacePrefix(component, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for %s: %w", component, err)
 	}

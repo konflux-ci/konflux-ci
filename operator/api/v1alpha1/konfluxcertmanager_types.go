@@ -25,6 +25,8 @@ import (
 
 // KonfluxCertManagerSpec defines the desired state of KonfluxCertManager.
 type KonfluxCertManagerSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// CreateClusterIssuer controls whether cluster issuer resources are created.
 	// Defaults to true if not specified.
 	// The cluster-Issuer will be used for generating certificates for the Konflux components

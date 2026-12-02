@@ -223,13 +223,11 @@ type TrustedCASpecLookup func(ctx context.Context, crName string) (*konfluxv1alp
 
 // NewTrustedCAConfigMapMapper returns a handler.MapFunc that enqueues the
 // singleton component CR when the ConfigMap named in spec.trustedCA changes.
-// lookup reads the component CR and returns its TrustedCA spec.
-// ConfigMaps outside target.Namespace are ignored.
+// lookup reads the component CR and returns its TrustedCA spec. Namespace
+// filtering is intentionally deferred to the CR lookup so prefixed and
+// unprefixed installations both work.
 func NewTrustedCAConfigMapMapper(target TrustedCATarget, lookup TrustedCASpecLookup) func(ctx context.Context, obj client.Object) []reconcile.Request {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if obj.GetNamespace() != target.Namespace {
-			return nil
-		}
 		spec, err := lookup(ctx, target.CRName)
 		return mapTrustedCAConfigMap(obj, target, spec, err)
 	}
@@ -240,11 +238,7 @@ func NewTrustedCAConfigMapMapper(target TrustedCATarget, lookup TrustedCASpecLoo
 // component CR. A NotFound error means the CR is absent. A nil spec with a nil
 // error means the field is omitted. Any other error is transient and enqueues
 // the CR so the ConfigMap event is not dropped until the next informer resync.
-// ConfigMaps outside target.Namespace are ignored, including when err is set.
 func mapTrustedCAConfigMap(obj client.Object, target TrustedCATarget, spec *konfluxv1alpha1.TrustedCAConfigMap, err error) []reconcile.Request {
-	if obj.GetNamespace() != target.Namespace {
-		return nil
-	}
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil

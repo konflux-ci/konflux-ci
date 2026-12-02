@@ -207,6 +207,11 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), ui, crKind)
 
+	effectiveNamespace, err := manifests.EffectiveNamespace(ui.Spec.NamespacePrefix, uiNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve konflux-ui namespace")
+	}
+
 	// Create a tracking client for this reconcile.
 	// Resources applied through this client are automatically tracked.
 	// At the end of a successful reconcile, orphaned resources are cleaned up.
@@ -216,15 +221,16 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.UI),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   ui.Spec.NamespacePrefix,
 	})
 
 	// Ensure konflux-ui namespace exists
-	if err := r.ensureNamespaceExists(ctx, tc); err != nil {
+	if err := r.ensureNamespaceExists(ctx, tc, ui.Spec.NamespacePrefix, effectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
 	}
 
 	// Determine the endpoint URL for ingress, dex, and oauth2-proxy configuration
-	endpoint, err := ingress.DetermineEndpointURL(ctx, r.Client, ui, uiNamespace, r.ClusterInfo)
+	endpoint, err := ingress.DetermineEndpointURL(ctx, r.Client, ui, effectiveNamespace, r.ClusterInfo)
 	if err != nil {
 		reason := condition.ReasonEndpointDeterminationFailed
 		if errors.Is(err, ingress.ErrFQDNPortWithManagedIngress) {
@@ -238,31 +244,31 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Reconcile Dex ConfigMap first (if configured) to get the ConfigMap name
 	// This must happen before applyManifests so we can set the correct ConfigMap reference
-	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, ui, endpoint, additionalFQDNs)
+	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, ui, endpoint, additionalFQDNs, effectiveNamespace)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Dex ConfigMap")
 	}
 
 	// Reconcile the Segment config Secret for the UI frontend.
 	// Creates a content-hashed Secret so the proxy deployment rolls out on changes.
-	segmentSecretName, err := r.reconcileSegmentSecret(ctx, tc)
+	segmentSecretName, err := r.reconcileSegmentSecret(ctx, tc, effectiveNamespace)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment config secret")
 	}
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs); err != nil {
+	if err := r.applyManifests(ctx, tc, ui, effectiveNamespace, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	// Reconcile Ingress if enabled (tracked automatically, deleted if not applied)
 	// On OpenShift, also creates a ConsoleLink for the application menu
-	if err := r.reconcileIngress(ctx, tc, ui, endpoint); err != nil {
+	if err := r.reconcileIngress(ctx, tc, ui, effectiveNamespace, endpoint); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonIngressReconcileFailed, "reconcile Ingress")
 	}
 
 	// Ensure UI secrets are created
-	if err := r.ensureUISecrets(ctx, tc); err != nil {
+	if err := r.ensureUISecrets(ctx, tc, effectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "ensure UI secrets")
 	}
 
@@ -271,7 +277,7 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		// Note: The operator provisions prometheus-scrape-token and configures ServiceMonitor
 		// bearerTokenSecret auth here, though Caddy does not enforce bearer token validation
 		// on :2112 yet (see Caddyfile TODO for kube-rbac-proxy).
-		scraper := kubernetes.OperandMetricsScraperSA(uiNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(effectiveNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:               r.Client,
@@ -279,14 +285,14 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			Clock:                r.Clock,
 			TokenCreator:         r.TokenCreator,
 			Scraper:              scraper,
-			OperandNamespace:     uiNamespace,
+			OperandNamespace:     effectiveNamespace,
 			ServiceMonitorName:   uiServiceMonitorName,
 			MetricsTLSSecretName: uiTLSSecretName,
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				return r.applyOperandServiceMonitor(applyCtx, tc)
+				return r.applyOperandServiceMonitor(applyCtx, tc, ui.Spec.NamespacePrefix, effectiveNamespace)
 			},
 		})
 		if scrapeErr != nil {
@@ -321,21 +327,21 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	return scrapeResult, nil
 }
 
-func (r *KonfluxUIReconciler) applyOperandServiceMonitor(ctx context.Context, tc *tracking.Client) error {
-	objects, storeErr := r.ObjectStore.GetForComponent(manifests.UI)
+func (r *KonfluxUIReconciler) applyOperandServiceMonitor(ctx context.Context, tc *tracking.Client, namespacePrefix, namespace string) error {
+	objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.UI, namespacePrefix)
 	if storeErr != nil {
 		return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 	}
-	return applyServiceMonitorFromObjects(ctx, tc, objects)
+	return applyServiceMonitorFromObjects(ctx, tc, objects, namespace)
 }
 
-func applyServiceMonitorFromObjects(ctx context.Context, tc *tracking.Client, objects []client.Object) error {
-	sm, ok := common.OperandServiceMonitorFromObjects(objects, uiNamespace, uiServiceMonitorName)
+func applyServiceMonitorFromObjects(ctx context.Context, tc *tracking.Client, objects []client.Object, namespace string) error {
+	sm, ok := common.OperandServiceMonitorFromObjects(objects, namespace, uiServiceMonitorName)
 	if !ok {
 		return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-			uiNamespace, uiServiceMonitorName)
+			namespace, uiServiceMonitorName)
 	}
-	if err := common.ApplyMetricsScraperBindingSubjects(uiNamespace, sm); err != nil {
+	if err := common.ApplyMetricsScraperBindingSubjects(namespace, sm); err != nil {
 		return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 	}
 	return tc.ApplyOwned(ctx, sm)
@@ -350,21 +356,20 @@ func updateIngressStatus(ui *konfluxv1alpha1.KonfluxUI, isOnOpenShift bool, endp
 	}
 }
 
-func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
+func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tracking.Client, namespacePrefix, namespace string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.UI, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for UI: %w", err)
 	}
 
 	for _, obj := range objects {
-		if namespace, ok := obj.(*corev1.Namespace); ok {
-			// Validate that the namespace name matches the expected uiNamespace
-			if namespace.Name != uiNamespace {
+		if namespaceObject, ok := obj.(*corev1.Namespace); ok {
+			if namespaceObject.Name != namespace {
 				return fmt.Errorf(
-					"unexpected namespace name in manifest: expected %s, got %s", uiNamespace, namespace.Name)
+					"unexpected namespace name in manifest: expected %s, got %s", namespace, namespaceObject.Name)
 			}
-			if err := tc.ApplyOwned(ctx, namespace); err != nil {
-				return fmt.Errorf("failed to apply namespace %s: %w", namespace.Name, err)
+			if err := tc.ApplyOwned(ctx, namespaceObject); err != nil {
+				return fmt.Errorf("failed to apply namespace %s: %w", namespaceObject.Name, err)
 			}
 		}
 	}
@@ -377,10 +382,10 @@ func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tra
 // segmentSecretName is the name of the content-hashed Segment Secret (empty if not configured).
 // endpoint is the base URL used to configure oauth2-proxy.
 // additionalFQDNs are normalized alias hosts (already de-duplicated against the primary host).
-func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string) error {
+func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, namespace string, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string) error {
 	log := logf.FromContext(ctx)
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.UI, ui.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for UI: %w", err)
 	}
@@ -428,7 +433,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 			applyUIServiceAccountCustomizations(serviceAccount, openShiftLoginEnabled, endpoint)
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(uiNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -446,17 +451,21 @@ func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv
 	case proxyDeploymentName:
 		proxySpec := ui.Spec.GetProxy()
 		deployment.Spec.Replicas = &proxySpec.Replicas
+		namespace, err := manifests.EffectiveNamespace(ui.Spec.NamespacePrefix, uiNamespace)
+		if err != nil {
+			return err
+		}
 		// Build oauth2-proxy options based on endpoint URL and OpenShift login state
 		openShiftLoginEnabled := isOpenShiftLoginEnabled(ui, clusterInfo)
-		oauth2ProxyOpts := buildOAuth2ProxyOptions(endpoint, openShiftLoginEnabled, additionalFQDNs)
+		oauth2ProxyOpts := buildOAuth2ProxyOptionsForNamespace(endpoint, openShiftLoginEnabled, additionalFQDNs, namespace)
 		// The Caddy image uses a non-numeric USER directive ("caddy"), which
 		// prevents Kubernetes from verifying runAsNonRoot on vanilla clusters.
 		// OpenShift SCCs inject a numeric UID automatically so this is only
 		// needed on non-OpenShift (e.g. Kind).
 		needsRunAsUser := clusterInfo == nil || !clusterInfo.IsOpenShift()
-		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, needsRunAsUser, oauth2ProxyOpts...)
-		if err != nil {
-			return err
+		proxyOverlay, proxyErr := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, needsRunAsUser, oauth2ProxyOpts...)
+		if proxyErr != nil {
+			return proxyErr
 		}
 		if err := proxyOverlay.ApplyToDeployment(deployment); err != nil {
 			return err
@@ -730,6 +739,15 @@ func buildOAuth2ProxyOptions(
 	openShiftLoginEnabled bool,
 	additionalFQDNs []string,
 ) []customization.ContainerOption {
+	return buildOAuth2ProxyOptionsForNamespace(endpoint, openShiftLoginEnabled, additionalFQDNs, uiNamespace)
+}
+
+func buildOAuth2ProxyOptionsForNamespace(
+	endpoint *url.URL,
+	openShiftLoginEnabled bool,
+	additionalFQDNs []string,
+	namespace string,
+) []customization.ContainerOption {
 	primaryHost := endpoint.Host
 	if len(additionalFQDNs) > 0 {
 		primaryHost = normalizeFQDNHost(endpoint.Host)
@@ -738,7 +756,7 @@ func buildOAuth2ProxyOptions(
 	opts := []customization.ContainerOption{
 		oauth2proxy.WithProvider(),
 		oauth2proxy.WithOIDCURLs(endpoint, len(additionalFQDNs) > 0),
-		oauth2proxy.WithInternalDexURLs(),
+		oauth2proxy.WithInternalDexURLs(namespace),
 		oauth2proxy.WithCookieConfig(),
 		oauth2proxy.WithAuthSettings(),
 		oauth2proxy.WithCABundle(),
@@ -836,13 +854,13 @@ func buildDexOverlay(spec *konfluxv1alpha1.DexDeploymentSpec, configMapName stri
 // ensureUISecrets ensures that UI secrets exist and are properly configured.
 // Only generates secret values if they don't already exist (preserves existing secrets).
 // Uses the tracking client so secrets are tracked and not orphaned during cleanup.
-func (r *KonfluxUIReconciler) ensureUISecrets(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxUIReconciler) ensureUISecrets(ctx context.Context, tc *tracking.Client, namespace string) error {
 	// Helper for the actual reconciliation logic
 	ensureSecret := func(name, key string, length int, urlSafe bool) error {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
-				Namespace: uiNamespace,
+				Namespace: namespace,
 			},
 		}
 
@@ -895,7 +913,7 @@ func generateRandomBytes(length int, urlSafe bool) ([]byte, error) {
 // cleans up old ConfigMaps, and returns the new ConfigMap name.
 // endpoint is the UI endpoint; the Dex issuer may use ResolveDexEndpoint(endpoint).
 // additionalFQDNs are normalized alias hosts used for Dex redirect URIs.
-func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string) (string, error) {
+func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string, namespace string) (string, error) {
 	// Resolve whether OpenShift login should be enabled
 	openShiftLoginEnabled := isOpenShiftLoginEnabled(ui, r.ClusterInfo)
 
@@ -938,7 +956,7 @@ func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *kon
 		r.Client,
 		r.Scheme,
 		dexConfigMapBaseName,
-		uiNamespace,
+		namespace,
 		dexConfigKey,
 		dexConfigMapLabel,
 		FieldManager,
@@ -962,7 +980,7 @@ func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *kon
 //
 // Returns the full Secret name (base + hash) for the volume reference, or empty string
 // if no Segment key is configured (the tracking client will clean up any stale Secret).
-func (r *KonfluxUIReconciler) reconcileSegmentSecret(ctx context.Context, tc *tracking.Client) (string, error) {
+func (r *KonfluxUIReconciler) reconcileSegmentSecret(ctx context.Context, tc *tracking.Client, namespace string) (string, error) {
 	log := logf.FromContext(ctx)
 
 	// Fetch the KonfluxSegmentBridge CR to read the segment configuration
@@ -980,7 +998,12 @@ func (r *KonfluxUIReconciler) reconcileSegmentSecret(ctx context.Context, tc *tr
 	var secretKey string
 	if segmentBridge.Spec.GetSegmentKey() == "" {
 		var err error
-		secretKey, err = segment.ResolveWriteKeySecretRef(ctx, r.Client, constant.SegmentBridgeNamespace, segmentBridge.Spec.GetSegmentKeySecretRef())
+		segmentNamespace, effectiveErr := manifests.EffectiveNamespace(
+			segmentBridge.Spec.NamespacePrefix, constant.SegmentBridgeNamespace)
+		if effectiveErr != nil {
+			return "", effectiveErr
+		}
+		secretKey, err = segment.ResolveWriteKeySecretRef(ctx, r.Client, segmentNamespace, segmentBridge.Spec.GetSegmentKeySecretRef())
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve segmentKeySecretRef: %w", err)
 		}
@@ -1001,7 +1024,7 @@ func (r *KonfluxUIReconciler) reconcileSegmentSecret(ctx context.Context, tc *tr
 	// Create the content-hashed Secret and apply it via the tracking client
 	secret := hashedsecret.Build(
 		segmentSecretBaseName,
-		uiNamespace, map[string]string{
+		namespace, map[string]string{
 			segmentKeyWriteKey: segmentKey,
 			segmentKeyAPIURL:   apiURL,
 		},
@@ -1025,12 +1048,16 @@ func (r *KonfluxUIReconciler) mapSegmentBridgeToUI(_ context.Context, _ client.O
 // singleton KonfluxUI reconcile request so rotated keys propagate into the UI.
 func (r *KonfluxUIReconciler) mapSegmentKeySecretToUI(ctx context.Context, obj client.Object) []ctrl.Request {
 	secret, ok := obj.(*corev1.Secret)
-	if !ok || secret.GetNamespace() != constant.SegmentBridgeNamespace {
+	if !ok {
 		return nil
 	}
 
 	sb := &konfluxv1alpha1.KonfluxSegmentBridge{}
 	if err := r.Get(ctx, client.ObjectKey{Name: segmentbridge.CRName}, sb); err != nil {
+		return nil
+	}
+	segmentNamespace, err := manifests.EffectiveNamespace(sb.Spec.NamespacePrefix, constant.SegmentBridgeNamespace)
+	if err != nil || secret.GetNamespace() != segmentNamespace {
 		return nil
 	}
 
@@ -1068,7 +1095,7 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.mapSegmentKeySecretToUI),
 			builder.WithPredicates(
 				crpredicate.NewPredicateFuncs(func(o client.Object) bool {
-					return o.GetNamespace() == constant.SegmentBridgeNamespace
+					return true
 				}),
 			))
 
@@ -1086,9 +1113,6 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		b = b.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != uiNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretNamedPredicate(uiTLSSecretName)),
@@ -1109,7 +1133,7 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // reconcileIngress creates or updates the Ingress resource for KonfluxUI when enabled.
 // If ingress is disabled, the resource is not applied and will be automatically
 // cleaned up by the tracking client's CleanupOrphans method.
-func (r *KonfluxUIReconciler) reconcileIngress(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL) error {
+func (r *KonfluxUIReconciler) reconcileIngress(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, namespace string, endpoint *url.URL) error {
 	log := logf.FromContext(ctx)
 
 	// If ingress is not enabled, don't apply it.
@@ -1124,7 +1148,7 @@ func (r *KonfluxUIReconciler) reconcileIngress(ctx context.Context, tc *tracking
 	hostname := endpoint.Hostname()
 	log.Info("Reconciling Ingress", "hostname", hostname)
 
-	ingressResource := ingress.BuildForUI(ui, uiNamespace, hostname)
+	ingressResource := ingress.BuildForUI(ui, namespace, hostname)
 
 	if err := tc.ApplyOwned(ctx, ingressResource); err != nil {
 		return fmt.Errorf("failed to apply ingress: %w", err)

@@ -107,6 +107,11 @@ func (r *KonfluxInternalRegistryReconciler) Reconcile(ctx context.Context, req c
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), registry, crKind)
 
+	registryNamespace, err := manifests.EffectiveNamespace(registry.Spec.NamespacePrefix, RegistryNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve internal registry namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	// Resources applied through this client are automatically tracked and owned.
 	// At the end of a successful reconcile, orphaned resources are cleaned up.
@@ -116,14 +121,15 @@ func (r *KonfluxInternalRegistryReconciler) Reconcile(ctx context.Context, req c
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.Registry),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   registry.Spec.NamespacePrefix,
 	})
 
 	// Apply manifests (if CR exists, it's enabled)
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, registry.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if err := r.ensureRegistryCredentials(ctx, tc); err != nil {
+	if err := r.ensureRegistryCredentials(ctx, tc, registryNamespace); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -152,8 +158,8 @@ func (r *KonfluxInternalRegistryReconciler) Reconcile(ctx context.Context, req c
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxInternalRegistryReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.Registry)
+func (r *KonfluxInternalRegistryReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Registry, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for Registry: %w", err)
 	}
@@ -183,17 +189,17 @@ func (r *KonfluxInternalRegistryReconciler) SetupWithManager(mgr ctrl.Manager) e
 
 // ensureRegistryCredentials keeps Zot htpasswd credentials and the client dockerconfig
 // secret in sync. If either side is missing or empty, both are rotated together.
-func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx context.Context, tc *tracking.Client, namespace string) error {
 	htpasswd := &corev1.Secret{}
 	htpasswd.SetName(HtpasswdSecretName)
-	htpasswd.SetNamespace(RegistryNamespace)
+	htpasswd.SetNamespace(namespace)
 	if err := tc.Get(ctx, client.ObjectKeyFromObject(htpasswd), htpasswd); err != nil && client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("get %s: %w", HtpasswdSecretName, err)
 	}
 
 	registryAuthSecret := &corev1.Secret{}
 	registryAuthSecret.SetName(ClientCredentialsSecretName)
-	registryAuthSecret.SetNamespace(RegistryNamespace)
+	registryAuthSecret.SetNamespace(namespace)
 	if err := tc.Get(ctx, client.ObjectKeyFromObject(registryAuthSecret), registryAuthSecret); err != nil && client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("get %s: %w", ClientCredentialsSecretName, err)
 	}
@@ -255,7 +261,7 @@ func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx contex
 		}
 
 		if rotateCredentials {
-			dockerConfigJSON, buildErr := buildDockerConfigJSON(RegistryServiceHost, RegistryAuthUsername, password)
+			dockerConfigJSON, buildErr := buildDockerConfigJSON("registry-service."+namespace, RegistryAuthUsername, password)
 			if buildErr != nil {
 				return buildErr
 			}

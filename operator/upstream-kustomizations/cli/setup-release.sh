@@ -91,6 +91,7 @@ APPLICATION="sample-component"
 PRODUCT_VERSION="0.1"
 CONFORMA_POLICY="default"
 RELEASE_NAME="local-release"
+EC_SOURCE_NS="${KONFLUX_NAMESPACE_PREFIX:-}enterprise-contract-service"
 # release-service's author webhook rejects ReleasePlans authored by a service
 # account, and only derives an author when the label is absent -- so this
 # must be set explicitly, at create time, to a non-serviceaccount identity.
@@ -244,9 +245,9 @@ data: {}
 EOF
 fi
 
-# Step 3: Copy EnterpriseContractPolicy from enterprise-contract-service namespace
-echo "📜 Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from enterprise-contract-service namespace..."
-CONFORMA_POLICY_SPEC=$(kubectl get enterprisecontractpolicy "${CONFORMA_POLICY}" -n enterprise-contract-service \
+# Step 3: Copy EnterpriseContractPolicy from the effective EC namespace
+echo "📜 Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from ${EC_SOURCE_NS} namespace..."
+CONFORMA_POLICY_SPEC=$(kubectl get enterprisecontractpolicy "${CONFORMA_POLICY}" -n "${EC_SOURCE_NS}" \
     -o jsonpath='{.spec}')
 kubectl apply -f - <<EOF
 apiVersion: appstudio.redhat.com/v1alpha1

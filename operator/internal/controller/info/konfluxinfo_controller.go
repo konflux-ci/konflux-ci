@@ -174,6 +174,11 @@ func (r *KonfluxInfoReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), konfluxInfo, crKind)
 
+	infoEffectiveNamespace, err := manifests.EffectiveNamespace(konfluxInfo.Spec.NamespacePrefix, infoNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve konflux-info namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             konfluxInfo,
@@ -181,29 +186,30 @@ func (r *KonfluxInfoReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.Info),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   konfluxInfo.Spec.NamespacePrefix,
 	})
 
 	// Ensure konflux-info namespace exists
-	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.Info, infoNamespace, tc); err != nil {
+	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.Info, konfluxInfo.Spec.NamespacePrefix, infoEffectiveNamespace, tc); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
 	}
 
 	// Reconcile ConfigMaps first (if configured)
 	// This must happen before applyManifests to ensure ConfigMaps exist
-	if err := r.reconcileInfoConfigMap(ctx, tc, konfluxInfo); err != nil {
+	if err := r.reconcileInfoConfigMap(ctx, tc, konfluxInfo, infoEffectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile info ConfigMap")
 	}
 
-	if err := r.reconcileBannerConfigMap(ctx, tc, konfluxInfo); err != nil {
+	if err := r.reconcileBannerConfigMap(ctx, tc, konfluxInfo, infoEffectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile banner ConfigMap")
 	}
 
-	if err := r.reconcileClusterConfigConfigMap(ctx, tc, konfluxInfo); err != nil {
+	if err := r.reconcileClusterConfigConfigMap(ctx, tc, konfluxInfo, infoEffectiveNamespace); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile cluster-config ConfigMap")
 	}
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, konfluxInfo.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -230,8 +236,8 @@ func (r *KonfluxInfoReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
-func (r *KonfluxInfoReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.Info)
+func (r *KonfluxInfoReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Info, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get manifests for Info: %w", err)
 	}
@@ -389,7 +395,7 @@ func (r *KonfluxInfoReconciler) generateBannerYAML(config *konfluxv1alpha1.Banne
 }
 
 // reconcileInfoConfigMap creates or updates the info.json ConfigMap.
-func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
+func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	k8sVersion := ""
@@ -444,7 +450,7 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      infoConfigMapName,
-			Namespace: infoNamespace,
+			Namespace: namespace,
 		},
 		Data: map[string]string{
 			"info.json": string(infoJSON),
@@ -460,7 +466,7 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 }
 
 // reconcileBannerConfigMap creates or updates the banner-content.yaml ConfigMap.
-func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
+func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	bannerYAML, err := r.generateBannerYAML(info.Spec.Banner)
@@ -475,7 +481,7 @@ func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bannerConfigMapName,
-			Namespace: infoNamespace,
+			Namespace: namespace,
 		},
 		Data: map[string]string{
 			"banner-content.yaml": string(bannerYAML),
@@ -492,7 +498,7 @@ func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc
 
 // reconcileClusterConfigConfigMap creates or updates the cluster-config ConfigMap.
 // User-provided values from the CR take precedence over any auto-detected values.
-func (r *KonfluxInfoReconciler) reconcileClusterConfigConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
+func (r *KonfluxInfoReconciler) reconcileClusterConfigConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	// Merge discovered and user-provided values (user-provided takes precedence)
@@ -510,7 +516,7 @@ func (r *KonfluxInfoReconciler) reconcileClusterConfigConfigMap(ctx context.Cont
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      clusterConfigMapName,
-			Namespace: infoNamespace,
+			Namespace: namespace,
 		},
 		Data: configData,
 	}

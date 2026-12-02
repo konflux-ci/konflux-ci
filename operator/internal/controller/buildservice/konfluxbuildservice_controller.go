@@ -173,6 +173,12 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), buildService, crKind)
 
+	buildServiceNamespace, err := manifests.EffectiveNamespace(
+		buildService.Spec.NamespacePrefix, webhookConfigNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve build-service namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	// Resources applied through this client are automatically tracked and owned.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
@@ -181,10 +187,11 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.BuildService),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   buildService.Spec.NamespacePrefix,
 	})
 
 	// Ensure the build-service namespace exists before creating ConfigMaps in it.
-	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.BuildService, webhookConfigNamespace, tc); err != nil {
+	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.BuildService, buildService.Spec.NamespacePrefix, buildServiceNamespace, tc); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
 	}
 
@@ -195,27 +202,27 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	// operator-owned trusted-ca is then deleted by CleanupOrphans. Clearing
 	// the field restores the platform-injected object on the next reconcile.
 	if buildService.Spec.TrustedCA == nil {
-		if err := common.EnsureTrustedCAConfigMap(ctx, webhookConfigNamespace, tc, r.ClusterInfo); err != nil {
+		if err := common.EnsureTrustedCAConfigMap(ctx, buildServiceNamespace, tc, r.ClusterInfo); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "ensure trusted-ca ConfigMap")
 		}
 	}
 
 	// Reconcile webhook config ConfigMap.
 	// Must happen before applyManifests so the hashed ConfigMap name is available for the volume reference.
-	webhookConfigMapName, err := r.reconcileWebhookConfig(ctx, buildService)
+	webhookConfigMapName, err := r.reconcileWebhookConfig(ctx, buildService, buildServiceNamespace)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile webhook config")
 	}
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, buildService, webhookConfigMapName); err != nil {
+	if err := r.applyManifests(ctx, tc, buildService, buildServiceNamespace, webhookConfigMapName); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	scrapeResult := reconcile.Result{}
 	if buildService.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
 		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
-		scraper := kubernetes.OperandMetricsScraperSA(webhookConfigNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(buildServiceNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:             r.Client,
@@ -223,22 +230,22 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 			Clock:              r.Clock,
 			TokenCreator:       r.TokenCreator,
 			Scraper:            scraper,
-			OperandNamespace:   webhookConfigNamespace,
+			OperandNamespace:   buildServiceNamespace,
 			ServiceMonitorName: "build-service",
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.BuildService)
+				objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.BuildService, buildService.Spec.NamespacePrefix)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, webhookConfigNamespace, "build-service")
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, buildServiceNamespace, "build-service")
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-						webhookConfigNamespace, "build-service")
+						buildServiceNamespace, "build-service")
 				}
-				if err := common.ApplyMetricsScraperBindingSubjects(webhookConfigNamespace, sm); err != nil {
+				if err := common.ApplyMetricsScraperBindingSubjects(buildServiceNamespace, sm); err != nil {
 					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 				}
 				return tc.ApplyOwned(applyCtx, sm)
@@ -279,18 +286,20 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 // ConfigMap or key is missing, a live annotation is reused so SSA cannot
 // prune it and roll running pods. When spec.trustedCA is omitted on
 // OpenShift, the hash is of the platform trusted-ca bundle instead.
-func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxBuildService, webhookConfigMapName string) error {
+func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxBuildService, namespace string, webhookConfigMapName string) error {
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.BuildService)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.BuildService, owner.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for BuildService: %w", err)
 	}
 
-	trustedCAHash, err := common.TrustedCAHashForApply(ctx, r.Client, r.ClusterInfo, owner.Spec.TrustedCA, buildServiceTrustedCATarget)
+	trustedCATarget := buildServiceTrustedCATarget
+	trustedCATarget.Namespace = namespace
+	trustedCAHash, err := common.TrustedCAHashForApply(ctx, r.Client, r.ClusterInfo, owner.Spec.TrustedCA, trustedCATarget)
 	if err != nil {
 		return fmt.Errorf("lookup trusted CA hash: %w", err)
 	}
@@ -344,7 +353,7 @@ func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *
 			}
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(webhookConfigNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -472,7 +481,7 @@ func (r *KonfluxBuildServiceReconciler) buildTrustedCASpecLookup(ctx context.Con
 // The ConfigMap is always created: with the webhookURLs mapping when configured,
 // or with an empty JSON object when not configured. This guarantees the
 // -webhook-config-path flag (baked into the manifest) always points to a valid file.
-func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Context, owner *konfluxv1alpha1.KonfluxBuildService) (string, error) {
+func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Context, owner *konfluxv1alpha1.KonfluxBuildService, namespace string) (string, error) {
 	log := logf.FromContext(ctx)
 
 	data := owner.Spec.WebhookURLs
@@ -489,7 +498,7 @@ func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Conte
 		r.Client,
 		r.Scheme,
 		webhookConfigBaseName,
-		webhookConfigNamespace,
+		namespace,
 		webhookConfigDataKey,
 		webhookConfigLabel,
 		FieldManager,
@@ -547,9 +556,6 @@ func (r *KonfluxBuildServiceReconciler) SetupWithManager(mgr ctrl.Manager) error
 		controllerBuilder = controllerBuilder.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != webhookConfigNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),

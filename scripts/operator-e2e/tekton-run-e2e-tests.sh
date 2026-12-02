@@ -7,6 +7,7 @@
 # Optional timeouts (forwarded into conformance):
 #   E2E_RELEASE_PIPELINE_TIMEOUT — per-attempt managed release PipelineRun wait (Go; default 15m).
 #   E2E_CONFORMANCE_TEST_TIMEOUT — conformance go test -timeout (default 45m; Tekton Kind uses 75m).
+#   KONFLUX_NAMESPACE_PREFIX — prefix applied to Konflux component namespaces (must end with a hyphen).
 set -euo pipefail
 
 REPO_ROOT="$(cd "${1:?usage: $0 REPO_ROOT}" && pwd)"
@@ -22,6 +23,10 @@ export LD_LIBRARY_PATH="/mnt/e2e-shared/lib:${LD_LIBRARY_PATH:-}"
 
 export KUBECONFIG="${KUBECONFIG:-/mnt/e2e-shared/kubeconfig}"
 export RELEASE_TA_OCI_STORAGE="${E2E_RELEASE_TA_OCI_STORAGE:-}"
+KONFLUX_NAMESPACE_PREFIX="${KONFLUX_NAMESPACE_PREFIX:-}"
+export KONFLUX_NAMESPACE_PREFIX
+E2E_APPLICATIONS_NAMESPACE="${E2E_APPLICATIONS_NAMESPACE:-${KONFLUX_NAMESPACE_PREFIX}default-tenant}"
+export E2E_APPLICATIONS_NAMESPACE
 kubectl config current-context
 
 echo "Waiting for Konflux CR to exist..."
@@ -49,12 +54,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-kubectl port-forward -n konflux-ui svc/proxy 9443:9443 >"${PF_LOG}" 2>&1 &
+kubectl port-forward -n "${KONFLUX_NAMESPACE_PREFIX}konflux-ui" svc/proxy 9443:9443 >"${PF_LOG}" 2>&1 &
 PF_PID=$!
 
 for _ in $(seq 1 90); do
   if curl -sk --connect-timeout 2 -o /dev/null "https://127.0.0.1:9443/health" 2>/dev/null; then
-    echo "Konflux UI port-forward ready (127.0.0.1:9443 -> konflux-ui/proxy:9443)."
+    echo "Konflux UI port-forward ready (127.0.0.1:9443 -> ${KONFLUX_NAMESPACE_PREFIX}konflux-ui/proxy:9443)."
     break
   fi
   if ! kill -0 "${PF_PID}" 2>/dev/null; then

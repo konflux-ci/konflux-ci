@@ -89,10 +89,11 @@ func (r *KonfluxApplicationAPIReconciler) Reconcile(ctx context.Context, req ctr
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.ApplicationAPI),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   applicationAPI.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, applicationAPI.Spec.NamespacePrefix); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -118,8 +119,8 @@ func (r *KonfluxApplicationAPIReconciler) Reconcile(ctx context.Context, req ctr
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxApplicationAPIReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.ApplicationAPI)
+func (r *KonfluxApplicationAPIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, namespacePrefix string) error {
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.ApplicationAPI, namespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for ApplicationAPI: %w", err)
 	}

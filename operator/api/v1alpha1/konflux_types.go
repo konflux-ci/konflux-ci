@@ -37,6 +37,17 @@ const (
 
 // KonfluxSpec defines the desired state of Konflux.
 type KonfluxSpec struct {
+	// NamespacePrefix is prepended to the namespaces managed by operand CRs,
+	// except for shared namespaces that are part of the public cluster API.
+	// It must include the trailing separator when one is required, for example
+	// "team-a-". An empty value preserves the current namespace names.
+	// The effective prefix is immutable after installation.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=48
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$`
+	NamespacePrefix string `json:"namespacePrefix,omitempty"`
+
 	// InstallationType selects the set of services the operator deploys.
 	// "standard" deploys all core services; "spoke" deploys Info and RBAC
 	// for a MultiKueue spoke cluster.
@@ -331,6 +342,12 @@ type KonfluxStatus struct {
 	// This is populated from the KonfluxUI status when ingress is enabled.
 	// +optional
 	UIURL string `json:"uiURL,omitempty"`
+
+	// EffectiveNamespacePrefix records the namespace prefix used when this
+	// installation was first reconciled. Changing spec.namespacePrefix after
+	// this value is set is rejected.
+	// +optional
+	EffectiveNamespacePrefix string `json:"effectiveNamespacePrefix,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -39,6 +39,18 @@ spec:
           spec:
             default: {}
             description: KonfluxCLISpec defines the desired state of KonfluxCLI.
+            properties:
+              namespacePrefix:
+                description: |-
+                  NamespacePrefix is prepended to the namespaces managed by this operand,
+                  except for shared namespaces that are part of the public cluster API.
+                  It must include the trailing separator when one is required, for example
+                  "team-a-". An empty value preserves the default namespace names.
+                  The prefix is immutable after installation.
+                maxLength: 48
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$
+                type: string
             type: object
           status:
             description: KonfluxCLIStatus defines the observed state of KonfluxCLI.

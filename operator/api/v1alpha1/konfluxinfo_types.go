@@ -29,6 +29,8 @@ import (
 
 // KonfluxInfoSpec defines the desired state of KonfluxInfo.
 type KonfluxInfoSpec struct {
+	OperandNamespaceSpec `json:",inline"`
+
 	// PublicInfo defines the configuration for the info.json ConfigMap.
 	// If not specified, default development values will be used.
 	// +optional

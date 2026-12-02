@@ -185,6 +185,27 @@ func (s *ObjectStore) GetForComponent(component Component) ([]client.Object, err
 	return deepCopyObjects(objects), nil
 }
 
+// GetForComponentWithNamespacePrefix returns deep copies of the component's
+// objects with all managed namespace references rewritten for prefix.
+func (s *ObjectStore) GetForComponentWithNamespacePrefix(
+	component Component,
+	namespacePrefix string,
+) ([]client.Object, error) {
+	objects, err := s.GetForComponent(component)
+	if err != nil {
+		return nil, err
+	}
+	if namespacePrefix == "" {
+		return objects, nil
+	}
+	for _, obj := range objects {
+		if err := TransformNamespacePrefix(obj, namespacePrefix); err != nil {
+			return nil, fmt.Errorf("transform namespace prefix for %s: %w", component, err)
+		}
+	}
+	return objects, nil
+}
+
 // GetCRDNamesForComponent returns the names of CustomResourceDefinitions
 // that are part of the component's manifests. Used to watch CRDs and enqueue
 // the component's CR when a managed CRD is deleted out of band.

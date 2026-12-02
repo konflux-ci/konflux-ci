@@ -56,7 +56,7 @@ func TestEnsureNamespaceExists(t *testing.T) {
 		// Wrong expected name should return an error.
 		fakeClient := &fakeTrackingClient{}
 		tc := tracking.NewClient(fakeClient)
-		err = EnsureNamespaceExists(context.Background(), store, manifests.BuildService, "wrong-name", tc)
+		err = EnsureNamespaceExists(context.Background(), store, manifests.BuildService, "", "wrong-name", tc)
 		if err == nil {
 			t.Fatal("expected error for mismatched namespace name, got nil")
 		}
@@ -67,7 +67,7 @@ func TestEnsureNamespaceExists(t *testing.T) {
 		// Correct expected name should call ApplyOwned (which will fail
 		// because we have a fake client, but the error comes from apply,
 		// not from validation).
-		err = EnsureNamespaceExists(context.Background(), store, manifests.BuildService, nsName, tc)
+		err = EnsureNamespaceExists(context.Background(), store, manifests.BuildService, "", nsName, tc)
 		// We expect either success or an apply error (not a validation error).
 		if err != nil && strings.Contains(err.Error(), "unexpected namespace name") {
 			t.Fatalf("expected apply error, got validation error: %v", err)
@@ -78,7 +78,7 @@ func TestEnsureNamespaceExists(t *testing.T) {
 		// RBAC component typically has no Namespace object.
 		fakeClient := &fakeTrackingClient{}
 		tc := tracking.NewClient(fakeClient)
-		err := EnsureNamespaceExists(context.Background(), store, manifests.RBAC, "anything", tc)
+		err := EnsureNamespaceExists(context.Background(), store, manifests.RBAC, "", "anything", tc)
 		if err != nil {
 			t.Fatalf("expected no error when no namespace in manifests, got: %v", err)
 		}
@@ -87,7 +87,7 @@ func TestEnsureNamespaceExists(t *testing.T) {
 	t.Run("unknown component returns error", func(t *testing.T) {
 		fakeClient := &fakeTrackingClient{}
 		tc := tracking.NewClient(fakeClient)
-		err := EnsureNamespaceExists(context.Background(), store, manifests.Component("nonexistent"), "ns", tc)
+		err := EnsureNamespaceExists(context.Background(), store, manifests.Component("nonexistent"), "", "ns", tc)
 		if err == nil {
 			t.Fatal("expected error for unknown component, got nil")
 		}

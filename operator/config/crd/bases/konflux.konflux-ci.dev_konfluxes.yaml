@@ -1577,6 +1577,17 @@ spec:
                                 type: string
                             type: object
                         type: object
+                      namespacePrefix:
+                        description: |-
+                          NamespacePrefix is prepended to the namespaces managed by this operand,
+                          except for shared namespaces that are part of the public cluster API.
+                          It must include the trailing separator when one is required, for example
+                          "team-a-". An empty value preserves the default namespace names.
+                          The prefix is immutable after installation.
+                        maxLength: 48
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$
+                        type: string
                       publicInfo:
                         description: |-
                           PublicInfo defines the configuration for the info.json ConfigMap.
@@ -2592,6 +2603,17 @@ spec:
                         type: object
                     type: object
                 type: object
+              namespacePrefix:
+                description: |-
+                  NamespacePrefix is prepended to the namespaces managed by operand CRs,
+                  except for shared namespaces that are part of the public cluster API.
+                  It must include the trailing separator when one is required, for example
+                  "team-a-". An empty value preserves the current namespace names.
+                  The effective prefix is immutable after installation.
+                maxLength: 48
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$
+                type: string
               rbac:
                 description: |-
                   RBAC configures the RBAC component.
@@ -3257,6 +3279,17 @@ spec:
                                 type: object
                             type: object
                         type: object
+                      namespacePrefix:
+                        description: |-
+                          NamespacePrefix is prepended to the namespaces managed by this operand,
+                          except for shared namespaces that are part of the public cluster API.
+                          It must include the trailing separator when one is required, for example
+                          "team-a-". An empty value preserves the default namespace names.
+                          The prefix is immutable after installation.
+                        maxLength: 48
+                        minLength: 1
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$
+                        type: string
                       segmentAPIURL:
                         description: |-
                           SegmentAPIURL is the base URL of the Segment API endpoint, without "/batch".
@@ -4525,6 +4558,12 @@ spec:
                   - type
                   type: object
                 type: array
+              effectiveNamespacePrefix:
+                description: |-
+                  EffectiveNamespacePrefix records the namespace prefix used when this
+                  installation was first reconciled. Changing spec.namespacePrefix after
+                  this value is set is rejected.
+                type: string
               uiURL:
                 description: |-
                   UIURL is the URL to access the Konflux UI.

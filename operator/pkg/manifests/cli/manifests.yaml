@@ -117,7 +117,7 @@ data:
     get imagerepository \"${name}\" -n \"${MANAGED_NS}\" -o jsonpath='{.status.state}'
     2>/dev/null || echo 'unknown')\"\n    echo \"  Message: $(kubectl get imagerepository
     \"${name}\" -n \"${MANAGED_NS}\" -o jsonpath='{.status.message}' 2>/dev/null ||
-    echo 'none')\"\n    return 1\n}\n\n# Parse arguments\nTENANT_NS=\"default-tenant\"\nMANAGED_NS=\"default-managed-tenant\"\nAPPLICATION=\"sample-component\"\nPRODUCT_VERSION=\"0.1\"\nCONFORMA_POLICY=\"default\"\nRELEASE_NAME=\"local-release\"\n#
+    echo 'none')\"\n    return 1\n}\n\n# Parse arguments\nTENANT_NS=\"default-tenant\"\nMANAGED_NS=\"default-managed-tenant\"\nAPPLICATION=\"sample-component\"\nPRODUCT_VERSION=\"0.1\"\nCONFORMA_POLICY=\"default\"\nRELEASE_NAME=\"local-release\"\nEC_SOURCE_NS=\"${KONFLUX_NAMESPACE_PREFIX:-}enterprise-contract-service\"\n#
     release-service's author webhook rejects ReleasePlans authored by a service\n#
     account, and only derives an author when the label is absent -- so this\n# must
     be set explicitly, at create time, to a non-serviceaccount identity.\n# Must be
@@ -183,18 +183,17 @@ data:
     concurrently.\n    kubectl apply --server-side --force-conflicts -f - <<EOF\napiVersion:
     v1\nkind: ConfigMap\nmetadata:\n  name: trusted-ca\n  namespace: ${MANAGED_NS}\n
     \ labels:\n    config.openshift.io/inject-trusted-cabundle: \"true\"\ndata: {}\nEOF\nfi\n\n#
-    Step 3: Copy EnterpriseContractPolicy from enterprise-contract-service namespace\necho
-    \"\U0001F4DC Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from enterprise-contract-service
-    namespace...\"\nCONFORMA_POLICY_SPEC=$(kubectl get enterprisecontractpolicy \"${CONFORMA_POLICY}\"
-    -n enterprise-contract-service \\\n    -o jsonpath='{.spec}')\nkubectl apply -f
-    - <<EOF\napiVersion: appstudio.redhat.com/v1alpha1\nkind: EnterpriseContractPolicy\nmetadata:\n
-    \ name: ${CONFORMA_POLICY}\n  namespace: ${MANAGED_NS}\nspec: ${CONFORMA_POLICY_SPEC}\nEOF\n\n#
-    Step 4: Create RoleBinding for authenticated users\necho \"\U0001F517 Creating
-    RoleBinding for authenticated users...\"\nkubectl apply -f - <<EOF\napiVersion:
-    rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: authenticated-konflux-viewer\n
-    \ namespace: ${MANAGED_NS}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n
-    \ kind: ClusterRole\n  name: konflux-viewer-user-actions\nsubjects:\n  - kind:
-    Group\n    name: system:authenticated\n    apiGroup: rbac.authorization.k8s.io\nEOF\n\n#
+    Step 3: Copy EnterpriseContractPolicy from the effective EC namespace\necho \"\U0001F4DC
+    Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from ${EC_SOURCE_NS} namespace...\"\nCONFORMA_POLICY_SPEC=$(kubectl
+    get enterprisecontractpolicy \"${CONFORMA_POLICY}\" -n \"${EC_SOURCE_NS}\" \\\n
+    \   -o jsonpath='{.spec}')\nkubectl apply -f - <<EOF\napiVersion: appstudio.redhat.com/v1alpha1\nkind:
+    EnterpriseContractPolicy\nmetadata:\n  name: ${CONFORMA_POLICY}\n  namespace:
+    ${MANAGED_NS}\nspec: ${CONFORMA_POLICY_SPEC}\nEOF\n\n# Step 4: Create RoleBinding
+    for authenticated users\necho \"\U0001F517 Creating RoleBinding for authenticated
+    users...\"\nkubectl apply -f - <<EOF\napiVersion: rbac.authorization.k8s.io/v1\nkind:
+    RoleBinding\nmetadata:\n  name: authenticated-konflux-viewer\n  namespace: ${MANAGED_NS}\nroleRef:\n
+    \ apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-viewer-user-actions\nsubjects:\n
+    \ - kind: Group\n    name: system:authenticated\n    apiGroup: rbac.authorization.k8s.io\nEOF\n\n#
     Step 5: Create ImageRepository for trusted-artifacts\necho \"\U0001F5BC️  Creating
     ImageRepository for trusted-artifacts...\"\nkubectl apply -f - <<EOF\napiVersion:
     appstudio.redhat.com/v1alpha1\nkind: ImageRepository\nmetadata:\n  name: trusted-artifacts\n

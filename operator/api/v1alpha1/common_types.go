@@ -94,3 +94,18 @@ type ControllerManagerDeploymentSpec struct {
 	// +optional
 	Manager *ContainerSpec `json:"manager,omitempty"`
 }
+
+// OperandNamespaceSpec contains namespace configuration forwarded from the
+// top-level Konflux CR to an operand CR.
+type OperandNamespaceSpec struct {
+	// NamespacePrefix is prepended to the namespaces managed by this operand,
+	// except for shared namespaces that are part of the public cluster API.
+	// It must include the trailing separator when one is required, for example
+	// "team-a-". An empty value preserves the default namespace names.
+	// The prefix is immutable after installation.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=48
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?-$`
+	NamespacePrefix string `json:"namespacePrefix,omitempty"`
+}

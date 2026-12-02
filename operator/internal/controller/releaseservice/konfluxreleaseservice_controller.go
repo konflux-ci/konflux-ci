@@ -148,6 +148,12 @@ func (r *KonfluxReleaseServiceReconciler) Reconcile(ctx context.Context, req ctr
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), releaseService, crKind)
 
+	effectiveNamespace, err := manifests.EffectiveNamespace(
+		releaseService.Spec.NamespacePrefix, releaseServiceNamespace)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "resolve release-service namespace")
+	}
+
 	// Create a tracking client with ownership config for this reconcile.
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{
 		Owner:             releaseService,
@@ -155,17 +161,18 @@ func (r *KonfluxReleaseServiceReconciler) Reconcile(ctx context.Context, req ctr
 		ComponentLabelKey: constant.KonfluxComponentLabel,
 		Component:         string(manifests.Release),
 		FieldManager:      FieldManager,
+		NamespacePrefix:   releaseService.Spec.NamespacePrefix,
 	})
 
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, releaseService); err != nil {
+	if err := r.applyManifests(ctx, tc, releaseService, effectiveNamespace); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	scrapeResult := reconcile.Result{}
 	if releaseService.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
 		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
-		scraper := kubernetes.OperandMetricsScraperSA(releaseServiceNamespace)
+		scraper := kubernetes.OperandMetricsScraperSA(effectiveNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
 			Client:             r.Client,
@@ -173,22 +180,22 @@ func (r *KonfluxReleaseServiceReconciler) Reconcile(ctx context.Context, req ctr
 			Clock:              r.Clock,
 			TokenCreator:       r.TokenCreator,
 			Scraper:            scraper,
-			OperandNamespace:   releaseServiceNamespace,
+			OperandNamespace:   effectiveNamespace,
 			ServiceMonitorName: "release-service",
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.Release)
+				objects, storeErr := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Release, releaseService.Spec.NamespacePrefix)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, releaseServiceNamespace, "release-service")
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, effectiveNamespace, "release-service")
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
-						releaseServiceNamespace, "release-service")
+						effectiveNamespace, "release-service")
 				}
-				if err := common.ApplyMetricsScraperBindingSubjects(releaseServiceNamespace, sm); err != nil {
+				if err := common.ApplyMetricsScraperBindingSubjects(effectiveNamespace, sm); err != nil {
 					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
 				}
 				return tc.ApplyOwned(applyCtx, sm)
@@ -222,13 +229,13 @@ func (r *KonfluxReleaseServiceReconciler) Reconcile(ctx context.Context, req ctr
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxReleaseServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxReleaseService) error {
+func (r *KonfluxReleaseServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxReleaseService, namespace string) error {
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
-	objects, err := r.ObjectStore.GetForComponent(manifests.Release)
+	objects, err := r.ObjectStore.GetForComponentWithNamespacePrefix(manifests.Release, owner.Spec.NamespacePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for Release: %w", err)
 	}
@@ -267,7 +274,7 @@ func (r *KonfluxReleaseServiceReconciler) applyManifests(ctx context.Context, tc
 			}
 		}
 
-		if err := common.ApplyMetricsScraperBindingSubjects(releaseServiceNamespace, obj); err != nil {
+		if err := common.ApplyMetricsScraperBindingSubjects(namespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
@@ -409,9 +416,6 @@ func (r *KonfluxReleaseServiceReconciler) SetupWithManager(mgr ctrl.Manager) err
 		controllerBuilder = controllerBuilder.Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-				if obj.GetNamespace() != releaseServiceNamespace {
-					return nil
-				}
 				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 			}),
 			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),

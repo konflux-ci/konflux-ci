@@ -64,6 +64,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -151,6 +152,9 @@ type OwnershipConfig struct {
 	Component string
 	// FieldManager identifies this controller for server-side apply
 	FieldManager string
+	// NamespacePrefix enables strict namespace ownership checks for prefixed
+	// installations. Empty preserves the historical adoption behavior.
+	NamespacePrefix string
 }
 
 // Client wraps a controller-runtime client and tracks all resources that are
@@ -217,10 +221,38 @@ func (c *Client) ApplyObject(
 // using server-side apply. The client must be created with NewClientWithOwnership.
 // This combines SetOwnership + ApplyObject into a single call for cleaner reconciler code.
 func (c *Client) ApplyOwned(ctx context.Context, obj client.Object, opts ...client.PatchOption) error {
+	if namespace, ok := obj.(*corev1.Namespace); ok {
+		if c.ownership != nil && c.ownership.NamespacePrefix != "" {
+			if err := c.ensureNamespaceOwnership(ctx, namespace); err != nil {
+				return err
+			}
+		}
+	}
 	if err := c.SetOwnership(obj); err != nil {
 		return err
 	}
 	return c.ApplyObject(ctx, obj, c.ownership.FieldManager, opts...)
+}
+
+func (c *Client) ensureNamespaceOwnership(ctx context.Context, namespace *corev1.Namespace) error {
+	if c.ownership == nil {
+		return nil
+	}
+	existing := &corev1.Namespace{}
+	err := c.Get(ctx, client.ObjectKey{Name: namespace.Name}, existing)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get namespace %s: %w", namespace.Name, err)
+	}
+	if existing.Labels[c.ownership.OwnerLabelKey] != c.ownership.Owner.GetName() ||
+		!metav1.IsControlledBy(existing, c.ownership.Owner) {
+		return fmt.Errorf(
+			"namespace %s already exists and is not owned by %s %q",
+			namespace.Name, c.ownership.Owner.GetObjectKind().GroupVersionKind().Kind, c.ownership.Owner.GetName())
+	}
+	return nil
 }
 
 // SetOwnership sets ownership labels and owner reference on the object without applying it.

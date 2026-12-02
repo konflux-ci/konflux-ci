@@ -256,7 +256,7 @@ var _ = Describe("Test Proxy endpoints", func() {
 	})
 
 	Describe("Test proxy ClusterRole group impersonation ceiling", func() {
-		const proxySAUser = "system:serviceaccount:konflux-ui:proxy"
+		proxySAUser := fmt.Sprintf("system:serviceaccount:%s:proxy", proxyNamespace)
 
 		It("should allow impersonating users and only system:authenticated groups", func(ctx context.Context) {
 			expectImpersonateSAR(ctx, proxySAUser, "groups", "system:masters", false)
@@ -940,7 +940,7 @@ func ExtractTokenForUser(client crclient.Client, user, pass string) (string, err
 	ns := &v1.Namespace{}
 	err := client.Get(context.TODO(), crclient.ObjectKey{Name: "dex"}, ns)
 	if err != nil {
-		namespace = "konflux-ui"
+		namespace = proxyNamespace
 	}
 
 	secret := &v1.Secret{}

@@ -1,6 +1,7 @@
 package metricsauth
 
 import (
+	"os"
 	"sync"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
@@ -144,8 +145,14 @@ func DefaultCatalog() (*Catalog, error) {
 	if defaultCatalogErr != nil {
 		return nil, defaultCatalogErr
 	}
+	namespacePrefix := os.Getenv("KONFLUX_NAMESPACE_PREFIX")
 	targets := make([]Target, len(defaultCatalog.Targets))
 	copy(targets, defaultCatalog.Targets)
+	for index := range targets {
+		if targets[index].Group == TargetGroupComponent {
+			targets[index].Namespace = namespacePrefix + targets[index].Namespace
+		}
+	}
 	return &Catalog{Targets: targets}, nil
 }
 
