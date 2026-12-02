@@ -27,7 +27,7 @@ import (
 
 const (
 	// renovate: datasource=docker depName=registry.access.redhat.com/ubi10/go-toolset
-	echoServerImage = "registry.access.redhat.com/ubi10/go-toolset@sha256:80fa11f02344ce2a0b46785cd8e78bdc92bf22311004874f36d5c5cd7b0fa0a4"
+	echoServerImage = "registry.access.redhat.com/ubi10/go-toolset@sha256:02110e644abc86921c5f96128c59531652482d950f5196a2d421e116d8834627"
 
 	echoConfigMapName         = "echo-server-src"
 	defaultEchoDeployTimeout  = 300 * time.Second
