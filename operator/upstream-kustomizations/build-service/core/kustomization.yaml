@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - https://github.com/konflux-ci/build-service/config/default?ref=07182b00cba234389f431e5c77e9475510bfbfdb
+  - https://github.com/konflux-ci/build-service/config/default?ref=4e2e891dc976e512cbc1c9bc5696ea860ca0b272
   - build-pipeline-config.yaml
   - build-config-rolebinding.yaml
   - appstudio-pipelines-runner.yaml
@@ -13,7 +13,7 @@ namespace: build-service
 images:
   - name: quay.io/konflux-ci/build-service
     newName: quay.io/konflux-ci/build-service
-    newTag: 07182b00cba234389f431e5c77e9475510bfbfdb
+    newTag: 4e2e891dc976e512cbc1c9bc5696ea860ca0b272
 
 patches:
   - target:
