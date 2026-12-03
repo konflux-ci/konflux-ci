@@ -329,6 +329,26 @@ spec:
       operator: in
       values:
       - "false"
+  - name: fixed-rhsa-check
+    runAfter:
+    - roxctl-scan
+    params:
+    - name: rhsas-found
+      value: $(tasks.roxctl-scan.results.ACS_RHSAS)
+    taskRef:
+      params:
+      - name: name
+        value: fixed-rhsa-check
+      - name: bundle
+        value: quay.io/konflux-ci/tekton-catalog/task-fixed-rhsa-check:0.1@sha256:aa8b27c3e9c324efa5473f6f302d0589a596d48ce7a1df4be3378a881e8d9ac0
+      - name: kind
+        value: task
+      resolver: bundles
+    when:
+    - input: $(params.skip-checks)
+      operator: in
+      values:
+      - "false"
   - name: ecosystem-cert-preflight-checks
     matrix:
       params:
