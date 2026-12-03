@@ -119,6 +119,31 @@ on verifying the Konflux CR status and accessing the UI URL.
 kubectl wait --for=condition=Ready=True konflux konflux --timeout=15m
 ```
 
+The operator detects the `etcd-shield` Deployment in the `etcd-shield` namespace.
+When its mounted configuration uses `EtcdShieldDenyAdmission` from OpenShift
+Prometheus, the operator checks that the rule is loaded and shows a warning
+in Konflux while the alert is firing. It uses the pod's mounted service
+account token and OpenShift service CA. Include this RoleBinding in deployment
+overlays that run etcd-shield, with the service account name and namespace used
+by your installation. Pass `--enable-etcd-shield-banner=false` in the operator
+deployment's manager arguments to turn off automatic detection.
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: konflux-operator-etcd-shield-alert-reader
+  namespace: openshift-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cluster-monitoring-metrics-api
+subjects:
+  - kind: ServiceAccount
+    name: konflux-operator-controller-manager
+    namespace: konflux-operator
+```
+
 ## Script configuration
 
 ### Operator image

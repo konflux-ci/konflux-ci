@@ -120,6 +120,7 @@ func main() {
 	var metricsCertPath, metricsCertName, metricsCertKey string
 	var webhookCertPath, webhookCertName, webhookCertKey string
 	var enableLeaderElection bool
+	var enableEtcdShieldBanner bool
 	var probeAddr string
 	var secureMetrics bool
 	var enableHTTP2 bool
@@ -130,6 +131,8 @@ func main() {
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
 		"Enable leader election for controller manager. "+
 			"Enabling this will ensure there is only one active controller manager.")
+	flag.BoolVar(&enableEtcdShieldBanner, "enable-etcd-shield-banner", true,
+		"Detect etcd-shield on OpenShift and show a Konflux UI warning when its admission alert is firing.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.StringVar(&webhookCertPath, "webhook-cert-path", "", "The directory that contains the webhook certificate.")
@@ -447,12 +450,22 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxApplicationAPI")
 		os.Exit(1)
 	}
-	if err = (&info.KonfluxInfoReconciler{
+	infoReconciler := &info.KonfluxInfoReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		ObjectStore: objectStore,
 		ClusterInfo: clusterInfo,
-	}).SetupWithManager(mgr); err != nil {
+	}
+	if enableEtcdShieldBanner && clusterInfo.IsOpenShift() {
+		shieldAlerts := info.NewEtcdShieldAlertPoller(mgr.GetAPIReader())
+		infoReconciler.EtcdShieldAlertState = shieldAlerts.State
+		infoReconciler.EtcdShieldAlertEvents = shieldAlerts.Subscribe()
+		if err := mgr.Add(shieldAlerts); err != nil {
+			setupLog.Error(err, "unable to add etcd-shield alert poller")
+			os.Exit(1)
+		}
+	}
+	if err = infoReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxInfo")
 		os.Exit(1)
 	}
