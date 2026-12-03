@@ -61,6 +61,7 @@ jobs:
       contents: read
       checks: write
       actions: read   # getWorkflowRun.check_suite_id for /allow attachment diagnostics
+      pull-requests: write
     outputs:
       operator: ${{ steps.changed-files.outputs.any_changed }}
       check_run_id: ${{ steps.create-check.outputs.check_run_id }}
@@ -185,6 +186,28 @@ jobs:
               }
             } catch (err) {
               core.warning(`e2e-diag listForRef failed: ${err.message}`);
+            }
+      - name: Comment workflow run link on PR
+        continue-on-error: true
+        if: github.event_name == 'repository_dispatch'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+        with:
+          script: |
+            try {
+              const pr = context.payload.client_payload?.pr_number;
+              if (!pr) {
+                core.warning('No client_payload.pr_number; skipping run-link comment');
+                return;
+              }
+              const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr,
+                body: `🔄 E2E tests triggered — [View workflow run](${runUrl})`,
+              });
+            } catch (err) {
+              core.warning(`Failed to comment workflow run link: ${err.message}`);
             }
       - name: Checkout PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
