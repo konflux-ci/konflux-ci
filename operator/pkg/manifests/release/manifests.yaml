@@ -4959,7 +4959,7 @@ spec:
               key: token
               name: release-service-github-token
               optional: true
-        image: quay.io/konflux-ci/release-service:b7c48d01716c7a1e0d1ca5a3ff3061253dc5a1ff
+        image: quay.io/konflux-ci/release-service:ed9baca30aba9578a83af86b193460a8d8b782a2
         livenessProbe:
           httpGet:
             path: /healthz
@@ -5064,7 +5064,7 @@ spec:
               }
               export -f deleteAndLog
               xargs -a ${INTERNAL_REQUESTS_FILE} -i -P ${MAX_PROCS} bash -c 'deleteAndLog "{}"'
-            image: quay.io/konflux-ci/release-service-utils@sha256:081c45278a9061fa03b85307c3f513daf3a4bf0c0357d2e9fb3d0687075961e9
+            image: quay.io/konflux-ci/release-service-utils@sha256:0b74f74f96d29947eedf3aa07476f6d1cb723bbed943b1c426323ef8bc1ab9f3
             imagePullPolicy: IfNotPresent
             name: ir-cleanup
             resources:
