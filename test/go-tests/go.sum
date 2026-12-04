@@ -43,8 +43,8 @@ github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNU
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee h1:1QkaZ8QEbXKstywQ9wx7YEH1iXFCcRD8KNEo06Y5SgE=
 github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee/go.mod h1:Ro+ZnSAcT+8T/Zhv6tEwnhhAjdXLaDXt/AUJ2MSPvzk=
-github.com/conforma/crds/api v0.1.52 h1:2gfV9c8JiHgzoei7PJXKyA2bZyre3WhqkYh3Zos5cPU=
-github.com/conforma/crds/api v0.1.52/go.mod h1:Aoh3jj3DXuEXmDHGVGrev5kte6msr6Igbwcr7fpc+BY=
+github.com/conforma/crds/api v0.1.53 h1:ohx+CNlCKDXWEaVTXe+svixb9O1x6JIHk7f8Ggljabk=
+github.com/conforma/crds/api v0.1.53/go.mod h1:Aoh3jj3DXuEXmDHGVGrev5kte6msr6Igbwcr7fpc+BY=
 github.com/coreos/go-semver v0.3.1 h1:yi21YpKnrx1gt5R+la8n5WgS0kCrsPp33dmEyHReZr4=
 github.com/coreos/go-semver v0.3.1/go.mod h1:irMmmIw/7yzSRPWryHsK7EYSg09caPQL03VsM8rvUec=
 github.com/coreos/go-systemd/v22 v22.7.0 h1:LAEzFkke61DFROc7zNLX/WA2i5J8gYqe0rSj9KI28KA=
