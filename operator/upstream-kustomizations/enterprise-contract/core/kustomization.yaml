@@ -16,7 +16,7 @@ configMapGenerator:
     literals:
       - verify_ec_task_bundle=quay.io/conforma/tekton-task:latest@sha256:0f21b3a58754f5402e7f4a8561cbe7ef9527d3999981ece7a1a8bc4b5a754eec
       - verify_ec_task_git_url=https://github.com/conforma/cli.git
-      - verify_ec_task_git_revision=db98d3d69f708701aed5a471746e941f4abf9226
+      - verify_ec_task_git_revision=d432473c29cab18bd9a1c4a54ad0179e5371a5b5
       - verify_ec_task_git_pathInRepo=tasks/verify-enterprise-contract/0.1/verify-enterprise-contract.yaml
       - verify_conforma_task_ta_git_pathInRepo=tasks/verify-conforma-konflux-ta/0.1/verify-conforma-konflux-ta.yaml
 
