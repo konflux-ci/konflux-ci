@@ -9,4 +9,4 @@ resources:
 images:
   - name: quay.io/konflux-ci/zot
     newName: quay.io/konflux-ci/zot
-    digest: sha256:ea4d800116ab45abbfe6171638886b007d3df3926a0bebba6ce87f56a8b34e3f
+    digest: sha256:ce43bdd454f2d68ec8cbe23d7fe09f79a4062f4991c134267584edb5f641f58c
