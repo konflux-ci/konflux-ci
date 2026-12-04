@@ -389,7 +389,7 @@ subjects:
 apiVersion: v1
 data:
   verify_conforma_task_ta_git_pathInRepo: tasks/verify-conforma-konflux-ta/0.1/verify-conforma-konflux-ta.yaml
-  verify_ec_task_bundle: quay.io/conforma/tekton-task:latest@sha256:0f21b3a58754f5402e7f4a8561cbe7ef9527d3999981ece7a1a8bc4b5a754eec
+  verify_ec_task_bundle: quay.io/conforma/tekton-task:latest@sha256:894505947817da05fa40ba76a93b8273c733089b5e0779b430cee59698955328
   verify_ec_task_git_pathInRepo: tasks/verify-enterprise-contract/0.1/verify-enterprise-contract.yaml
   verify_ec_task_git_revision: db98d3d69f708701aed5a471746e941f4abf9226
   verify_ec_task_git_url: https://github.com/conforma/cli.git
