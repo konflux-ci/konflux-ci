@@ -26,6 +26,7 @@ import (
 	configv1 "github.com/openshift/api/config/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -66,6 +67,9 @@ const (
 	infoConfigMapName = "konflux-public-info"
 	// bannerConfigMapName is the name of the banner ConfigMap
 	bannerConfigMapName = "konflux-banner-configmap"
+	// etcdShieldBannerAnnotation records the rendered warning across operator restarts.
+	etcdShieldBannerAnnotation = "konflux-ci.dev/etcd-shield-banner-firing"
+	etcdShieldBannerSummary    = "New pipeline runs are temporarily blocked to protect cluster stability while Konflux recovers."
 	// clusterConfigMapName is the name of the cluster-config ConfigMap
 	clusterConfigMapName = "cluster-config"
 )
@@ -142,6 +146,8 @@ type KonfluxInfoReconciler struct {
 	// This field allows injecting a custom discovery implementation for testing.
 	DiscoverClusterConfig ClusterConfigDiscoverer
 	ClusterInfo           *clusterinfo.Info
+	EtcdShieldAlertState  func() EtcdShieldAlertState
+	EtcdShieldAlertEvents <-chan event.TypedGenericEvent[client.Object]
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxinfoes,verbs=get;list;watch;create;update;patch;delete
@@ -293,6 +299,10 @@ func (r *KonfluxInfoReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		WatchesRawSource(channelSource)
 
+	if r.EtcdShieldAlertEvents != nil {
+		controllerBuilder.WatchesRawSource(source.Channel(r.EtcdShieldAlertEvents, &handler.EnqueueRequestForObject{}))
+	}
+
 	// Conditionally watch OpenShift resources only on OpenShift
 	if r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift() {
 		controllerBuilder = controllerBuilder.
@@ -376,15 +386,18 @@ func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.Public
 	return info
 }
 
-// generateBannerYAML generates banner-content.yaml from Banner.
-// Returns an empty array if banner is nil, items is nil, or items is empty.
-func (r *KonfluxInfoReconciler) generateBannerYAML(config *konfluxv1alpha1.Banner) ([]byte, error) {
-	var banners []konfluxv1alpha1.BannerItem
+func generateBannerYAML(config *konfluxv1alpha1.Banner, etcdShieldFiring bool) ([]byte, error) {
+	banners := []konfluxv1alpha1.BannerItem{}
 	if config != nil && config.Items != nil && len(*config.Items) > 0 {
 		banners = *config.Items
 	}
-	// If config is nil, Items is nil, or Items is empty, banners remains empty slice
-	// This handles all cases: nil banner, banner with nil Items, and banner with empty Items array
+	if etcdShieldFiring {
+		warning := konfluxv1alpha1.BannerItem{
+			Summary: etcdShieldBannerSummary,
+			Type:    "warning",
+		}
+		banners = append([]konfluxv1alpha1.BannerItem{warning}, banners...)
+	}
 	return yaml.Marshal(banners)
 }
 
@@ -459,11 +472,36 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 	return nil
 }
 
+func (r *KonfluxInfoReconciler) etcdShieldBannerFiring(ctx context.Context) (bool, error) {
+	if r.EtcdShieldAlertState == nil {
+		return false, nil
+	}
+	state := r.EtcdShieldAlertState()
+	if state != EtcdShieldAlertUnknown {
+		return state == EtcdShieldAlertFiring, nil
+	}
+
+	// Restore the last published warning before the first successful alert poll.
+	var existing corev1.ConfigMap
+	key := client.ObjectKey{Namespace: infoNamespace, Name: bannerConfigMapName}
+	if err := r.Get(ctx, key, &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read existing banner ConfigMap: %w", err)
+	}
+	return existing.Annotations[etcdShieldBannerAnnotation] == "true", nil
+}
+
 // reconcileBannerConfigMap creates or updates the banner-content.yaml ConfigMap.
 func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
 	log := logf.FromContext(ctx)
 
-	bannerYAML, err := r.generateBannerYAML(info.Spec.Banner)
+	etcdShieldFiring, err := r.etcdShieldBannerFiring(ctx)
+	if err != nil {
+		return err
+	}
+	bannerYAML, err := generateBannerYAML(info.Spec.Banner, etcdShieldFiring)
 	if err != nil {
 		return fmt.Errorf("failed to generate banner-content.yaml: %w", err)
 	}
@@ -480,6 +518,9 @@ func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc
 		Data: map[string]string{
 			"banner-content.yaml": string(bannerYAML),
 		},
+	}
+	if etcdShieldFiring {
+		configMap.Annotations = map[string]string{etcdShieldBannerAnnotation: "true"}
 	}
 
 	log.Info("Applying banner ConfigMap", "name", configMap.Name, "namespace", configMap.Namespace)
