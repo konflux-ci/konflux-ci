@@ -320,6 +320,7 @@ Each upstream uses a different trust anchor:
 | Dex | cert-manager Secret | `tls_trust_pool file /mnt/serving-cert/ca.crt` |
 | Namespace-lister | cert-manager Secret (cluster root CA) | `tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt` |
 | Backend services | Platform-dependent | `import /mnt/caddy-snippets/backend-tls.conf` |
+| KubeArchive | cert-manager Secret | `import /mnt/caddy-snippets/kubearchive-tls.conf` |
 
 Backend TLS is determined at init time by `generate-proxy-config.sh`:
 - **OpenShift**: uses the service CA from `openshift-service-ca.crt` ConfigMap
@@ -327,6 +328,46 @@ Backend TLS is determined at init time by `generate-proxy-config.sh`:
 - **Other platforms**: falls back to `tls_insecure_skip_verify`. To use
   proper verification, deploy cert-manager and configure it to issue
   certificates trusted by the proxy.
+
+KubeArchive can use a dedicated public CA from a Secret in another namespace.
+Configure the source on the Konflux CR (or under `spec.proxy` on a KonfluxUI CR):
+
+```yaml
+spec:
+  ui:
+    spec:
+      proxy:
+        endpoints:
+          kubearchive:
+            enabled: true
+            caBundleSecretRef:
+              namespace: product-kubearchive
+              name: kubearchive-ca
+              key: ca.crt
+```
+
+Use the namespace and Secret name from the KubeArchive installation. The selected
+key must contain PEM-encoded CA certificates; for a CA's own Secret this may be
+`tls.crt` instead of `ca.crt`. Private keys and non-CA certificates are rejected.
+
+The dedicated bundle takes precedence over the service CA. During an issuer
+migration, select a bundle containing both the old and new CA certificates so
+the proxy can verify the backend before and after its certificate changes. Keep
+both issuers in the bundle until the backend and proxy rollouts have completed.
+
+The UI controller copies only the selected public CA into
+`konflux-ui/kubearchive-ca-bundle`, key `ca-bundle.crt`, and mounts it into the
+proxy. It watches the source Secret and stamps a content hash on the proxy pod
+template so CA changes trigger a rollout and regenerate the TLS configuration.
+No manual copying or additional certificate distribution controller is required.
+The destination ConfigMap is owned by the UI controller and should not be edited
+by another controller.
+
+When a configured source is missing or invalid, reconciliation reports an error
+and preserves the last applied CA bundle and Deployment. Disabling the endpoint
+or removing `caBundleSecretRef` removes the dedicated CA mount and the owned
+ConfigMap. Without a reference, KubeArchive uses the service CA when available,
+or the existing verification-disabled fallback otherwise.
 
 ## Metrics
 

@@ -302,7 +302,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 				Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example com"},
 			}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-				KubeArchive: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example/extra"},
+				KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example/extra"}},
 			}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
 				Watson: &konfluxv1alpha1.WatsonEndpointSpec{Enabled: true, Hostname: "watson.example\"x", SecretName: "watson-secret"},
@@ -766,7 +766,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -791,7 +791,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		dexContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, dexContainerName)
@@ -828,7 +828,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 			},
 		}
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic and container should be unchanged
@@ -844,7 +844,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -861,7 +861,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -874,7 +874,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -892,7 +892,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -910,7 +910,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -928,7 +928,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -945,7 +945,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
 		originalReplicas := deployment.Spec.Replicas
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).To(gomega.Equal(originalReplicas))
@@ -969,7 +969,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Check replicas
@@ -987,7 +987,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, "dex-custom-config-abc", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, "dex-custom-config-abc", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Find the dex volume and verify ConfigMap name was updated
@@ -1003,7 +1003,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
 		hashedSecretName := "segment-bridge-config-abc1234567"
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, hashedSecretName, testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, hashedSecretName, "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Find the segment-bridge-config volume and verify Secret name was updated
@@ -1025,7 +1025,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		g.Expect(origVol.Secret).NotTo(gomega.BeNil())
 		originalSecretName := origVol.Secret.SecretName
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Volume should retain its original secret name
@@ -1065,7 +1065,7 @@ func TestApplyUIDeploymentCustomizations_ResourceMerging(t *testing.T) {
 			},
 		})
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1101,7 +1101,7 @@ func TestApplyUIDeploymentCustomizations_ResourceMerging(t *testing.T) {
 			},
 		})
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1201,7 +1201,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, newDefaultInfo(t), testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, newDefaultInfo(t), testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1216,7 +1216,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1231,7 +1231,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, newOpenShiftInfo(t), testConfigMapName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, newOpenShiftInfo(t), testConfigMapName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1264,7 +1264,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
 			Kite:        &konfluxv1alpha1.EndpointSpec{Enabled: false},
-			KubeArchive: &konfluxv1alpha1.EndpointSpec{Enabled: false},
+			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: false}},
 			Watson:      &konfluxv1alpha1.WatsonEndpointSpec{Enabled: false},
 		}
 		initOpts, podOpts, err := appendEndpointOverlays(endpoints, nil, nil)
@@ -1308,7 +1308,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("kubearchive enabled sets env vars on init container", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			KubeArchive: &konfluxv1alpha1.EndpointSpec{Enabled: true},
+			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true}},
 		}
 
 		initOpts, _, err := appendEndpointOverlays(endpoints, nil, nil)
@@ -1322,10 +1322,10 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("kubearchive with custom hostname sets KUBEARCHIVE_HOSTNAME", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			KubeArchive: &konfluxv1alpha1.EndpointSpec{
+			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{
 				Enabled:  true,
 				Hostname: "kubearchive-api.product-kubearchive.svc.cluster.local",
-			},
+			}},
 		}
 
 		initOpts, _, err := appendEndpointOverlays(endpoints, nil, nil)
@@ -1371,7 +1371,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 			{
 				name: "kubearchive",
 				endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-					KubeArchive: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example com"},
+					KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example com"}},
 				},
 			},
 			{
@@ -1422,7 +1422,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
 			Kite:        &konfluxv1alpha1.EndpointSpec{Enabled: true},
-			KubeArchive: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "ka.ns.svc.cluster.local"},
+			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "ka.ns.svc.cluster.local"}},
 			Watson:      &konfluxv1alpha1.WatsonEndpointSpec{Enabled: true, SecretName: "watson-secret"},
 		}
 
