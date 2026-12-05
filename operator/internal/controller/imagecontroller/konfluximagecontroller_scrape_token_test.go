@@ -42,14 +42,17 @@ type fakeTokenCreator struct {
 	token     string
 	expiresAt time.Time
 	calls     int
+	audiences []string
 }
 
 func (f *fakeTokenCreator) CreateScraperToken(
 	_ context.Context,
 	_ types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
 	f.calls++
+	f.audiences = append([]string(nil), audiences...)
 	return f.token, f.expiresAt, nil
 }
 

@@ -1,6 +1,8 @@
 package metricsintegration
 
 import (
+	"net/http"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -25,6 +27,66 @@ var _ = Describe("Metrics scraping", func() {
 			},
 		)
 	}
+
+	It("enforces bearer token auth on konflux-ui-proxy :2112",
+		Label("metrics", "metrics-component"),
+		func(ctx SpecContext) {
+			var uiTarget metricsauth.Target
+			var found bool
+			for _, t := range metricsCatalog.Targets {
+				if t.ID == "konflux-ui-proxy" {
+					uiTarget = t
+					found = true
+					break
+				}
+			}
+			Expect(found).To(BeTrue(), "konflux-ui-proxy target must be in default catalog")
+
+			Eventually(func(g Gomega) {
+				ready, err := metricsauth.WaitForServiceEndpointsReady(ctx, kubeClient, uiTarget.Namespace, uiTarget.Service, uiTarget.Port)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ready).To(BeTrue(), "konflux-ui-proxy metrics endpoints should be ready")
+			}).WithTimeout(metricsReadyTimeout).WithPolling(metricsReadyInterval).Should(Succeed())
+
+			var caCert []byte
+			Eventually(func(g Gomega) {
+				var caErr error
+				caCert, caErr = metricsauth.SecretBytes(ctx, kubeClient, uiTarget.Namespace, uiTarget.MetricsCASecret, metricsauth.MetricsCACertKey)
+				g.Expect(caErr).NotTo(HaveOccurred())
+				g.Expect(caCert).NotTo(BeEmpty())
+			}).WithTimeout(metricsReadyTimeout).WithPolling(metricsReadyInterval).Should(Succeed())
+
+			pf, err := metricsauth.StartPortForward(ctx, kubeREST, metricsauth.ServiceRef{
+				Namespace: uiTarget.Namespace,
+				Name:      uiTarget.Service,
+				Port:      uiTarget.Port,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			defer pf.Close()
+
+			scrapeURL := metricsauth.LocalMetricsURL(pf.LocalPort(), uiTarget.Path, uiTarget.Scheme)
+			tlsCfg := uiTarget.ScrapeTLSConfigFor(caCert)
+
+			By("rejecting requests without an Authorization header")
+			noAuthRes, err := metricsauth.ScrapeLocal(ctx, scrapeURL, "", uiTarget.Scheme, tlsCfg)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(noAuthRes.StatusCode).To(Or(Equal(http.StatusUnauthorized), Equal(http.StatusForbidden)))
+
+			By("rejecting a metrics-scraper token with the default API server audience")
+			wrongAudTok, err := metricsauth.ServiceAccountToken(ctx, kubeREST, uiTarget.Namespace, kubernetes.MetricsScraperServiceAccountName)
+			Expect(err).NotTo(HaveOccurred())
+			wrongAudRes, err := metricsauth.ScrapeLocal(ctx, scrapeURL, wrongAudTok, uiTarget.Scheme, tlsCfg)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(wrongAudRes.StatusCode).To(Or(Equal(http.StatusUnauthorized), Equal(http.StatusForbidden)))
+
+			By("rejecting a token for another ServiceAccount even with the UI metrics audience")
+			otherSATok, err := metricsauth.ServiceAccountTokenWithAudiences(ctx, kubeREST, uiTarget.Namespace, "proxy", []string{"konflux-ui-proxy-metrics"})
+			Expect(err).NotTo(HaveOccurred())
+			otherSARes, err := metricsauth.ScrapeLocal(ctx, scrapeURL, otherSATok, uiTarget.Scheme, tlsCfg)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(otherSARes.StatusCode).To(Or(Equal(http.StatusUnauthorized), Equal(http.StatusForbidden)))
+		},
+	)
 })
 
 func scrapeTarget(ctx SpecContext, target metricsauth.Target) {

@@ -19,10 +19,14 @@ package ui
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
@@ -38,6 +42,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -82,6 +87,7 @@ const (
 	// Metrics scraping constants
 	uiServiceMonitorName = "konflux-ui-proxy"
 	uiTLSSecretName      = "serving-cert"
+	uiMetricsAudience    = "konflux-ui-proxy-metrics"
 
 	// Deployment names
 	proxyDeploymentName = "proxy"
@@ -96,6 +102,7 @@ const (
 	// Container names
 	reverseProxyContainerName        = "reverse-proxy"
 	oauth2ProxyContainerName         = "oauth2-proxy"
+	oauth2ProxyMetricsContainerName  = "oauth2-proxy-metrics"
 	dexContainerName                 = "dex"
 	generateProxyConfigContainerName = "generate-proxy-config"
 
@@ -106,8 +113,10 @@ const (
 	dexConfigMapVolumeName = "dex"
 
 	// OAuth2 proxy secret names
-	oauth2ProxyClientSecretName = "oauth2-proxy-client-secret" //nolint:gosec // not credentials, just resource names
-	oauth2ProxyCookieSecretName = "oauth2-proxy-cookie-secret" //nolint:gosec // not credentials, just resource names
+	oauth2ProxyClientSecretName        = "oauth2-proxy-client-secret"         //nolint:gosec // not credentials, just resource names
+	oauth2ProxyCookieSecretName        = "oauth2-proxy-cookie-secret"         //nolint:gosec // not credentials, just resource names
+	oauth2ProxyMetricsClientSecretName = "oauth2-proxy-metrics-client-secret" //nolint:gosec // not credentials, just resource names
+	oauth2ProxyMetricsCookieSecretName = "oauth2-proxy-metrics-cookie-secret" //nolint:gosec // not credentials, just resource names
 
 	// Segment Secret constants
 	segmentSecretBaseName = "segment-bridge-config"
@@ -153,6 +162,92 @@ var UIClusterScopedAllowList = tracking.ClusterScopedAllowList{
 	),
 }
 
+// OIDCDiscovery resolves the cluster's OIDC issuer and verifies unauthenticated JWKS reachability.
+type OIDCDiscovery interface {
+	DiscoverAndVerifyJWKS(ctx context.Context) (issuer string, err error)
+}
+
+type restOIDCDiscovery struct {
+	baseURL    string
+	authClient *http.Client
+	anonClient *http.Client
+}
+
+// NewRESTOIDCDiscovery builds an OIDCDiscovery client from a Kubernetes REST config.
+func NewRESTOIDCDiscovery(cfg *rest.Config) (OIDCDiscovery, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("rest config is required for OIDC discovery")
+	}
+	authClient, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build authenticated HTTP client: %w", err)
+	}
+	tlsCfg, err := rest.TLSConfigFor(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("build TLS config for anonymous JWKS client: %w", err)
+	}
+	// Copy only CA/TLS verification settings so the JWKS request is strictly unauthenticated.
+	var anonTLS *tls.Config
+	if tlsCfg != nil {
+		anonTLS = &tls.Config{
+			RootCAs:            tlsCfg.RootCAs,
+			InsecureSkipVerify: tlsCfg.InsecureSkipVerify, //nolint:gosec // mirrors rest.Config TLS verification setting
+			ServerName:         tlsCfg.ServerName,
+			MinVersion:         tls.VersionTLS12,
+		}
+	}
+	anonClient := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: anonTLS},
+	}
+	return &restOIDCDiscovery{
+		baseURL:    strings.TrimRight(cfg.Host, "/"),
+		authClient: authClient,
+		anonClient: anonClient,
+	}, nil
+}
+
+func (d *restOIDCDiscovery) DiscoverAndVerifyJWKS(ctx context.Context) (string, error) {
+	discReq, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+"/.well-known/openid-configuration", nil)
+	if err != nil {
+		return "", fmt.Errorf("build OIDC discovery request: %w", err)
+	}
+	discResp, err := d.authClient.Do(discReq)
+	if err != nil {
+		return "", fmt.Errorf("fetch /.well-known/openid-configuration: %w", err)
+	}
+	defer func() { _ = discResp.Body.Close() }()
+	if discResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("GET /.well-known/openid-configuration returned status %d", discResp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(discResp.Body, 1<<20))
+	if err != nil {
+		return "", fmt.Errorf("read /.well-known/openid-configuration: %w", err)
+	}
+	var doc struct {
+		Issuer string `json:"issuer"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return "", fmt.Errorf("decode /.well-known/openid-configuration: %w", err)
+	}
+	if doc.Issuer == "" {
+		return "", fmt.Errorf("OIDC discovery document missing issuer")
+	}
+
+	jwksReq, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+"/openid/v1/jwks", nil)
+	if err != nil {
+		return "", fmt.Errorf("build anonymous JWKS request: %w", err)
+	}
+	jwksResp, err := d.anonClient.Do(jwksReq)
+	if err != nil {
+		return "", fmt.Errorf("anonymous GET /openid/v1/jwks: %w", err)
+	}
+	defer func() { _ = jwksResp.Body.Close() }()
+	if jwksResp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("unauthenticated GET /openid/v1/jwks returned status %d", jwksResp.StatusCode)
+	}
+	return doc.Issuer, nil
+}
+
 // KonfluxUIReconciler reconciles a KonfluxUI object
 type KonfluxUIReconciler struct {
 	client.Client
@@ -164,6 +259,8 @@ type KonfluxUIReconciler struct {
 	TokenRotationEvents <-chan event.TypedGenericEvent[client.Object]
 	// SecretReader loads metrics TLS Secrets; prefer mgr.GetAPIReader() to avoid stale cache.
 	SecretReader client.Reader
+	// OIDCDiscovery resolves the cluster OIDC issuer and verifies anonymous JWKS access.
+	OIDCDiscovery OIDCDiscovery
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxuis,verbs=get;list;watch;create;update;patch;delete
@@ -250,8 +347,21 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment config secret")
 	}
 
+	// Reconcile the allowed-subjects ConfigMap for oauth2-proxy-metrics.
+	if err := r.reconcileMetricsAllowedSubjectsConfigMap(ctx, tc); err != nil {
+		return errHandler.HandleApplyError(ctx, err)
+	}
+
+	var metricsOIDCIssuer string
+	if ui.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil && r.OIDCDiscovery != nil {
+		metricsOIDCIssuer, err = r.OIDCDiscovery.DiscoverAndVerifyJWKS(ctx)
+		if err != nil {
+			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "discover OIDC issuer for metrics auth")
+		}
+	}
+
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs); err != nil {
+	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs, metricsOIDCIssuer); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -282,6 +392,7 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			OperandNamespace:     uiNamespace,
 			ServiceMonitorName:   uiServiceMonitorName,
 			MetricsTLSSecretName: uiTLSSecretName,
+			Audiences:            []string{uiMetricsAudience},
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
@@ -291,6 +402,11 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		})
 		if scrapeErr != nil {
 			return errHandler.HandleWithReason(ctx, scrapeErr, condition.ReasonApplyFailed, "reconcile prometheus scrape token")
+		}
+		if metricsOIDCIssuer != "" {
+			if err := r.verifyScrapeTokenIssuer(ctx, metricsOIDCIssuer); err != nil {
+				return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "verify scrape token issuer")
+			}
 		}
 	}
 
@@ -377,7 +493,7 @@ func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tra
 // segmentSecretName is the name of the content-hashed Segment Secret (empty if not configured).
 // endpoint is the base URL used to configure oauth2-proxy.
 // additionalFQDNs are normalized alias hosts (already de-duplicated against the primary host).
-func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string) error {
+func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string, metricsOIDCIssuer string) error {
 	log := logf.FromContext(ctx)
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
@@ -413,7 +529,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 
 		// Apply customizations for deployments
 		if deployment, ok := obj.(*appsv1.Deployment); ok {
-			if err := applyUIDeploymentCustomizations(deployment, ui, r.ClusterInfo, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs); err != nil {
+			if err := applyUIDeploymentCustomizations(deployment, ui, r.ClusterInfo, dexConfigMapName, segmentSecretName, endpoint, additionalFQDNs, metricsOIDCIssuer); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
 			}
 		}
@@ -441,7 +557,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 }
 
 // applyUIDeploymentCustomizations applies user-defined customizations to UI deployments.
-func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv1alpha1.KonfluxUI, clusterInfo *clusterinfo.Info, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string) error {
+func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv1alpha1.KonfluxUI, clusterInfo *clusterinfo.Info, dexConfigMapName, segmentSecretName string, endpoint *url.URL, additionalFQDNs []string, metricsOIDCIssuer string) error {
 	switch deployment.Name {
 	case proxyDeploymentName:
 		proxySpec := ui.Spec.GetProxy()
@@ -454,7 +570,7 @@ func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv
 		// OpenShift SCCs inject a numeric UID automatically so this is only
 		// needed on non-OpenShift (e.g. Kind).
 		needsRunAsUser := clusterInfo == nil || !clusterInfo.IsOpenShift()
-		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, needsRunAsUser, oauth2ProxyOpts...)
+		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, needsRunAsUser, metricsOIDCIssuer, oauth2ProxyOpts...)
 		if err != nil {
 			return err
 		}
@@ -518,7 +634,7 @@ func applyUIServiceAccountCustomizations(serviceAccount *corev1.ServiceAccount, 
 // segmentSecretName is the content-hashed Secret name (empty if segment is not configured).
 // needsRunAsUser injects runAsUser on the reverse-proxy container for non-OpenShift clusters.
 // oauth2ProxyOpts are applied to the oauth2-proxy container before user-provided overrides.
-func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec, segmentSecretName string, needsRunAsUser bool, oauth2ProxyOpts ...customization.ContainerOption) (*customization.PodOverlay, error) {
+func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec, segmentSecretName string, needsRunAsUser bool, metricsOIDCIssuer string, oauth2ProxyOpts ...customization.ContainerOption) (*customization.PodOverlay, error) {
 	// Create CA bundle volume that will be mounted in oauth2-proxy container.
 	// The Secret is created by cert-manager from the oauth2-proxy-cert Certificate resource
 	// (see operator/upstream-kustomizations/ui/dex/dex.yaml).
@@ -548,9 +664,20 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 		},
 	}
 
+	allowedSubjectsVolume := corev1.Volume{
+		Name: oauth2proxy.MetricsAllowedSubjectsVolumeName,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: oauth2proxy.MetricsAllowedSubjectsConfigMapName,
+				},
+			},
+		},
+	}
+
 	// Build the list of pod-level options
 	podOpts := []customization.PodOverlayOption{
-		customization.WithVolumes(caVolume),
+		customization.WithVolumes(caVolume, allowedSubjectsVolume),
 	}
 
 	// Update the segment-bridge-config volume's Secret name when segment is configured.
@@ -567,6 +694,8 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 	// Build init container options for runtime config and optional proxy endpoints.
 	initContainerOpts := runtimeConfigOverlays(runtimeConfig)
 
+	metricsOAuth2ProxyOpts := oauth2proxy.BuildMetricsOAuth2ProxyOptions(metricsOIDCIssuer)
+
 	if spec == nil {
 		if len(initContainerOpts) > 0 {
 			podOpts = append(podOpts, customization.WithContainerOpts(
@@ -578,6 +707,9 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 				customization.DeploymentContext{},
 			),
 			customization.WithContainerBuilder(oauth2ProxyContainerName, oauth2ProxyOpts...)(
+				customization.DeploymentContext{},
+			),
+			customization.WithContainerBuilder(oauth2ProxyMetricsContainerName, metricsOAuth2ProxyOpts...)(
 				customization.DeploymentContext{},
 			),
 		)
@@ -612,6 +744,10 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 		customization.WithContainerBuilder(
 			oauth2ProxyContainerName,
 			oauth2ProxyOpts...,
+		)(customization.DeploymentContext{Replicas: spec.Replicas}),
+		customization.WithContainerBuilder(
+			oauth2ProxyMetricsContainerName,
+			metricsOAuth2ProxyOpts...,
 		)(customization.DeploymentContext{Replicas: spec.Replicas}),
 	)
 	return customization.NewPodOverlay(podOpts...), nil
@@ -871,11 +1007,78 @@ func (r *KonfluxUIReconciler) ensureUISecrets(ctx context.Context, tc *tracking.
 		return err
 	}
 
-	// Execute for both secrets
+	// Execute for both Dex and metrics oauth2-proxy secrets
 	if err := ensureSecret(oauth2ProxyClientSecretName, "client-secret", 20, true); err != nil {
 		return fmt.Errorf("client-secret: %w", err)
 	}
-	return ensureSecret(oauth2ProxyCookieSecretName, "cookie-secret", 16, false)
+	if err := ensureSecret(oauth2ProxyCookieSecretName, "cookie-secret", 16, false); err != nil {
+		return fmt.Errorf("cookie-secret: %w", err)
+	}
+	if err := ensureSecret(oauth2ProxyMetricsClientSecretName, "client-secret", 20, true); err != nil {
+		return fmt.Errorf("metrics client-secret: %w", err)
+	}
+	return ensureSecret(oauth2ProxyMetricsCookieSecretName, "cookie-secret", 16, false)
+}
+
+func (r *KonfluxUIReconciler) reconcileMetricsAllowedSubjectsConfigMap(ctx context.Context, tc *tracking.Client) error {
+	subject := fmt.Sprintf("system:serviceaccount:%s:%s", uiNamespace, kubernetes.MetricsScraperServiceAccountName)
+	cm := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "v1",
+			Kind:       "ConfigMap",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      oauth2proxy.MetricsAllowedSubjectsConfigMapName,
+			Namespace: uiNamespace,
+		},
+		Data: map[string]string{
+			oauth2proxy.MetricsAllowedSubjectsFilename: subject + "\n",
+		},
+	}
+	return tc.ApplyOwned(ctx, cm)
+}
+
+func (r *KonfluxUIReconciler) verifyScrapeTokenIssuer(ctx context.Context, expectedIssuer string) error {
+	reader := r.SecretReader
+	if reader == nil {
+		reader = r.Client
+	}
+	secret := &corev1.Secret{}
+	if err := reader.Get(ctx, types.NamespacedName{
+		Name:      kubernetes.ScrapeTokenSecretName,
+		Namespace: uiNamespace,
+	}, secret); err != nil {
+		return fmt.Errorf("read scrape token secret for issuer verification: %w", err)
+	}
+	iss, err := extractJWTIssuer(secret.Data[kubernetes.ScrapeTokenSecretKey])
+	if err != nil {
+		return fmt.Errorf("parse scrape token issuer: %w", err)
+	}
+	if iss != expectedIssuer {
+		return fmt.Errorf("scrape token iss %q does not match cluster OIDC discovery issuer %q", iss, expectedIssuer)
+	}
+	return nil
+}
+
+func extractJWTIssuer(token []byte) (string, error) {
+	parts := strings.Split(string(token), ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("expected JWT with 3 segments, got %d", len(parts))
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("decode JWT payload: %w", err)
+	}
+	var claims struct {
+		Issuer string `json:"iss"`
+	}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return "", fmt.Errorf("unmarshal JWT claims: %w", err)
+	}
+	if claims.Issuer == "" {
+		return "", fmt.Errorf("JWT payload missing iss claim")
+	}
+	return claims.Issuer, nil
 }
 
 // generateRandomBytes generates a random secret value with the specified encoding.
