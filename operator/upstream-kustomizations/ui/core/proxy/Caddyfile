@@ -18,7 +18,6 @@
 	}
 }
 
-# TODO: protect metrics with kube-rbac-proxy sidecar (https://github.com/openshift/kube-rbac-proxy)
 :2112 {
 	tls {
 		get_certificate file {
@@ -26,7 +25,33 @@
 			key /mnt/serving-cert/tls.key
 		}
 	}
-	metrics /metrics
+	route {
+		forward_auth 127.0.0.1:6001 {
+			uri /oauth2/auth
+			header_up Authorization {http.request.header.Authorization}
+		}
+		metrics /metrics
+	}
+}
+
+# Loopback-only JWKS relay for oauth2-proxy-metrics.
+# On clusters where system:service-account-issuer-discovery does not bind
+# system:unauthenticated (such as Kind / Kubernetes 1.37), oauth2-proxy cannot
+# fetch /openid/v1/jwks anonymously. Caddy attaches the proxy pod's
+# ServiceAccount token so Kubernetes recognizes it as system:serviceaccounts.
+http://127.0.0.1:6002 {
+	handle /openid/v1/jwks {
+		inject_cached_vars
+		reverse_proxy https://kubernetes.default.svc {
+			header_up Authorization "Bearer {http.vars.kube_token}"
+			transport http {
+				tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+			}
+		}
+	}
+	handle {
+		respond 404
+	}
 }
 
 :9443 {

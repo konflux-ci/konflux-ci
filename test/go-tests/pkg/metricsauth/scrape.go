@@ -30,15 +30,29 @@ type ScrapeResult struct {
 
 // ServiceAccountToken mints a token for the scraper service account.
 func ServiceAccountToken(ctx context.Context, cfg *rest.Config, namespace, name string) (string, error) {
+	return ServiceAccountTokenWithAudiences(ctx, cfg, namespace, name, nil)
+}
+
+// ServiceAccountTokenWithAudiences mints a token for the given service account with optional audiences.
+func ServiceAccountTokenWithAudiences(
+	ctx context.Context,
+	cfg *rest.Config,
+	namespace, name string,
+	audiences []string,
+) (string, error) {
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return "", err
 	}
+	spec := authenticationv1.TokenRequestSpec{
+		ExpirationSeconds: ptr.To(int64(3600)),
+	}
+	if len(audiences) > 0 {
+		spec.Audiences = audiences
+	}
 	tr, err := clientset.CoreV1().ServiceAccounts(namespace).CreateToken(
 		ctx, name, &authenticationv1.TokenRequest{
-			Spec: authenticationv1.TokenRequestSpec{
-				ExpirationSeconds: ptr.To(int64(3600)),
-			},
+			Spec: spec,
 		}, metav1.CreateOptions{},
 	)
 	if err != nil {

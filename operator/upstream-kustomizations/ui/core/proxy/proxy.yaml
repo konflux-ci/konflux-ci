@@ -188,6 +188,33 @@ spec:
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
+      - image: registry.access.redhat.com/hi/oauth2-proxy
+        name: oauth2-proxy-metrics
+        env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy-metrics-client-secret
+              key: client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: oauth2-proxy-metrics-cookie-secret
+              key: cookie-secret
+        ports:
+          - containerPort: 6001
+            name: metrics-auth
+            protocol: TCP
+        resources:
+          limits:
+            cpu: 300m
+            memory: 256Mi
+          requests:
+            cpu: 30m
+            memory: 128Mi
+        securityContext:
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
       volumes:
         - name: generate-proxy-config-script
           configMap:

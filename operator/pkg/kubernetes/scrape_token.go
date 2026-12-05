@@ -19,6 +19,7 @@ package kubernetes
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -78,6 +79,7 @@ type TokenCreator interface {
 		ctx context.Context,
 		scraper types.NamespacedName,
 		ttl time.Duration,
+		audiences []string,
 	) (token string, expiresAt time.Time, err error)
 }
 
@@ -100,6 +102,7 @@ func (c *ClientTokenCreator) CreateScraperToken(
 	ctx context.Context,
 	scraper types.NamespacedName,
 	ttl time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
 	if c == nil || c.Clientset == nil {
 		return "", time.Time{}, fmt.Errorf("token creator clientset is not configured")
@@ -108,14 +111,16 @@ func (c *ClientTokenCreator) CreateScraperToken(
 	if seconds < 600 {
 		seconds = 600
 	}
+	spec := authenticationv1.TokenRequestSpec{
+		ExpirationSeconds: ptr.To(seconds),
+	}
+	if len(audiences) > 0 {
+		spec.Audiences = slices.Clone(audiences)
+	}
 	tr, err := c.Clientset.CoreV1().ServiceAccounts(scraper.Namespace).CreateToken(
 		ctx,
 		scraper.Name,
-		&authenticationv1.TokenRequest{
-			Spec: authenticationv1.TokenRequestSpec{
-				ExpirationSeconds: ptr.To(seconds),
-			},
-		},
+		&authenticationv1.TokenRequest{Spec: spec},
 		metav1.CreateOptions{},
 	)
 	if err != nil {
@@ -153,6 +158,7 @@ type EnsureScrapeTokenInput struct {
 	OperandNamespace string
 	Apply            ScrapeTokenApplyFunc
 	TTL              time.Duration
+	Audiences        []string
 }
 
 // ScrapeTokenNeedsRefresh reports whether the Secret should be re-minted at now.
@@ -262,7 +268,7 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 	}
 
 	scraper := in.Scraper
-	token, expiresAt, err := in.TokenCreator.CreateScraperToken(ctx, scraper, ttl)
+	token, expiresAt, err := in.TokenCreator.CreateScraperToken(ctx, scraper, ttl, in.Audiences)
 	if err != nil {
 		return EnsureScrapeTokenResult{}, fmt.Errorf(
 			"create scraper token for %s/%s: %w", scraper.Namespace, scraper.Name, err,

@@ -40,14 +40,17 @@ type fakeTokenCreator struct {
 	token     string
 	expiresAt time.Time
 	calls     int
+	audiences []string
 }
 
 func (f *fakeTokenCreator) CreateScraperToken(
 	_ context.Context,
 	_ types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
 	f.calls++
+	f.audiences = append([]string(nil), audiences...)
 	return f.token, f.expiresAt, nil
 }
 
@@ -430,10 +433,16 @@ func TestCreateScraperToken(t *testing.T) {
 	scraper := types.NamespacedName{Namespace: "monitoring", Name: "prometheus"}
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 
+	var capturedAudiences []string
 	cs := kubefake.NewSimpleClientset()
 	cs.PrependReactor("create", "serviceaccounts", func(action kubetesting.Action) (bool, runtime.Object, error) {
 		if action.GetSubresource() != ScrapeTokenSecretKey {
 			return false, nil, nil
+		}
+		if createAction, ok := action.(kubetesting.CreateAction); ok {
+			if tr, ok := createAction.GetObject().(*authenticationv1.TokenRequest); ok {
+				capturedAudiences = tr.Spec.Audiences
+			}
 		}
 		return true, &authenticationv1.TokenRequest{
 			Status: authenticationv1.TokenRequestStatus{
@@ -444,9 +453,21 @@ func TestCreateScraperToken(t *testing.T) {
 	})
 
 	creator := &ClientTokenCreator{Clientset: cs}
-	token, expiresAt, err := creator.CreateScraperToken(ctx, scraper, 30*time.Minute)
+	token, expiresAt, err := creator.CreateScraperToken(ctx, scraper, 30*time.Minute, nil)
 	if err != nil {
 		t.Fatalf("create token: %v", err)
+	}
+	if len(capturedAudiences) != 0 {
+		t.Fatalf("expected empty audiences when nil, got %v", capturedAudiences)
+	}
+	_, _, err = creator.CreateScraperToken(
+		ctx, scraper, 30*time.Minute, []string{"konflux-ui-proxy-metrics"},
+	)
+	if err != nil {
+		t.Fatalf("create token with audiences: %v", err)
+	}
+	if len(capturedAudiences) != 1 || capturedAudiences[0] != "konflux-ui-proxy-metrics" {
+		t.Fatalf("expected [konflux-ui-proxy-metrics], got %v", capturedAudiences)
 	}
 	if token != "minted-token" {
 		t.Fatalf("unexpected token: %q", token)
@@ -456,7 +477,7 @@ func TestCreateScraperToken(t *testing.T) {
 	}
 
 	var nilCreator *ClientTokenCreator
-	if _, _, err := nilCreator.CreateScraperToken(ctx, scraper, time.Hour); err == nil {
+	if _, _, err := nilCreator.CreateScraperToken(ctx, scraper, time.Hour, nil); err == nil {
 		t.Fatal("expected nil creator error")
 	}
 }
@@ -517,7 +538,7 @@ func TestCreateScraperToken_ErrorPaths(t *testing.T) {
 		return false, nil, nil
 	})
 	creator := &ClientTokenCreator{Clientset: cs}
-	if _, _, err := creator.CreateScraperToken(ctx, scraper, time.Hour); err == nil {
+	if _, _, err := creator.CreateScraperToken(ctx, scraper, time.Hour, nil); err == nil {
 		t.Fatal("expected token api error")
 	}
 
@@ -529,7 +550,7 @@ func TestCreateScraperToken_ErrorPaths(t *testing.T) {
 		return false, nil, nil
 	})
 	creator2 := &ClientTokenCreator{Clientset: cs2}
-	if _, _, err := creator2.CreateScraperToken(ctx, scraper, time.Hour); err == nil {
+	if _, _, err := creator2.CreateScraperToken(ctx, scraper, time.Hour, nil); err == nil {
 		t.Fatal("expected empty token error")
 	}
 
@@ -543,7 +564,7 @@ func TestCreateScraperToken_ErrorPaths(t *testing.T) {
 		return false, nil, nil
 	})
 	creator3 := &ClientTokenCreator{Clientset: cs3}
-	_, expiresAt, err := creator3.CreateScraperToken(ctx, scraper, 30*time.Minute)
+	_, expiresAt, err := creator3.CreateScraperToken(ctx, scraper, 30*time.Minute, nil)
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}
@@ -552,7 +573,7 @@ func TestCreateScraperToken_ErrorPaths(t *testing.T) {
 	}
 
 	creator4 := &ClientTokenCreator{Clientset: cs3}
-	if _, _, err := (&ClientTokenCreator{Clientset: nil}).CreateScraperToken(ctx, scraper, time.Hour); err == nil {
+	if _, _, err := (&ClientTokenCreator{Clientset: nil}).CreateScraperToken(ctx, scraper, time.Hour, nil); err == nil {
 		t.Fatal("expected nil clientset error")
 	}
 	_ = creator4

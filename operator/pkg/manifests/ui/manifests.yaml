@@ -197,25 +197,33 @@ data:
     {\n\t\tcache kube_token /var/run/secrets/konflux-ci.dev/serviceaccount/token\n\t\tcache
     backend_token /var/run/secrets/konflux-ci.dev/backend/token\n\t\tcache watson_auth
     /mnt/watson-config/API_KEY {\n\t\t\tdefault \"\"\n\t\t}\n\t\twatch /var/run/secrets/kubernetes.io/serviceaccount\n\t\twatch
-    /mnt/cluster-ca\n\t\twatch /mnt/service-ca\n\t\twatch /mnt/serving-cert\n\t}\n}\n\n#
-    TODO: protect metrics with kube-rbac-proxy sidecar (https://github.com/openshift/kube-rbac-proxy)\n:2112
+    /mnt/cluster-ca\n\t\twatch /mnt/service-ca\n\t\twatch /mnt/serving-cert\n\t}\n}\n\n:2112
     {\n\ttls {\n\t\tget_certificate file {\n\t\t\tcert /mnt/serving-cert/tls.crt\n\t\t\tkey
-    /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\tmetrics /metrics\n}\n\n:9443 {\n\ttls
-    {\n\t\tget_certificate file {\n\t\t\tcert /mnt/serving-cert/tls.crt\n\t\t\tkey
-    /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\n\t# Strip any client-supplied impersonation
-    and proxy-auth headers to\n\t# prevent spoofing. This runs at the server level,
-    before any\n\t# handle/route blocks.\n\trequest_header -Impersonate-User\n\trequest_header
-    -Impersonate-Group\n\trequest_header -Impersonate-Uid\n\trequest_header -Impersonate-Extra-*\n\trequest_header
-    -X-User\n\trequest_header -X-Group\n\trequest_header -X-Auth-Request-*\n\n\t#
-    route preserves source order. A top-level respond is sorted after handle,\n\t#
-    so this reject would never run for /api/k8s/* without the wrapper.\n\t# Handlers
-    below are first-match in this order: keep plugin snippets\n\t# ahead of the /api/k8s/*
-    catch-all.\n\troute {\n\t\t# Reject browser calls from another site, including
-    a sibling host on the\n\t\t# same registrable domain. SameSite=Strict does not
-    cover that case.\n\t\t# Browsers set Sec-Fetch-Site and script cannot remove it.
-    Clients that\n\t\t# omit it (kubectl, probes) are unchanged. /oauth2/callback
-    and /idp/*\n\t\t# stay reachable so the identity-provider redirect can finish
-    login.\n\t\t@browser_foreign {\n\t\t\tpath /api/* /wss/* /oauth2/sign_out\n\t\t\t#
+    /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\troute {\n\t\tforward_auth 127.0.0.1:6001
+    {\n\t\t\turi /oauth2/auth\n\t\t\theader_up Authorization {http.request.header.Authorization}\n\t\t}\n\t\tmetrics
+    /metrics\n\t}\n}\n\n# Loopback-only JWKS relay for oauth2-proxy-metrics.\n# On
+    clusters where system:service-account-issuer-discovery does not bind\n# system:unauthenticated
+    (such as Kind / Kubernetes 1.37), oauth2-proxy cannot\n# fetch /openid/v1/jwks
+    anonymously. Caddy attaches the proxy pod's\n# ServiceAccount token so Kubernetes
+    recognizes it as system:serviceaccounts.\nhttp://127.0.0.1:6002 {\n\thandle /openid/v1/jwks
+    {\n\t\tinject_cached_vars\n\t\treverse_proxy https://kubernetes.default.svc {\n\t\t\theader_up
+    Authorization \"Bearer {http.vars.kube_token}\"\n\t\t\ttransport http {\n\t\t\t\ttls_trust_pool
+    file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\t\t\t}\n\t\t}\n\t}\n\thandle
+    {\n\t\trespond 404\n\t}\n}\n\n:9443 {\n\ttls {\n\t\tget_certificate file {\n\t\t\tcert
+    /mnt/serving-cert/tls.crt\n\t\t\tkey /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\n\t#
+    Strip any client-supplied impersonation and proxy-auth headers to\n\t# prevent
+    spoofing. This runs at the server level, before any\n\t# handle/route blocks.\n\trequest_header
+    -Impersonate-User\n\trequest_header -Impersonate-Group\n\trequest_header -Impersonate-Uid\n\trequest_header
+    -Impersonate-Extra-*\n\trequest_header -X-User\n\trequest_header -X-Group\n\trequest_header
+    -X-Auth-Request-*\n\n\t# route preserves source order. A top-level respond is
+    sorted after handle,\n\t# so this reject would never run for /api/k8s/* without
+    the wrapper.\n\t# Handlers below are first-match in this order: keep plugin snippets\n\t#
+    ahead of the /api/k8s/* catch-all.\n\troute {\n\t\t# Reject browser calls from
+    another site, including a sibling host on the\n\t\t# same registrable domain.
+    SameSite=Strict does not cover that case.\n\t\t# Browsers set Sec-Fetch-Site and
+    script cannot remove it. Clients that\n\t\t# omit it (kubectl, probes) are unchanged.
+    /oauth2/callback and /idp/*\n\t\t# stay reachable so the identity-provider redirect
+    can finish login.\n\t\t@browser_foreign {\n\t\t\tpath /api/* /wss/* /oauth2/sign_out\n\t\t\t#
     Two lines are OR. Caddy 2.11 rejects both values on one header line.\n\t\t\theader
     Sec-Fetch-Site same-site\n\t\t\theader Sec-Fetch-Site cross-site\n\t\t}\n\t\trespond
     @browser_foreign 403\n\n\t\t# Health endpoint for liveness/readiness probes\n\t\thandle
@@ -271,7 +279,7 @@ data:
     {path} /index.html\n\t\t\tfile_server\n\t\t}\n\t}\n}\n"
 kind: ConfigMap
 metadata:
-  name: proxy-caddyfile-4gt2t5dt4k
+  name: proxy-caddyfile-7c5htgddbg
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -772,6 +780,33 @@ spec:
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
+      - env:
+        - name: OAUTH2_PROXY_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: client-secret
+              name: oauth2-proxy-metrics-client-secret
+        - name: OAUTH2_PROXY_COOKIE_SECRET
+          valueFrom:
+            secretKeyRef:
+              key: cookie-secret
+              name: oauth2-proxy-metrics-cookie-secret
+        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:eb03829257007fd9ad71edc50e947b23dee946f0e294baed345a9520a107af8e
+        name: oauth2-proxy-metrics
+        ports:
+        - containerPort: 6001
+          name: metrics-auth
+          protocol: TCP
+        resources:
+          limits:
+            cpu: 300m
+            memory: 256Mi
+          requests:
+            cpu: 30m
+            memory: 128Mi
+        securityContext:
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
       initContainers:
       - command:
         - cp
@@ -858,7 +893,7 @@ spec:
           items:
           - key: Caddyfile
             path: Caddyfile
-          name: proxy-caddyfile-4gt2t5dt4k
+          name: proxy-caddyfile-7c5htgddbg
         name: proxy-caddyfile
       - configMap:
           defaultMode: 420

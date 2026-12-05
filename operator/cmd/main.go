@@ -388,6 +388,11 @@ func main() {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxReleaseService")
 		os.Exit(1)
 	}
+	uiOIDCDiscovery, err := ui.NewRESTOIDCDiscovery(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "unable to create OIDC discovery client for KonfluxUI")
+		os.Exit(1)
+	}
 	if err = (&ui.KonfluxUIReconciler{
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
@@ -396,6 +401,7 @@ func main() {
 		TokenCreator:        tokenCreator,
 		TokenRotationEvents: uiRotation,
 		SecretReader:        mgr.GetAPIReader(),
+		OIDCDiscovery:       uiOIDCDiscovery,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxUI")
 		os.Exit(1)
