@@ -5,7 +5,7 @@ resources:
 - monitoring
 namespace: namespace-lister
 images:
-- digest: sha256:6b7752ec8993d76b6acb0a5dbb4fec7f0a014e6f1a1f9a79164bd63f26b7378c
+- digest: sha256:2f75eece4f622ba5d3e2f7f0ca7a489eef83caf8365d835b34aeae4ef7910923
   name: quay.io/konflux-ci/namespace-lister
   newName: quay.io/konflux-ci/namespace-lister
 patches:
