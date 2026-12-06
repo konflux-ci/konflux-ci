@@ -150,7 +150,7 @@ type ProxyEndpointsSpec struct {
 	// KubeArchive enables the KubeArchive plugin endpoint.
 	// When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
 	// +optional
-	KubeArchive *EndpointSpec `json:"kubearchive,omitempty"`
+	KubeArchive *KubeArchiveEndpointSpec `json:"kubearchive,omitempty"`
 	// Watson enables the Watson chatbot endpoint.
 	// When enabled, requests to /api/chatbot/ are proxied to the IBM Watson Assistant API.
 	// +optional
@@ -173,6 +173,30 @@ type EndpointSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
+}
+
+// KubeArchiveEndpointSpec configures the KubeArchive proxy endpoint and its CA trust.
+type KubeArchiveEndpointSpec struct {
+	EndpointSpec `json:",inline"`
+	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+	// The operator synchronizes changes and rolls out the proxy when the CA changes.
+	// When omitted, the proxy uses its existing platform CA behavior.
+	// +optional
+	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
+}
+
+// CABundleSecretReference identifies a Secret key containing public CA certificates.
+// Only the selected key is copied; private keys must not be included in the bundle.
+type CABundleSecretReference struct {
+	// Namespace is the namespace containing the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+	// Name is the name of the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Key identifies the PEM-encoded CA certificate bundle in the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
 }
 
 // WatsonEndpointSpec configures the Watson chatbot endpoint.

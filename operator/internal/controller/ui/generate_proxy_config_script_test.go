@@ -109,6 +109,49 @@ var _ = Describe("generate-proxy-config.sh", func() {
 		Expect(tekton).NotTo(ContainSubstring("__TEKTON_RESULTS_HOSTNAME__"))
 	})
 
+	DescribeTable("selects KubeArchive TLS trust",
+		func(configureDedicatedCA bool, dedicatedBundle []byte, withServiceCA bool, wantBundle string, wantErr bool) {
+			caDir := filepath.Dir(serviceCA)
+			dedicatedCA := filepath.Join(caDir, "kubearchive-ca.crt")
+			serviceCAPath := filepath.Join(caDir, "service-ca.crt")
+			if dedicatedBundle != nil {
+				Expect(os.WriteFile(dedicatedCA, dedicatedBundle, 0o644)).To(Succeed())
+			}
+			if withServiceCA {
+				Expect(os.WriteFile(serviceCAPath, []byte("service-ca"), 0o644)).To(Succeed())
+			}
+			env := map[string]string{
+				"TEMPLATES_DIR":           templates,
+				"SNIPPETS_DIR":            snippets,
+				"SERVICE_CA_PATH":         serviceCAPath,
+				"STATIC_DIR":              staticDir,
+				"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+				"KUBEARCHIVE_ENABLED":     "true",
+			}
+			if configureDedicatedCA {
+				env["KUBEARCHIVE_CA_PATH"] = dedicatedCA
+			}
+			out, err := runProxyConfigScript(scriptDir, env)
+			if wantErr {
+				Expect(err).To(HaveOccurred())
+				Expect(string(out)).To(ContainSubstring("configured CA bundle is missing or empty"))
+				Expect(filepath.Join(snippets, "kubearchive-tls.conf")).NotTo(BeAnExistingFile())
+				return
+			}
+			Expect(err).NotTo(HaveOccurred(), string(out))
+			wantTLS := "tls_insecure_skip_verify"
+			if wantBundle != "" {
+				wantTLS = "tls_trust_pool file " + filepath.Join(caDir, wantBundle)
+			}
+			Expect(readSnippet(snippets, "kubearchive-tls.conf")).To(Equal("transport http {\n    " + wantTLS + "\n}\n"))
+		},
+		Entry("prefers the selected dedicated CA", true, []byte("dedicated-ca"), true, "kubearchive-ca.crt", false),
+		Entry("uses the service CA without a configured dedicated CA", false, nil, true, "service-ca.crt", false),
+		Entry("uses the fallback without either CA", false, nil, false, "", false),
+		Entry("fails when the selected bundle is missing", true, nil, true, "", true),
+		Entry("fails when the selected bundle is empty", true, []byte{}, true, "", true),
+	)
+
 	DescribeTable("treats the dotted Watson default as the external host",
 		func(withServiceCA bool) {
 			serviceCAPath := serviceCA
