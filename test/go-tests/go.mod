@@ -17,7 +17,7 @@ require (
 	github.com/konflux-ci/image-controller v0.0.0-20261203164917-2326bb6198cc
 	github.com/konflux-ci/integration-service v0.0.0-20261029165049-252be6df555b
 	github.com/konflux-ci/konflux-ci/operator v0.0.0
-	github.com/konflux-ci/operator-toolkit v0.0.0-20260921214948-0f252ff98994
+	github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825
 	github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/onsi/ginkgo/v2 v2.35.0
