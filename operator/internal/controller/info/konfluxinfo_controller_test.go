@@ -29,6 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
@@ -43,11 +45,11 @@ const (
 )
 
 var _ = Describe("KonfluxInfo Controller", func() {
-	// startManager starts a per-test manager with the given ClusterInfo
-	// and registers a DeferCleanup to stop it when the It block finishes.
+	// startManager starts a per-test manager with the given ClusterInfo,
+	// returns a function to stop it, and registers that function for cleanup.
 	// A per-test manager is needed because the OpenShift tests require a different
 	// ClusterInfo than the default (nil) tests.
-	startManager := func(clusterInfo *clusterinfo.Info) {
+	startManager := func(clusterInfo *clusterinfo.Info) func() {
 		mgrCtx, mgrCancel := context.WithCancel(testEnv.Ctx)
 		mgr := testutil.NewTestManager(testEnv)
 		Expect((&KonfluxInfoReconciler{
@@ -57,10 +59,12 @@ var _ = Describe("KonfluxInfo Controller", func() {
 			ClusterInfo: clusterInfo,
 		}).SetupWithManager(mgr)).To(Succeed())
 		waitForStop := testutil.StartManagerWithContext(mgrCtx, mgr)
-		DeferCleanup(func() {
+		stopManager := func() {
 			mgrCancel()
 			waitForStop()
-		})
+		}
+		DeferCleanup(stopManager)
+		return stopManager
 	}
 
 	Context("When reconciling a resource", func() {
@@ -83,6 +87,74 @@ var _ = Describe("KonfluxInfo Controller", func() {
 
 			By("verifying the konflux-info namespace was created")
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "konflux-info"}, &corev1.Namespace{})).To(Succeed())
+		})
+	})
+
+	Context("Banner override", func() {
+		expectBannerContent := func(ctx context.Context, want []konfluxv1alpha1.BannerItem) {
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: infoNamespace, Name: bannerConfigMapName}, cm)).To(Succeed())
+				g.Expect(cm.Data).To(HaveKey("banner-content.yaml"))
+				var got []konfluxv1alpha1.BannerItem
+				g.Expect(yaml.Unmarshal([]byte(cm.Data["banner-content.yaml"]), &got)).To(Succeed())
+				g.Expect(got).To(Equal(want))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		}
+
+		It("prepends the override across configured banner updates and restores the list when cleared", func(ctx context.Context) {
+			startManager(nil)
+
+			override := konfluxv1alpha1.BannerItem{Summary: "Konflux is degraded", Type: "warning"}
+			welcome := konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"}
+			maintenance := konfluxv1alpha1.BannerItem{Summary: "Scheduled maintenance", Type: "warning"}
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					Banner:         &konfluxv1alpha1.Banner{Items: &[]konfluxv1alpha1.BannerItem{welcome, maintenance}},
+					BannerOverride: &override,
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override, welcome, maintenance})
+
+			By("updating the configured list with the override still active")
+			updatedMaintenance := konfluxv1alpha1.BannerItem{Summary: "Maintenance window extended", Type: "warning"}
+			configured := []konfluxv1alpha1.BannerItem{updatedMaintenance, welcome}
+			updated := cr.DeepCopy()
+			updated.Spec.Banner.Items = &configured
+			Expect(k8sClient.Patch(ctx, updated, client.MergeFrom(cr))).To(Succeed())
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override, updatedMaintenance, welcome})
+
+			By("clearing the override")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"bannerOverride":null}}`)))).To(Succeed())
+			expectBannerContent(ctx, configured)
+		})
+
+		It("recreates the active override after a restart and renders an empty list when cleared", func(ctx context.Context) {
+			stopManager := startManager(nil)
+
+			override := konfluxv1alpha1.BannerItem{Summary: "Service disruption in progress", Type: "danger"}
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec:       konfluxv1alpha1.KonfluxInfoSpec{BannerOverride: &override},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override})
+
+			By("restarting the manager with the override persisted in the API")
+			stopManager()
+			Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: infoNamespace, Name: bannerConfigMapName},
+			})).To(Succeed())
+			startManager(nil)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override})
+
+			By("clearing the override without a configured list")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"bannerOverride":null}}`)))).To(Succeed())
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{})
 		})
 	})
 
