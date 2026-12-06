@@ -95,10 +95,10 @@ const (
 // BuildServiceCleanupGVKs defines which resource types should be cleaned up when they are
 // no longer part of the desired state. ConfigMap trusted-ca is skipped when spec.trustedCA
 // is set, so leftover operator-owned objects must be listed here. Always-applied ConfigMaps
-// (build-pipeline-config) stay tracked. Hashed webhook ConfigMaps are not labeled with
-// KonfluxOwnerLabel, so CleanupOrphans does not list them. Metrics scrape resources may
-// be skipped during apply (componentMetrics disabled) or removed across releases while
-// metrics stay enabled.
+// (build-pipeline-config) stay tracked. Hashed webhook ConfigMaps are labeled with
+// KonfluxOwnerLabel by the tracking client and cleaned up by CleanupOrphans after the
+// Deployment is retargeted. Metrics scrape resources may be skipped during apply
+// (componentMetrics disabled) or removed across releases while metrics stay enabled.
 var BuildServiceCleanupGVKs = append([]schema.GroupVersionKind{
 	corev1.SchemeGroupVersion.WithKind("ConfigMap"),
 }, kubernetes.ComponentMetricsOrphanCleanupGVKs...)
@@ -201,8 +201,10 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	// Reconcile webhook config ConfigMap.
-	// Must happen before applyManifests so the hashed ConfigMap name is available for the volume reference.
-	webhookConfigMapName, err := r.reconcileWebhookConfig(ctx, buildService)
+	// Must happen before applyManifests so the hashed ConfigMap name is available for the
+	// volume reference.  The tracking client is passed so that the current hash is tracked
+	// and previous hashes are marked for deferred cleanup by CleanupOrphans.
+	webhookConfigMapName, err := r.reconcileWebhookConfig(ctx, tc, buildService)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile webhook config")
 	}
@@ -472,7 +474,9 @@ func (r *KonfluxBuildServiceReconciler) buildTrustedCASpecLookup(ctx context.Con
 // The ConfigMap is always created: with the webhookURLs mapping when configured,
 // or with an empty JSON object when not configured. This guarantees the
 // -webhook-config-path flag (baked into the manifest) always points to a valid file.
-func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Context, owner *konfluxv1alpha1.KonfluxBuildService) (string, error) {
+// Previous hashed ConfigMaps are marked for deferred cleanup via the tracking client;
+// CleanupOrphans removes them after the Deployment is retargeted.
+func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxBuildService) (string, error) {
 	log := logf.FromContext(ctx)
 
 	data := owner.Spec.WebhookURLs
@@ -485,17 +489,9 @@ func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Conte
 		return "", fmt.Errorf("failed to marshal webhookURLs to JSON: %w", err)
 	}
 
-	hcm := hashedconfigmap.New(
-		r.Client,
-		r.Scheme,
-		webhookConfigBaseName,
-		webhookConfigNamespace,
-		webhookConfigDataKey,
-		webhookConfigLabel,
-		FieldManager,
-	)
+	hcm := hashedconfigmap.New(tc, webhookConfigBaseName, webhookConfigNamespace, webhookConfigDataKey, webhookConfigLabel)
 
-	result, err := hcm.Apply(ctx, string(jsonData), owner)
+	result, err := hcm.Apply(ctx, string(jsonData))
 	if err != nil {
 		return "", err
 	}

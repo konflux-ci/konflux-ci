@@ -25,9 +25,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
 
 func TestGenerateHashSuffix(t *testing.T) {
@@ -107,14 +110,29 @@ func newOwner() *corev1.ConfigMap {
 	}
 }
 
+func newTrackingClient(c client.Client, owner client.Object) *tracking.Client {
+	return tracking.NewClientWithOwnership(c, tracking.OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+}
+
 const (
-	testBaseName     = "test-config"
-	testNamespace    = "test-ns"
-	testDataKey      = "config.yaml"
-	testLabel        = "app.kubernetes.io/managed-by-test"
-	testContent      = "key: value"
-	testFieldManager = "test-controller"
+	testBaseName       = "test-config"
+	testNamespace      = "test-ns"
+	testDataKey        = "config.yaml"
+	testLabel          = "app.kubernetes.io/managed-by-test"
+	testContent        = "key: value"
+	testFieldManager   = "test-controller"
+	testOwnerLabel     = "test.example.com/owner"
+	testComponentLabel = "test.example.com/component"
+	testComponent      = "test-component"
 )
+
+var configMapGVK = schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"}
 
 func TestHashedConfigMapApply(t *testing.T) {
 	const (
@@ -130,11 +148,12 @@ func TestHashedConfigMapApply(t *testing.T) {
 		scheme := newTestScheme()
 		owner := newOwner()
 		c := newFakeClient(scheme, owner)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
+		hcm := New(tc, baseName, namespace, dataKey, label)
 		content := testContent
 
-		result, err := hcm.Apply(ctx, content, owner)
+		result, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(result).NotTo(gomega.BeNil())
 		g.Expect(result.ConfigMapName).To(gomega.HavePrefix(baseName + "-"))
@@ -147,17 +166,18 @@ func TestHashedConfigMapApply(t *testing.T) {
 		g.Expect(cm.Labels[label]).To(gomega.Equal("true"))
 	})
 
-	t.Run("sets owner reference", func(t *testing.T) {
+	t.Run("sets owner reference via tracking client", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		ctx := context.Background()
 		scheme := newTestScheme()
 		owner := newOwner()
 		c := newFakeClient(scheme, owner)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
+		hcm := New(tc, baseName, namespace, dataKey, label)
 		content := testContent
 
-		result, err := hcm.Apply(ctx, content, owner)
+		result, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Verify owner reference was set
@@ -167,6 +187,24 @@ func TestHashedConfigMapApply(t *testing.T) {
 		g.Expect(cm.OwnerReferences).To(gomega.HaveLen(1))
 		g.Expect(cm.OwnerReferences[0].Name).To(gomega.Equal(owner.Name))
 		g.Expect(cm.OwnerReferences[0].UID).To(gomega.Equal(owner.UID))
+	})
+
+	t.Run("tracks the current hash", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ctx := context.Background()
+		scheme := newTestScheme()
+		owner := newOwner()
+		c := newFakeClient(scheme, owner)
+		tc := newTrackingClient(c, owner)
+
+		hcm := New(tc, baseName, namespace, dataKey, label)
+		content := testContent
+
+		result, err := hcm.Apply(ctx, content)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		// Verify the current ConfigMap is tracked
+		g.Expect(tc.IsTracked(configMapGVK, namespace, result.ConfigMapName)).To(gomega.BeTrue())
 	})
 
 	t.Run("updates existing ConfigMap with same name", func(t *testing.T) {
@@ -187,9 +225,10 @@ func TestHashedConfigMapApply(t *testing.T) {
 			Data: map[string]string{dataKey: "old content"},
 		}
 		c := newFakeClient(scheme, owner, existingCM)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
-		result, err := hcm.Apply(ctx, content, owner)
+		hcm := New(tc, baseName, namespace, dataKey, label)
+		result, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(result.ConfigMapName).To(gomega.Equal(expectedName))
 
@@ -200,7 +239,7 @@ func TestHashedConfigMapApply(t *testing.T) {
 		g.Expect(cm.Data[dataKey]).To(gomega.Equal(content))
 	})
 
-	t.Run("cleans up old ConfigMaps with different hash", func(t *testing.T) {
+	t.Run("marks previous ConfigMap for cleanup instead of deleting", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		ctx := context.Background()
 		scheme := newTestScheme()
@@ -216,11 +255,12 @@ func TestHashedConfigMapApply(t *testing.T) {
 			Data: map[string]string{dataKey: "old content"},
 		}
 		c := newFakeClient(scheme, owner, oldCM)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
+		hcm := New(tc, baseName, namespace, dataKey, label)
 		newContent := "new content"
 
-		result, err := hcm.Apply(ctx, newContent, owner)
+		result, err := hcm.Apply(ctx, newContent)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Verify new ConfigMap was created
@@ -228,13 +268,62 @@ func TestHashedConfigMapApply(t *testing.T) {
 		err = c.Get(ctx, client.ObjectKey{Name: result.ConfigMapName, Namespace: namespace}, newCM)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		// Verify old ConfigMap was deleted
+		// Verify old ConfigMap still exists (not deleted inline)
+		existingOld := &corev1.ConfigMap{}
+		err = c.Get(ctx, client.ObjectKey{Name: oldCM.Name, Namespace: namespace}, existingOld)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		// Verify old ConfigMap now has the owner label (marked for cleanup)
+		g.Expect(existingOld.Labels[testOwnerLabel]).To(gomega.Equal(owner.Name))
+
+		// Verify old ConfigMap is NOT tracked (so CleanupOrphans will delete it)
+		g.Expect(tc.IsTracked(configMapGVK, namespace, oldCM.Name)).To(gomega.BeFalse())
+
+		// Verify current ConfigMap IS tracked
+		g.Expect(tc.IsTracked(configMapGVK, namespace, result.ConfigMapName)).To(gomega.BeTrue())
+	})
+
+	t.Run("CleanupOrphans removes previous hash after Apply", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ctx := context.Background()
+		scheme := newTestScheme()
+		owner := newOwner()
+
+		// Create an old ConfigMap with different hash
+		oldCM := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      baseName + "-oldhash123",
+				Namespace: namespace,
+				Labels:    map[string]string{label: "true"},
+			},
+			Data: map[string]string{dataKey: "old content"},
+		}
+		c := newFakeClient(scheme, owner, oldCM)
+		tc := newTrackingClient(c, owner)
+
+		hcm := New(tc, baseName, namespace, dataKey, label)
+		newContent := "new content"
+
+		result, err := hcm.Apply(ctx, newContent)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		// Run CleanupOrphans — this simulates the end of a successful reconcile
+		err = tc.CleanupOrphans(ctx, testOwnerLabel, owner.Name,
+			[]schema.GroupVersionKind{configMapGVK})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		// Verify old ConfigMap was deleted by CleanupOrphans
 		deletedCM := &corev1.ConfigMap{}
 		err = c.Get(ctx, client.ObjectKey{Name: oldCM.Name, Namespace: namespace}, deletedCM)
 		g.Expect(errors.IsNotFound(err)).To(gomega.BeTrue())
+
+		// Verify current ConfigMap still exists
+		currentCM := &corev1.ConfigMap{}
+		err = c.Get(ctx, client.ObjectKey{Name: result.ConfigMapName, Namespace: namespace}, currentCM)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
 	})
 
-	t.Run("does not delete ConfigMaps without managed label", func(t *testing.T) {
+	t.Run("does not label ConfigMaps without managed marker label", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		ctx := context.Background()
 		scheme := newTestScheme()
@@ -250,18 +339,20 @@ func TestHashedConfigMapApply(t *testing.T) {
 			Data: map[string]string{dataKey: "unmanaged content"},
 		}
 		c := newFakeClient(scheme, owner, unmanagedCM)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
-		_, err := hcm.Apply(ctx, "new content", owner)
+		hcm := New(tc, baseName, namespace, dataKey, label)
+		_, err := hcm.Apply(ctx, "new content")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		// Verify unmanaged ConfigMap still exists
+		// Verify unmanaged ConfigMap still exists and has no owner label
 		existingCM := &corev1.ConfigMap{}
 		err = c.Get(ctx, client.ObjectKey{Name: unmanagedCM.Name, Namespace: namespace}, existingCM)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(existingCM.Labels).NotTo(gomega.HaveKey(testOwnerLabel))
 	})
 
-	t.Run("does not delete ConfigMaps with different base name", func(t *testing.T) {
+	t.Run("does not label ConfigMaps with different base name", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		ctx := context.Background()
 		scheme := newTestScheme()
@@ -277,15 +368,17 @@ func TestHashedConfigMapApply(t *testing.T) {
 			Data: map[string]string{dataKey: "other content"},
 		}
 		c := newFakeClient(scheme, owner, differentBaseCM)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
-		_, err := hcm.Apply(ctx, "new content", owner)
+		hcm := New(tc, baseName, namespace, dataKey, label)
+		_, err := hcm.Apply(ctx, "new content")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		// Verify the other ConfigMap still exists
+		// Verify the other ConfigMap still exists and has no owner label
 		existingCM := &corev1.ConfigMap{}
 		err = c.Get(ctx, client.ObjectKey{Name: differentBaseCM.Name, Namespace: namespace}, existingCM)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(existingCM.Labels).NotTo(gomega.HaveKey(testOwnerLabel))
 	})
 
 	t.Run("returns ConfigMap in result", func(t *testing.T) {
@@ -294,11 +387,12 @@ func TestHashedConfigMapApply(t *testing.T) {
 		scheme := newTestScheme()
 		owner := newOwner()
 		c := newFakeClient(scheme, owner)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
+		hcm := New(tc, baseName, namespace, dataKey, label)
 		content := testContent
 
-		result, err := hcm.Apply(ctx, content, owner)
+		result, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(result.ConfigMap).NotTo(gomega.BeNil())
 		g.Expect(result.ConfigMap.Name).To(gomega.Equal(result.ConfigMapName))
@@ -321,16 +415,17 @@ func TestHashedConfigMapApplyIdempotent(t *testing.T) {
 		scheme := newTestScheme()
 		owner := newOwner()
 		c := newFakeClient(scheme, owner)
+		tc := newTrackingClient(c, owner)
 
-		hcm := New(c, scheme, baseName, namespace, dataKey, label, testFieldManager)
+		hcm := New(tc, baseName, namespace, dataKey, label)
 		content := testContent
 
 		// First apply
-		result1, err := hcm.Apply(ctx, content, owner)
+		result1, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Second apply with same content
-		result2, err := hcm.Apply(ctx, content, owner)
+		result2, err := hcm.Apply(ctx, content)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Names should be the same

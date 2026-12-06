@@ -253,6 +253,38 @@ func (c *Client) SetOwnership(obj client.Object) error {
 	return nil
 }
 
+// MarkForOrphanCleanup sets ownership labels and a controller reference on an
+// existing object so that CleanupOrphans can discover and delete it on the
+// success path.  The object is NOT added to the tracked set, so CleanupOrphans
+// treats it as an orphan.  This is useful for resources that must survive until
+// the end of a successful reconcile (e.g., the previous hashed ConfigMap that a
+// Deployment still references until applyManifests retargets the volume).
+//
+// The embedded client is used for the patch so the tracking wrapper's Patch
+// override is bypassed.  The client must be created with NewClientWithOwnership.
+func (c *Client) MarkForOrphanCleanup(ctx context.Context, obj client.Object) error {
+	if c.ownership == nil {
+		return fmt.Errorf(
+			"MarkForOrphanCleanup called but client was not created with ownership config; " +
+				"use NewClientWithOwnership",
+		)
+	}
+
+	base := obj.DeepCopyObject().(client.Object)
+
+	if err := c.SetOwnership(obj); err != nil {
+		return fmt.Errorf("failed to set ownership for orphan cleanup: %w", err)
+	}
+
+	// Use the embedded client so that the tracking wrapper's Patch override
+	// (which records the object in the tracked set) is not invoked.
+	if err := c.Client.Patch(ctx, obj, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("failed to patch object for orphan cleanup: %w", err)
+	}
+
+	return nil
+}
+
 // Patch applies a patch to an object and tracks it if the patch succeeds.
 // This overrides the embedded client's Patch method to add tracking.
 func (c *Client) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
