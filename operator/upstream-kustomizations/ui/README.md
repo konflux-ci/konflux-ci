@@ -320,7 +320,7 @@ Each upstream uses a different trust anchor:
 | Dex | cert-manager Secret | `tls_trust_pool file /mnt/serving-cert/ca.crt` |
 | Namespace-lister | cert-manager Secret (cluster root CA) | `tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt` |
 | Backend services | Platform-dependent | `import /mnt/caddy-snippets/backend-tls.conf` |
-| KubeArchive | cert-manager Secret | `import /mnt/caddy-snippets/kubearchive-tls.conf` |
+| KubeArchive | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/kubearchive-tls.conf` |
 
 Backend TLS is determined at init time by `generate-proxy-config.sh`:
 - **OpenShift**: uses the service CA from `openshift-service-ca.crt` ConfigMap
