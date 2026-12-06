@@ -132,6 +132,11 @@ spec:
         endTime: "20:00"
         timeZone: "Europe/London"
 
+  # Optional runtime banner shown before the configured banners.
+  # bannerOverride:
+  #   summary: "Konflux is experiencing degraded performance."
+  #   type: warning
+
   # Cluster-wide configuration (stored in "cluster-config" ConfigMap)
   clusterConfig:
     data:

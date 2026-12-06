@@ -35,9 +35,13 @@ type KonfluxInfoSpec struct {
 	PublicInfo *PublicInfo `json:"publicInfo,omitempty"`
 
 	// Banner defines the configuration for the banner-content.yaml ConfigMap.
-	// If not specified, an empty banner array will be used.
 	// +optional
 	Banner *Banner `json:"banner,omitempty"`
+
+	// BannerOverride defines a runtime banner rendered before the configured banners.
+	// If not specified, only the configured banners are rendered.
+	// +optional
+	BannerOverride *BannerItem `json:"bannerOverride,omitempty"`
 
 	// ClusterConfig defines cluster-wide key-value configuration.
 	// The key-value pairs will be stored in a ConfigMap named "cluster-config"
