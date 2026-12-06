@@ -41,9 +41,8 @@ spec:
             description: KonfluxInfoSpec defines the desired state of KonfluxInfo.
             properties:
               banner:
-                description: |-
-                  Banner defines the configuration for the banner-content.yaml ConfigMap.
-                  If not specified, an empty banner array will be used.
+                description: Banner defines the configuration for the banner-content.yaml
+                  ConfigMap.
                 properties:
                   items:
                     description: Items is the list of banners to display
@@ -98,6 +97,58 @@ spec:
                       - type
                       type: object
                     type: array
+                type: object
+              bannerOverride:
+                description: |-
+                  BannerOverride is a runtime banner rendered before the configured banners.
+                  The banner array is empty when neither the override nor any configured banners are present.
+                properties:
+                  dayOfMonth:
+                    description: DayOfMonth is the day of month (1-31)
+                    maximum: 31
+                    minimum: 1
+                    type: integer
+                  dayOfWeek:
+                    description: DayOfWeek is the day of week (0-6, 0=Sunday)
+                    maximum: 6
+                    minimum: 0
+                    type: integer
+                  endTime:
+                    description: EndTime is the end time in HH:mm format (required
+                      if date fields are set)
+                    type: string
+                  month:
+                    description: Month is the month (1-12)
+                    maximum: 12
+                    minimum: 1
+                    type: integer
+                  startTime:
+                    description: StartTime is the start time in HH:mm format (required
+                      if date fields are set)
+                    type: string
+                  summary:
+                    description: Summary is the banner text (5-500 chars, supports
+                      Markdown)
+                    maxLength: 500
+                    minLength: 5
+                    type: string
+                  timeZone:
+                    description: TimeZone is the IANA timezone (optional, defaults
+                      to UTC)
+                    type: string
+                  type:
+                    description: Type is the banner type (info, warning, danger)
+                    enum:
+                    - info
+                    - warning
+                    - danger
+                    type: string
+                  year:
+                    description: Year is the year for one-time banners
+                    type: integer
+                required:
+                - summary
+                - type
                 type: object
               clusterConfig:
                 description: |-
