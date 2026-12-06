@@ -897,7 +897,7 @@ func generateRandomBytes(length int, urlSafe bool) ([]byte, error) {
 
 // reconcileDexConfigMap creates or updates the Dex ConfigMap based on the DexConfig in the CR.
 // It generates a content-based hash suffix for the ConfigMap name (like kustomize)
-// and returns the new ConfigMap name.  Previous hashes are marked for deferred cleanup
+// and returns the new ConfigMap name. Previous hashes are marked for deferred cleanup
 // via the tracking client; CleanupOrphans removes them after the Deployment is retargeted.
 // endpoint is the UI endpoint; the Dex issuer may use ResolveDexEndpoint(endpoint).
 // additionalFQDNs are normalized alias hosts used for Dex redirect URIs.

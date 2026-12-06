@@ -255,13 +255,13 @@ func (c *Client) SetOwnership(obj client.Object) error {
 
 // MarkForOrphanCleanup sets ownership labels and a controller reference on an
 // existing object so that CleanupOrphans can discover and delete it on the
-// success path.  The object is NOT added to the tracked set, so CleanupOrphans
-// treats it as an orphan.  This is useful for resources that must survive until
+// success path. The object is NOT added to the tracked set, so CleanupOrphans
+// treats it as an orphan. This is useful for resources that must survive until
 // the end of a successful reconcile (e.g., the previous hashed ConfigMap that a
 // Deployment still references until applyManifests retargets the volume).
 //
 // The embedded client is used for the patch so the tracking wrapper's Patch
-// override is bypassed.  The client must be created with NewClientWithOwnership.
+// override is bypassed. The client must be created with NewClientWithOwnership.
 func (c *Client) MarkForOrphanCleanup(ctx context.Context, obj client.Object) error {
 	if c.ownership == nil {
 		return fmt.Errorf(

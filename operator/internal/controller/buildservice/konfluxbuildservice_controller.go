@@ -202,7 +202,7 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// Reconcile webhook config ConfigMap.
 	// Must happen before applyManifests so the hashed ConfigMap name is available for the
-	// volume reference.  The tracking client is passed so that the current hash is tracked
+	// volume reference. The tracking client is passed so that the current hash is tracked
 	// and previous hashes are marked for deferred cleanup by CleanupOrphans.
 	webhookConfigMapName, err := r.reconcileWebhookConfig(ctx, tc, buildService)
 	if err != nil {
