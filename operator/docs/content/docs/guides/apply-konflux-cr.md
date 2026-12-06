@@ -41,3 +41,22 @@ kubectl get konflux konflux
 NAME      READY   UI-URL                                                    AGE
 konflux   True    https://konflux-ui-konflux-ui.apps.<cluster-domain>       10m
 ```
+
+## Set a temporary UI banner
+
+On Kind or OpenShift, administrators can patch `spec.info.spec.bannerOverride` on
+`Konflux/konflux` to publish a temporary banner. The operator places it before
+`spec.info.spec.banner.items` in the `banner-content.yaml` entry of
+`konflux-info/konflux-banner-configmap`.
+
+```bash
+kubectl patch konfluxes.konflux.konflux-ci.dev konflux --type=merge \
+  -p '{"spec":{"info":{"spec":{"bannerOverride":{"type":"warning","summary":"Konflux is experiencing degraded performance."}}}}}'
+```
+
+Set the override to `null` to restore the configured list.
+
+```bash
+kubectl patch konfluxes.konflux.konflux-ci.dev konflux --type=merge \
+  -p '{"spec":{"info":{"spec":{"bannerOverride":null}}}}'
+```

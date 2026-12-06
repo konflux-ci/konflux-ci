@@ -376,15 +376,15 @@ func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.Public
 	return info
 }
 
-// generateBannerYAML generates banner-content.yaml from Banner.
-// Returns an empty array if banner is nil, items is nil, or items is empty.
-func (r *KonfluxInfoReconciler) generateBannerYAML(config *konfluxv1alpha1.Banner) ([]byte, error) {
-	var banners []konfluxv1alpha1.BannerItem
-	if config != nil && config.Items != nil && len(*config.Items) > 0 {
-		banners = *config.Items
+// generateBannerYAML renders the override followed by the configured banners.
+func (r *KonfluxInfoReconciler) generateBannerYAML(spec konfluxv1alpha1.KonfluxInfoSpec) ([]byte, error) {
+	banners := []konfluxv1alpha1.BannerItem{}
+	if spec.BannerOverride != nil {
+		banners = append(banners, *spec.BannerOverride)
 	}
-	// If config is nil, Items is nil, or Items is empty, banners remains empty slice
-	// This handles all cases: nil banner, banner with nil Items, and banner with empty Items array
+	if spec.Banner != nil && spec.Banner.Items != nil {
+		banners = append(banners, (*spec.Banner.Items)...)
+	}
 	return yaml.Marshal(banners)
 }
 
@@ -463,7 +463,7 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
 	log := logf.FromContext(ctx)
 
-	bannerYAML, err := r.generateBannerYAML(info.Spec.Banner)
+	bannerYAML, err := r.generateBannerYAML(info.Spec)
 	if err != nil {
 		return fmt.Errorf("failed to generate banner-content.yaml: %w", err)
 	}
