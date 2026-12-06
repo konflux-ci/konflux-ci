@@ -1539,6 +1539,11 @@ func (in *KonfluxInfoSpec) DeepCopyInto(out *KonfluxInfoSpec) {
 		*out = new(Banner)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.BannerOverride != nil {
+		in, out := &in.BannerOverride, &out.BannerOverride
+		*out = new(BannerItem)
+		(*in).DeepCopyInto(*out)
+	}
 	if in.ClusterConfig != nil {
 		in, out := &in.ClusterConfig, &out.ClusterConfig
 		*out = new(ClusterConfig)

@@ -684,6 +684,49 @@ var _ = Describe("Konflux Controller", func() {
 		})
 	})
 
+	Context("KonfluxInfo banner override", func() {
+		It("should forward and clear the KonfluxInfo banner override", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			banners := []konfluxv1alpha1.BannerItem{
+				{Summary: "Welcome to Konflux", Type: "info"},
+				{Summary: "Scheduled maintenance", Type: "warning"},
+			}
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					KonfluxInfo: &konfluxv1alpha1.KonfluxInfoConfig{
+						Spec: &konfluxv1alpha1.KonfluxInfoSpec{
+							Banner: &konfluxv1alpha1.Banner{Items: &banners},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			expectChildBanners := func(override *konfluxv1alpha1.BannerItem) {
+				Eventually(func(g Gomega) {
+					child := &konfluxv1alpha1.KonfluxInfo{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, child)).To(Succeed())
+					g.Expect(child.Spec.Banner).To(Equal(&konfluxv1alpha1.Banner{Items: &banners}))
+					g.Expect(child.Spec.BannerOverride).To(Equal(override))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			}
+			expectChildBanners(nil)
+
+			By("setting the runtime override with a merge patch")
+			setOverride := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"info":{"spec":{"bannerOverride":{"type":"warning","summary":"Konflux is degraded"}}}}}`))
+			Expect(k8sClient.Patch(ctx, cr, setOverride)).To(Succeed())
+			expectChildBanners(&konfluxv1alpha1.BannerItem{Summary: "Konflux is degraded", Type: "warning"})
+
+			By("clearing the runtime override with a merge patch")
+			clearOverride := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"info":{"spec":{"bannerOverride":null}}}}`))
+			Expect(k8sClient.Patch(ctx, cr, clearOverride)).To(Succeed())
+			expectChildBanners(nil)
+		})
+	})
+
 	Context("KonfluxInfo KFP Git URL", func() {
 		It("should preserve and forward kfpGitUrl to KonfluxInfo", func(ctx context.Context) {
 			startManager(createTestClusterInfo())
