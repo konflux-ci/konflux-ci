@@ -6,7 +6,7 @@ set -eu
 TEMPLATES_DIR=${TEMPLATES_DIR:-/mnt/caddy-templates}
 SNIPPETS_DIR=${SNIPPETS_DIR:-/mnt/caddy-snippets}
 SERVICE_CA_PATH=${SERVICE_CA_PATH:-/mnt/service-ca/service-ca.crt}
-KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-/mnt/kubearchive-ca/ca-bundle.crt}
+KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
 
 # A DNS name with an optional trailing dot and an optional numeric port.
 # Empty is valid: Tekton Results uses it to clear an override. Keep this
@@ -94,21 +94,22 @@ if [ "${KUBEARCHIVE_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/kubearchive
   render_template __KUBEARCHIVE_HOSTNAME__ "${kubearchive_hostname}" \
     "${TEMPLATES_DIR}/kubearchive.caddy" "${SNIPPETS_DIR}/kubearchive.caddy"
 
-  # Prefer the dedicated KubeArchive CA when configured, falling back to the
-  # service CA for installations that have not migrated to cert-manager.
-  if [ -s "${KUBEARCHIVE_CA_PATH}" ]; then
+  if [ -n "${KUBEARCHIVE_CA_PATH}" ]; then
+    if [ ! -s "${KUBEARCHIVE_CA_PATH}" ]; then
+      log "kubearchive TLS: configured CA bundle is missing or empty"
+      exit 1
+    fi
     printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${KUBEARCHIVE_CA_PATH}" \
       > "${SNIPPETS_DIR}/kubearchive-tls.conf"
     log "kubearchive TLS: cert-manager CA"
   elif [ -s "${SERVICE_CA_PATH}" ]; then
     printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
       > "${SNIPPETS_DIR}/kubearchive-tls.conf"
-    log "kubearchive TLS: service CA (cert-manager bundle not present)"
+    log "kubearchive TLS: service CA"
   else
-    # Fall back only when neither trust bundle is mounted.
     printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
       > "${SNIPPETS_DIR}/kubearchive-tls.conf"
-    log "kubearchive TLS: verification disabled (no CA bundles mounted)"
+    log "kubearchive TLS: verification disabled (no configured CA bundle or service CA)"
   fi
 
   log "kubearchive endpoint enabled (${kubearchive_hostname})"

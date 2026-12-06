@@ -251,8 +251,8 @@ spec:
           configMap:
             name: openshift-service-ca.crt
             optional: true
-        # The UI controller publishes the selected public CA from a source Secret
-        # and removes this volume when caBundleSecretRef is not configured.
+        # The UI controller sets KUBEARCHIVE_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
         - name: kubearchive-ca
           configMap:
             name: kubearchive-ca-bundle

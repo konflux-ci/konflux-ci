@@ -356,18 +356,20 @@ the proxy can verify the backend before and after its certificate changes. Keep
 both issuers in the bundle until the backend and proxy rollouts have completed.
 
 The UI controller copies only the selected public CA into
-`konflux-ui/kubearchive-ca-bundle`, key `ca-bundle.crt`, and mounts it into the
-proxy. It watches the source Secret and stamps a content hash on the proxy pod
-template so CA changes trigger a rollout and regenerate the TLS configuration.
+`konflux-ui/kubearchive-ca-bundle`, key `ca-bundle.crt`, and sets
+`KUBEARCHIVE_CA_PATH` on the proxy init container to select the file from the
+optional mount. It watches the source Secret and stamps a content hash on the
+proxy pod template so CA changes trigger a rollout and regenerate the TLS
+configuration. The init container fails if the selected file is missing or empty.
 No manual copying or additional certificate distribution controller is required.
 The destination ConfigMap is owned by the UI controller and should not be edited
 by another controller.
 
 When a configured source is missing or invalid, reconciliation reports an error
 and preserves the last applied CA bundle and Deployment. Disabling the endpoint
-or removing `caBundleSecretRef` removes the dedicated CA mount and the owned
-ConfigMap. Without a reference, KubeArchive uses the service CA when available,
-or the existing verification-disabled fallback otherwise.
+or removing `caBundleSecretRef` clears `KUBEARCHIVE_CA_PATH` and removes the
+owned ConfigMap. Without a reference, KubeArchive uses the service CA when
+available, or the existing verification-disabled fallback otherwise.
 
 ## Metrics
 

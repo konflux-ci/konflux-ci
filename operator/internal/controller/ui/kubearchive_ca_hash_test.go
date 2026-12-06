@@ -210,15 +210,14 @@ func (c kubeArchiveCAGetErrorClient) Get(ctx context.Context, key client.ObjectK
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 
-func TestKubeArchiveCAHashDeploymentAnnotation(t *testing.T) {
+func TestKubeArchiveCADeploymentCustomization(t *testing.T) {
 	tests := []struct {
 		name           string
 		deploymentName string
 		hash           string
-		wantAnnotation bool
 	}{
-		{name: "proxy receives hash", deploymentName: proxyDeploymentName, hash: "hash-a", wantAnnotation: true},
-		{name: "proxy omits empty hash", deploymentName: proxyDeploymentName},
+		{name: "proxy selects the CA with a hash", deploymentName: proxyDeploymentName, hash: "hash-a"},
+		{name: "proxy leaves the CA unselected with an empty hash", deploymentName: proxyDeploymentName},
 		{name: "Dex does not receive hash", deploymentName: dexDeploymentName, hash: "hash-a"},
 	}
 	for _, tt := range tests {
@@ -227,25 +226,41 @@ func TestKubeArchiveCAHashDeploymentAnnotation(t *testing.T) {
 			deployment := getUIDeployment(t, tt.deploymentName)
 			ui := &konfluxv1alpha1.KonfluxUI{}
 			g.Expect(applyUIDeploymentCustomizations(deployment, ui, nil, "", "", tt.hash, testEndpoint, nil)).To(Succeed())
-			got, present := deployment.Spec.Template.Annotations[kubeArchiveCAHashAnnotation]
-			g.Expect(present).To(Equal(tt.wantAnnotation))
-			if tt.wantAnnotation {
-				g.Expect(got).To(Equal(tt.hash))
-				volume := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, "kubearchive-ca")
-				g.Expect(volume).NotTo(BeNil())
-				g.Expect(volume.ConfigMap.Optional).To(HaveValue(BeFalse()))
-			} else if tt.deploymentName == proxyDeploymentName {
-				expectNoKubeArchiveCAMount(g, deployment)
+			if tt.deploymentName == proxyDeploymentName {
+				expectProxyKubeArchiveCA(g, deployment, tt.hash)
+			} else {
+				g.Expect(deployment.Spec.Template.Annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
 			}
 		})
 	}
 }
 
-func expectNoKubeArchiveCAMount(g Gomega, deployment *appsv1.Deployment) {
-	g.Expect(kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, "kubearchive-ca")).To(BeNil())
-	for _, container := range append(deployment.Spec.Template.Spec.InitContainers, deployment.Spec.Template.Spec.Containers...) {
-		g.Expect(kubernetes.FindVolumeMount(container.VolumeMounts, "kubearchive-ca")).To(BeNil())
+func expectProxyKubeArchiveCA(g Gomega, deployment *appsv1.Deployment, hash string) {
+	pod := deployment.Spec.Template.Spec
+	volume := kubernetes.FindVolume(pod.Volumes, "kubearchive-ca")
+	g.Expect(volume).NotTo(BeNil())
+	g.Expect(volume.ConfigMap).NotTo(BeNil())
+	g.Expect(volume.ConfigMap.Optional).To(HaveValue(BeTrue()))
+
+	initContainer := kubernetes.FindContainer(pod.InitContainers, generateProxyConfigContainerName)
+	reverseProxy := kubernetes.FindContainer(pod.Containers, reverseProxyContainerName)
+	for _, container := range []*corev1.Container{initContainer, reverseProxy} {
+		g.Expect(container).NotTo(BeNil())
+		mount := kubernetes.FindVolumeMount(container.VolumeMounts, "kubearchive-ca")
+		g.Expect(mount).NotTo(BeNil())
+		g.Expect(mount.MountPath).To(Equal("/mnt/kubearchive-ca"))
 	}
+
+	annotations := deployment.Spec.Template.Annotations
+	env := envToMap(initContainer.Env)
+	g.Expect(env).NotTo(HaveKey("KUBEARCHIVE_CA_HASH"))
+	if hash == "" {
+		g.Expect(annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
+		g.Expect(env).NotTo(HaveKey("KUBEARCHIVE_CA_PATH"))
+		return
+	}
+	g.Expect(annotations).To(HaveKeyWithValue(kubeArchiveCAHashAnnotation, hash))
+	g.Expect(env).To(HaveKeyWithValue("KUBEARCHIVE_CA_PATH", "/mnt/kubearchive-ca/ca-bundle.crt"))
 }
 
 func TestMapKubeArchiveCAConfigMapToUI(t *testing.T) {
@@ -355,9 +370,7 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 			return deployment
 		}
 		Eventually(func(g Gomega) {
-			deployment := readDeployment(g)
-			g.Expect(deployment.Spec.Template.Annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
-			expectNoKubeArchiveCAMount(g, deployment)
+			expectProxyKubeArchiveCA(g, readDeployment(g), "")
 		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 		By("waiting for a source Secret created after the reference")
@@ -367,8 +380,7 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		DeferCleanup(testutil.DeleteAndWait, k8sClient, source)
 		expectBundle := func(g Gomega, bundle []byte) {
-			deployment := readDeployment(g)
-			g.Expect(deployment.Spec.Template.Annotations).To(HaveKeyWithValue(kubeArchiveCAHashAnnotation, contenthash.String(string(bundle))))
+			expectProxyKubeArchiveCA(g, readDeployment(g), contenthash.String(string(bundle)))
 			destination := &corev1.ConfigMap{}
 			g.Expect(k8sClient.Get(ctx, destinationKey, destination)).To(Succeed())
 			g.Expect(destination.Data).To(Equal(map[string]string{"ca-bundle.crt": string(bundle)}))
@@ -392,14 +404,12 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: destinationKey.Name, Namespace: destinationKey.Namespace}})).To(Succeed())
 		Eventually(func(g Gomega) { expectBundle(g, secondCA) }).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-		By("removing the owned bundle and mounts after the reference is cleared")
+		By("deselecting the dedicated CA and removing the owned bundle after the reference is cleared")
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ui), ui)).To(Succeed())
 		ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = nil
 		Expect(k8sClient.Update(ctx, ui)).To(Succeed())
 		Eventually(func(g Gomega) {
-			deployment := readDeployment(g)
-			g.Expect(deployment.Spec.Template.Annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
-			expectNoKubeArchiveCAMount(g, deployment)
+			expectProxyKubeArchiveCA(g, readDeployment(g), "")
 			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, destinationKey, &corev1.ConfigMap{}))).To(BeTrue())
 		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 	})
@@ -430,7 +440,7 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		Expect(k8sClient.Get(ctx, deploymentKey, before)).To(Succeed())
 		beforeBundle := &corev1.ConfigMap{}
 		Expect(k8sClient.Get(ctx, destinationKey, beforeBundle)).To(Succeed())
-		Expect(before.Spec.Template.Annotations).To(HaveKey(kubeArchiveCAHashAnnotation))
+		expectProxyKubeArchiveCA(g, before, contenthash.String(string(source.Data["ca.crt"])))
 
 		for _, testCase := range []struct {
 			name   string
@@ -467,8 +477,7 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 		after := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, deploymentKey, after)).To(Succeed())
-		Expect(after.Spec.Template.Annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
-		expectNoKubeArchiveCAMount(g, after)
+		expectProxyKubeArchiveCA(g, after, "")
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, destinationKey, &corev1.ConfigMap{}))).To(BeTrue())
 	})
 })

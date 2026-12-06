@@ -118,9 +118,11 @@ const (
 	// Watson endpoint constants
 	watsonConfigVolumeName = "watson-config"
 
-	// KubeArchive public CA ConfigMap and proxy rollout annotation.
+	// KubeArchive public CA ConfigMap and proxy configuration.
 	kubeArchiveCAConfigMapName  = "kubearchive-ca-bundle"
 	kubeArchiveCAHashAnnotation = "konflux.konflux-ci.dev/kubearchive-ca-hash"
+	kubeArchiveCAPathEnv        = "KUBEARCHIVE_CA_PATH"
+	kubeArchiveCAPath           = "/mnt/kubearchive-ca/ca-bundle.crt"
 )
 
 // UICleanupGVKs defines which resource types should be cleaned up when they are
@@ -458,9 +460,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv1alpha1.KonfluxUI, clusterInfo *clusterinfo.Info, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
 	switch deployment.Name {
 	case proxyDeploymentName:
-		if err := applyKubeArchiveCAMount(deployment, kubeArchiveCAHash); err != nil {
-			return err
-		}
+		applyKubeArchiveCAHash(deployment, kubeArchiveCAHash)
 		proxySpec := ui.Spec.GetProxy()
 		deployment.Spec.Replicas = &proxySpec.Replicas
 		// Build oauth2-proxy options based on endpoint URL and OpenShift login state
@@ -471,7 +471,7 @@ func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv
 		// OpenShift SCCs inject a numeric UID automatically so this is only
 		// needed on non-OpenShift (e.g. Kind).
 		needsRunAsUser := clusterInfo == nil || !clusterInfo.IsOpenShift()
-		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, needsRunAsUser, oauth2ProxyOpts...)
+		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, segmentSecretName, kubeArchiveCAHash, needsRunAsUser, oauth2ProxyOpts...)
 		if err != nil {
 			return err
 		}
@@ -533,9 +533,10 @@ func applyUIServiceAccountCustomizations(serviceAccount *corev1.ServiceAccount, 
 // buildProxyOverlay builds the pod overlay for the proxy deployment.
 // runtimeConfig sets RUNTIME_* env vars on the generate-proxy-config init container.
 // segmentSecretName is the content-hashed Secret name (empty if segment is not configured).
+// kubeArchiveCAHash selects the dedicated KubeArchive CA bundle when non-empty.
 // needsRunAsUser injects runAsUser on the reverse-proxy container for non-OpenShift clusters.
 // oauth2ProxyOpts are applied to the oauth2-proxy container before user-provided overrides.
-func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec, segmentSecretName string, needsRunAsUser bool, oauth2ProxyOpts ...customization.ContainerOption) (*customization.PodOverlay, error) {
+func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec, segmentSecretName, kubeArchiveCAHash string, needsRunAsUser bool, oauth2ProxyOpts ...customization.ContainerOption) (*customization.PodOverlay, error) {
 	// Create CA bundle volume that will be mounted in oauth2-proxy container.
 	// The Secret is created by cert-manager from the oauth2-proxy-cert Certificate resource
 	// (see operator/upstream-kustomizations/ui/dex/dex.yaml).
@@ -583,6 +584,12 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 
 	// Build init container options for runtime config and optional proxy endpoints.
 	initContainerOpts := runtimeConfigOverlays(runtimeConfig)
+	if kubeArchiveCAHash != "" {
+		initContainerOpts = append(initContainerOpts, customization.WithEnv(corev1.EnvVar{
+			Name:  kubeArchiveCAPathEnv,
+			Value: kubeArchiveCAPath,
+		}))
+	}
 
 	if spec == nil {
 		if len(initContainerOpts) > 0 {

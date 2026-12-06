@@ -22,23 +22,18 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
-	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
-	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
-
-const kubeArchiveCAVolumeName = "kubearchive-ca"
 
 func kubeArchiveCASecretRef(ui *konfluxv1alpha1.KonfluxUI) *konfluxv1alpha1.CABundleSecretReference {
 	proxy := ui.Spec.GetProxy()
@@ -134,36 +129,13 @@ func (r *KonfluxUIReconciler) mapKubeArchiveCASecretToUI(ctx context.Context, ob
 	return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
 }
 
-func applyKubeArchiveCAMount(deployment *appsv1.Deployment, hash string) error {
-	pod := &deployment.Spec.Template.Spec
-	if hash != "" {
-		volume := kubernetes.FindVolume(pod.Volumes, kubeArchiveCAVolumeName)
-		if volume == nil || volume.ConfigMap == nil {
-			return fmt.Errorf("KubeArchive CA ConfigMap volume not found on deployment %s", deployment.Name)
-		}
-		// A configured source must never silently fall back to another trust
-		// source if its published ConfigMap is temporarily unavailable.
-		volume.ConfigMap.Optional = ptr.To(false)
-		if deployment.Spec.Template.Annotations == nil {
-			deployment.Spec.Template.Annotations = map[string]string{}
-		}
-		deployment.Spec.Template.Annotations[kubeArchiveCAHashAnnotation] = hash
-		return nil
+func applyKubeArchiveCAHash(deployment *appsv1.Deployment, hash string) {
+	if hash == "" {
+		delete(deployment.Spec.Template.Annotations, kubeArchiveCAHashAnnotation)
+		return
 	}
-
-	delete(deployment.Spec.Template.Annotations, kubeArchiveCAHashAnnotation)
-	pod.Volumes = slices.DeleteFunc(pod.Volumes, func(volume corev1.Volume) bool {
-		return volume.Name == kubeArchiveCAVolumeName
-	})
-	for i := range pod.InitContainers {
-		pod.InitContainers[i].VolumeMounts = slices.DeleteFunc(pod.InitContainers[i].VolumeMounts, func(mount corev1.VolumeMount) bool {
-			return mount.Name == kubeArchiveCAVolumeName
-		})
+	if deployment.Spec.Template.Annotations == nil {
+		deployment.Spec.Template.Annotations = map[string]string{}
 	}
-	for i := range pod.Containers {
-		pod.Containers[i].VolumeMounts = slices.DeleteFunc(pod.Containers[i].VolumeMounts, func(mount corev1.VolumeMount) bool {
-			return mount.Name == kubeArchiveCAVolumeName
-		})
-	}
-	return nil
+	deployment.Spec.Template.Annotations[kubeArchiveCAHashAnnotation] = hash
 }
