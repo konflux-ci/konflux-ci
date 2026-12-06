@@ -242,8 +242,8 @@ github.com/konflux-ci/image-controller v0.0.0-20261124083921-6171b3e24c72 h1:/Et
 github.com/konflux-ci/image-controller v0.0.0-20261124083921-6171b3e24c72/go.mod h1:RzoqOBBYKAQOSYB9pJ1b/cyYFjwwMLJV4mXXpE2ivgI=
 github.com/konflux-ci/integration-service v0.0.0-20261029165049-252be6df555b h1:Mkm7NiwFiBQ35p4pCqQV0SDhhe9qvmKx3WahWTBIk6Q=
 github.com/konflux-ci/integration-service v0.0.0-20261029165049-252be6df555b/go.mod h1:T5AIXGhb1EZZCzjNkAEmrY8QZonU8Vxg/ZJTXKNn0N4=
-github.com/konflux-ci/operator-toolkit v0.0.0-20260921214948-0f252ff98994 h1:2kqYlCABRhsO2w91PiEksivowISBmCE0B7zTCG4c1Tk=
-github.com/konflux-ci/operator-toolkit v0.0.0-20260921214948-0f252ff98994/go.mod h1:pSxVvl3jAjQQG352j9gsxOegTQeY+1SGbVyEXj/PRDQ=
+github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825 h1:dx6kcf6cBy9Yub9hzoXPLo899qU4yf1DqdWoXLGyGmA=
+github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825/go.mod h1:pSxVvl3jAjQQG352j9gsxOegTQeY+1SGbVyEXj/PRDQ=
 github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96 h1:3VD/Yy2Cv2R1o76OMhlgKRgU6TNyodlsDdXev9XdS5Q=
 github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96/go.mod h1:TsiC5euYW0tVgmyaAqFPZxFlT5Bwd9/aouwoUz3A+6U=
 github.com/kr/pretty v0.1.0/go.mod h1:dAy3ld7l9f0ibDNOQOHHMYYIIbhfbHSm3C4ZsoJORNo=
