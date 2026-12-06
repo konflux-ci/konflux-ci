@@ -330,9 +330,11 @@ Backend TLS is determined at init time by `generate-proxy-config.sh`:
 
 ## Metrics
 
-Caddy exposes native Prometheus metrics on `:2112/metrics`. A TODO exists
-to protect this endpoint with
-[kube-rbac-proxy](https://github.com/openshift/kube-rbac-proxy).
+Caddy exposes native Prometheus metrics over HTTPS on `:2112/metrics` and delegates authentication via `forward_auth` to a dedicated `oauth2-proxy-metrics` sidecar listening on `127.0.0.1:6001`:
+
+- **Token audience:** The UI reconciler mints `prometheus-scrape-token` with audience `konflux-ui-proxy-metrics`, matching `OAUTH2_PROXY_CLIENT_ID` on `oauth2-proxy-metrics`.
+- **OIDC validation:** `oauth2-proxy-metrics` verifies the Kubernetes ServiceAccount JWT against the cluster OIDC `issuer` (from `/.well-known/openid-configuration`) and `/openid/v1/jwks` using the ServiceAccount CA (`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`).
+- **Subject allowlist:** `--oidc-email-claim=sub` and `--authenticated-emails-file` restrict access to `system:serviceaccount:konflux-ui:metrics-scraper` via a reconciler-managed ConfigMap (`oauth2-proxy-metrics-allowed-subjects`). The Dex `oauth2-proxy` on `:6000` remains separate and unchanged.
 
 ## File Reference
 

@@ -51,17 +51,20 @@ type fakeTokenCreator struct {
 	expiresAt time.Time
 	err       error
 	scraper   types.NamespacedName
+	audiences []string
 }
 
 func (f *fakeTokenCreator) CreateScraperToken(
 	_ context.Context,
 	scraper types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
 	f.scraper = scraper
+	f.audiences = append([]string(nil), audiences...)
 	return f.token, f.expiresAt, nil
 }
 
