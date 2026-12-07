@@ -386,6 +386,7 @@ data:
           > "${SNIPPETS_DIR}/kubearchive-tls.conf"
         log "kubearchive TLS: service CA"
       else
+        printf 'WARNING: no configured CA bundle or service CA, kubearchive TLS verification disabled\n'
         printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
           > "${SNIPPETS_DIR}/kubearchive-tls.conf"
         log "kubearchive TLS: verification disabled (no configured CA bundle or service CA)"
@@ -458,7 +459,7 @@ data:
     log "done"
 kind: ConfigMap
 metadata:
-  name: proxy-generate-config-7m276hg748
+  name: proxy-generate-config-8df488fhtc
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -862,7 +863,7 @@ spec:
           items:
           - key: generate-proxy-config.sh
             path: generate-proxy-config.sh
-          name: proxy-generate-config-7m276hg748
+          name: proxy-generate-config-8df488fhtc
         name: generate-proxy-config-script
       - name: kube-api-token
         projected:
