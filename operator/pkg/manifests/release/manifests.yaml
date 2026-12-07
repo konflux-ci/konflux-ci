@@ -4959,7 +4959,7 @@ spec:
               key: token
               name: release-service-github-token
               optional: true
-        image: quay.io/konflux-ci/release-service:0ef319dc178a3ce41ea763802e7e853680c4d169
+        image: quay.io/konflux-ci/release-service:2a05d3254dddc26f58c22ab01537d8498a6fe434
         livenessProbe:
           httpGet:
             path: /healthz
