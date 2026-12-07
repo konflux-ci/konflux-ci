@@ -23,9 +23,12 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
@@ -942,5 +945,125 @@ var _ = Describe("Conditions Helper Functions", func() {
 			Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
 			Expect(readyCond.Message).To(Equal("All 1 deployments are ready"))
 		})
+	})
+
+	Describe("UpdateComponentStatuses with WithAllowedUnavailableReplicas", func() {
+		dexKey := client.ObjectKey{Namespace: "konflux-ui", Name: "dex"}
+		dexAllowance := WithAllowedUnavailableReplicas(dexKey, 1)
+		var (
+			ui     *konfluxv1alpha1.KonfluxUI
+			scheme *runtime.Scheme
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			Expect(appsv1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+			ui = &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: "test-ui"}}
+		})
+
+		newDeployment := func(key client.ObjectKey, desired *int32, current, ready, updated int32) *appsv1.Deployment {
+			return &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      key.Name,
+					Namespace: key.Namespace,
+					Labels:    map[string]string{constant.KonfluxOwnerLabel: ui.Name},
+				},
+				Spec: appsv1.DeploymentSpec{Replicas: desired},
+				Status: appsv1.DeploymentStatus{
+					Replicas:        current,
+					ReadyReplicas:   ready,
+					UpdatedReplicas: updated,
+				},
+			}
+		}
+
+		DescribeTable("sets Deployment and overall readiness from the desired and ready replica counts",
+			func(desired *int32, current, ready, updated int32, want metav1.ConditionStatus) {
+				dex := newDeployment(dexKey, desired, current, ready, updated)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), dexKey.String(), want)).To(BeTrue())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), TypeReady, want)).To(BeTrue())
+			},
+			Entry("accepts three of three ready", ptr.To(int32(3)), int32(3), int32(3), int32(3), metav1.ConditionTrue),
+			Entry("accepts two of three ready", ptr.To(int32(3)), int32(3), int32(2), int32(3), metav1.ConditionTrue),
+			Entry("rejects one of three ready", ptr.To(int32(3)), int32(3), int32(1), int32(3), metav1.ConditionFalse),
+			Entry("rejects zero of three ready", ptr.To(int32(3)), int32(3), int32(0), int32(3), metav1.ConditionFalse),
+			Entry("accepts one of two ready", ptr.To(int32(2)), int32(2), int32(1), int32(2), metav1.ConditionTrue),
+			Entry("accepts one of one ready", ptr.To(int32(1)), int32(1), int32(1), int32(1), metav1.ConditionTrue),
+			Entry("rejects zero of one ready", ptr.To(int32(1)), int32(1), int32(0), int32(1), metav1.ConditionFalse),
+			Entry("rejects zero desired even with a remaining ready replica", ptr.To(int32(0)), int32(1), int32(1), int32(1), metav1.ConditionFalse),
+			Entry("counts ready replicas during a rollout", ptr.To(int32(3)), int32(3), int32(2), int32(1), metav1.ConditionTrue),
+			Entry("defaults to one desired replica", nil, int32(1), int32(1), int32(1), metav1.ConditionTrue),
+		)
+
+		DescribeTable("evaluates readiness against configured replicas when fewer exist",
+			func(current int32, wantReady metav1.ConditionStatus, wantReason, wantMessage string) {
+				dex := newDeployment(dexKey, ptr.To(int32(3)), current, current, current)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), TypeReady, wantReady)).To(BeTrue())
+				cond := apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+				Expect(cond).NotTo(BeNil())
+				Expect(cond.Status).To(Equal(wantReady))
+				Expect(cond.Reason).To(Equal(wantReason))
+				Expect(cond.Message).To(Equal(wantMessage))
+			},
+			Entry("one current and ready out of three configured", int32(1), metav1.ConditionFalse, ReasonDeploymentNotReady,
+				"Ready: 1/3, Minimum ready: 2, Current: 1, Updated: 1"),
+			Entry("two current and ready out of three configured", int32(2), metav1.ConditionTrue, ReasonDeploymentReady,
+				"Ready: 2/3, Minimum ready: 2, Current: 2, Updated: 2"),
+		)
+
+		It("reports rollout diagnostics when Dex is below the readiness threshold", func() {
+			dex := newDeployment(dexKey, ptr.To(int32(3)), 3, 1, 3)
+			dex.Status.Conditions = []appsv1.DeploymentCondition{
+				{
+					Type:    appsv1.DeploymentProgressing,
+					Status:  corev1.ConditionFalse,
+					Reason:  "ProgressDeadlineExceeded",
+					Message: "ReplicaSet did not progress",
+				},
+				{
+					Type:    appsv1.DeploymentReplicaFailure,
+					Status:  corev1.ConditionTrue,
+					Reason:  "FailedCreate",
+					Message: "Pod creation failed",
+				},
+			}
+			const diagnostics = " - ProgressDeadlineExceeded: ReplicaSet did not progress - ReplicaFailure: Pod creation failed"
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+			Expect(UpdateComponentStatuses(context.Background(), cl, ui)).To(Succeed())
+			Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			cond := apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Message).To(Equal("Ready: 1/3, Updated: 3/3" + diagnostics))
+
+			Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+			Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			cond = apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Message).To(Equal("Ready: 1/3, Minimum ready: 2, Current: 3, Updated: 3" + diagnostics))
+		})
+
+		DescribeTable("requires other Deployments to meet the strict readiness check",
+			func(otherKey client.ObjectKey) {
+				dex := newDeployment(dexKey, ptr.To(int32(3)), 3, 2, 3)
+				other := newDeployment(otherKey, ptr.To(int32(3)), 3, 2, 3)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex, other).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionTrue(ui.GetConditions(), dexKey.String())).To(BeTrue())
+				Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), otherKey.String())).To(BeTrue())
+				Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			},
+			Entry("an unready proxy", client.ObjectKey{Namespace: "konflux-ui", Name: "proxy"}),
+			Entry("another Deployment named Dex", client.ObjectKey{Namespace: "other-namespace", Name: "dex"}),
+		)
 	})
 })
