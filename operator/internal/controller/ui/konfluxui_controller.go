@@ -1096,10 +1096,10 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&certmanagerv1.Issuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.mapKubeArchiveCAConfigMapToUI),
-			builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		Watches(&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.mapKubeArchiveCASecretToUI),
-			builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		// Watch KonfluxSegmentBridge CR so Segment config changes trigger a UI reconcile
 		Watches(&konfluxv1alpha1.KonfluxSegmentBridge{},
 			handler.EnqueueRequestsFromMapFunc(r.mapSegmentBridgeToUI),
