@@ -303,7 +303,8 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 
 	// Check the status of owned deployments and update KonfluxUI status
-	if err := condition.UpdateComponentStatuses(ctx, r.Client, ui); err != nil {
+	if err := condition.UpdateComponentStatuses(ctx, r.Client, ui,
+		condition.WithAllowedUnavailableReplicas(client.ObjectKey{Namespace: uiNamespace, Name: dexDeploymentName}, 1)); err != nil {
 		return errHandler.HandleStatusUpdateError(ctx, err)
 	}
 

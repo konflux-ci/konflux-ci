@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
@@ -73,23 +74,38 @@ func IsDeploymentReady(deployment *appsv1.Deployment) bool {
 		deployment.Status.UpdatedReplicas == deployment.Status.Replicas
 }
 
-// DeploymentCondition creates a condition representing the current state of a deployment.
-// The condition type is formatted as "namespace/name".
-func DeploymentCondition(deployment *appsv1.Deployment) metav1.Condition {
-	conditionType := fmt.Sprintf("%s/%s", deployment.Namespace, deployment.Name)
+// deploymentReadinessPolicy evaluates a Deployment and returns its readiness
+// and condition message.
+type deploymentReadinessPolicy func(*appsv1.Deployment) (ready bool, message string)
 
+// strictDeploymentReadiness applies IsDeploymentReady and formats the
+// condition message.
+func strictDeploymentReadiness(deployment *appsv1.Deployment) (bool, string) {
+	status := &deployment.Status
 	if IsDeploymentReady(deployment) {
+		return true, fmt.Sprintf("Deployment has %d/%d replicas ready", status.ReadyReplicas, status.Replicas)
+	}
+	return false, fmt.Sprintf("Ready: %d/%d, Updated: %d/%d",
+		status.ReadyReplicas, status.Replicas, status.UpdatedReplicas, status.Replicas)
+}
+
+// deploymentCondition creates a condition representing the current state of a deployment.
+// The condition type is formatted as "namespace/name".
+func deploymentCondition(deployment *appsv1.Deployment, policy deploymentReadinessPolicy) metav1.Condition {
+	conditionType := fmt.Sprintf("%s/%s", deployment.Namespace, deployment.Name)
+	if policy == nil {
+		policy = strictDeploymentReadiness
+	}
+	ready, message := policy(deployment)
+
+	if ready {
 		return metav1.Condition{
 			Type:    conditionType,
 			Status:  metav1.ConditionTrue,
 			Reason:  ReasonDeploymentReady,
-			Message: fmt.Sprintf("Deployment has %d/%d replicas ready", deployment.Status.ReadyReplicas, deployment.Status.Replicas),
+			Message: message,
 		}
 	}
-
-	message := fmt.Sprintf("Ready: %d/%d, Updated: %d/%d",
-		deployment.Status.ReadyReplicas, deployment.Status.Replicas,
-		deployment.Status.UpdatedReplicas, deployment.Status.Replicas)
 
 	// Check for specific conditions that indicate problems
 	for _, cond := range deployment.Status.Conditions {
@@ -121,9 +137,12 @@ type DeploymentStatusSummary struct {
 	SeenConditionTypes map[string]bool
 }
 
-// SetDeploymentConditions sets conditions on the object for each deployment in the list
-// and returns a summary of the deployment statuses.
-func SetDeploymentConditions(obj konfluxv1alpha1.ConditionAccessor, deployments []appsv1.Deployment) DeploymentStatusSummary {
+// setDeploymentConditions sets individual deployment conditions and summarizes readiness.
+func setDeploymentConditions(
+	obj konfluxv1alpha1.ConditionAccessor,
+	deployments []appsv1.Deployment,
+	readinessPolicies map[client.ObjectKey]deploymentReadinessPolicy,
+) DeploymentStatusSummary {
 	summary := DeploymentStatusSummary{
 		AllReady:           true,
 		TotalCount:         len(deployments),
@@ -132,10 +151,10 @@ func SetDeploymentConditions(obj konfluxv1alpha1.ConditionAccessor, deployments 
 
 	for i := range deployments {
 		deployment := &deployments[i]
-		cond := DeploymentCondition(deployment)
+		cond := deploymentCondition(deployment, readinessPolicies[client.ObjectKeyFromObject(deployment)])
 		summary.SeenConditionTypes[cond.Type] = true
 
-		if !IsDeploymentReady(deployment) {
+		if cond.Status != metav1.ConditionTrue {
 			summary.AllReady = false
 			summary.NotReadyNames = append(summary.NotReadyNames, deployment.Name)
 		}
@@ -291,7 +310,8 @@ func CopySubCRStatus(
 
 // statusConfig holds optional configuration for UpdateComponentStatuses.
 type statusConfig struct {
-	extraConditions []metav1.Condition
+	extraConditions   []metav1.Condition
+	readinessPolicies map[client.ObjectKey]deploymentReadinessPolicy
 }
 
 // StatusOption configures optional behavior for UpdateComponentStatuses.
@@ -307,12 +327,34 @@ func WithExtraConditions(conditions ...metav1.Condition) StatusOption {
 	}
 }
 
+// WithAllowedUnavailableReplicas sets the minimum ready replicas for a Deployment
+// to its configured replica count minus the allowance, with a minimum of one.
+// This policy applies to its own condition and to overall readiness.
+func WithAllowedUnavailableReplicas(key client.ObjectKey, allowed int32) StatusOption {
+	return func(cfg *statusConfig) {
+		if cfg.readinessPolicies == nil {
+			cfg.readinessPolicies = make(map[client.ObjectKey]deploymentReadinessPolicy)
+		}
+		cfg.readinessPolicies[key] = func(deployment *appsv1.Deployment) (bool, string) {
+			desired := ptr.Deref(deployment.Spec.Replicas, 1)
+			minimumReady := max(1, desired-allowed)
+			status := &deployment.Status
+			return desired > 0 && status.ReadyReplicas >= minimumReady,
+				fmt.Sprintf("Ready: %d/%d, Minimum ready: %d, Current: %d, Updated: %d",
+					status.ReadyReplicas, desired, minimumReady, status.Replicas, status.UpdatedReplicas)
+		}
+	}
+}
+
 // UpdateComponentStatuses is a generic helper that checks the status of all owned Deployments
 // and updates the CR's status conditions in memory. It can be used by any controller that manages
 // deployments and implements ConditionAccessor.
 //
 // Use WithExtraConditions to set additional non-deployment conditions (e.g.,
 // ClusterCABundleDistributed) that should be preserved across reconcile loops.
+//
+// Use WithAllowedUnavailableReplicas to tolerate unavailable replicas for a
+// specific Deployment when evaluating its own condition and overall readiness.
 //
 // This function only modifies the CR object in memory. The caller is responsible for persisting
 // the status update to the Kubernetes API (e.g., via k8sClient.Status().Update()).
@@ -336,7 +378,7 @@ func UpdateComponentStatuses(
 	}); err != nil {
 		return fmt.Errorf("failed to list owned deployments: %w", err)
 	}
-	summary := SetDeploymentConditions(cr, deploymentList.Items)
+	summary := setDeploymentConditions(cr, deploymentList.Items, cfg.readinessPolicies)
 
 	// Set any extra conditions provided by the caller
 	for _, cond := range cfg.extraConditions {
