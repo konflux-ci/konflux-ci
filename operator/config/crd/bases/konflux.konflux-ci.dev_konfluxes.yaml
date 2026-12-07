@@ -3918,6 +3918,32 @@ spec:
                                   KubeArchive enables the KubeArchive plugin endpoint.
                                   When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
                                 properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                      The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                      When omitted, the proxy uses its existing platform CA behavior.
+                                    properties:
+                                      key:
+                                        description: Key identifies the PEM-encoded
+                                          CA certificate bundle in the source Secret.
+                                        minLength: 1
+                                        type: string
+                                      name:
+                                        description: Name is the name of the source
+                                          Secret.
+                                        minLength: 1
+                                        type: string
+                                      namespace:
+                                        description: Namespace is the namespace containing
+                                          the source Secret.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - key
+                                    - name
+                                    - namespace
+                                    type: object
                                   enabled:
                                     default: false
                                     description: Enabled controls whether this endpoint
