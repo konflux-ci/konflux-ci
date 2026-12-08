@@ -163,7 +163,7 @@ spec:
             - secretRef:
                 name: segment-bridge-config
                 optional: true
-            image: quay.io/konflux-ci/segment-bridge:b2ff4a3bd6ae2f8ef533c8ce0186373372c5828f
+            image: quay.io/konflux-ci/segment-bridge:6e3c87ca912d7ac0af46df7a11fbbced786713c0
             imagePullPolicy: IfNotPresent
             name: segment-bridge
             resources:
