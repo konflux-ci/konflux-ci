@@ -57,7 +57,7 @@ jobs:
             "${{ matrix.branch }}"
 
       - name: Create issue on verification failure
-        if: steps.verify.outputs.verification_failed == 'true'
+        if: failure() && steps.verify.outputs.verification_failed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
