@@ -8,7 +8,7 @@ resources:
 images:
   - name: ghcr.io/chmouel/gosmee
     newName: quay.io/konflux-ci/gosmee
-    newTag: latest@sha256:ce60342c72eeb002904e4e18a4a78c0807e10ac5012f72001f07aea76a689fd3
+    newTag: latest@sha256:b2924a2a2a403b63b227f48e10d438973e0cdb5cafc4b2484b31c3fc83d530bc
   - name: quay.io/konflux-ci/smee-sidecar
     newName: quay.io/konflux-ci/smee-sidecar
     newTag: latest@sha256:10c4a8d6f94082db736ba1b4f3022cfb132de17cec1f2731b7966f73be40d62a
