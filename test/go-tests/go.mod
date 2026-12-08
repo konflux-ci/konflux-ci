@@ -26,7 +26,7 @@ require (
 	github.com/openshift-pipelines/pipelines-as-code v0.50.0
 	github.com/openshift/api v0.0.0-20261206212039-a6f83cd54109
 	github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c
-	github.com/openshift/library-go v0.0.0-20261125215858-1f32fc614278
+	github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4
 	github.com/redhat-appstudio/jvm-build-service v0.0.0-20250301023318-b47170d413c5
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/cli v0.46.2
