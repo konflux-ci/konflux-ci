@@ -170,7 +170,7 @@ spec:
             description: Short globally unique IBM-safe cluster identifier.
         steps:
           - name: hash-pipeline-run-uid
-            image: registry.access.redhat.com/ubi10/go-toolset@sha256:e43ad9d72e7d2cd8738173e251d4d57fa6bf5cc8834ec9f46ad4a320307a18fa
+            image: registry.access.redhat.com/ubi10/go-toolset@sha256:0f96f84f0f01190e917e36448f3330727d50a7a7b0d7608ae38a3cc451a70108
             script: |
               #!/usr/bin/env bash
               set -o errexit -o nounset -o pipefail
