@@ -1249,6 +1249,14 @@ spec:
                               was added to the batch.
                             format: date-time
                             type: string
+                          distributionRepositories:
+                            description: |-
+                              DistributionRepositories are the release repositories (for example registry.redhat.io/...)
+                              that ReleasePlanAdmissions map to the source component at capture time.
+                              Persisted so the batch can fire with the same Renovate match strings as an immediate nudge.
+                            items:
+                              type: string
+                            type: array
                           from:
                             description: From is the source component name whose build
                               was captured.
@@ -1281,6 +1289,12 @@ spec:
                       description: BatchID is a unique identifier for this batch instance.
                       maxLength: 253
                       minLength: 1
+                      type: string
+                    completedAt:
+                      description: |-
+                        CompletedAt is the timestamp when the nudge PipelineRun for this batch succeeded.
+                        Completed batches are retained for 24 hours from this time for observability.
+                      format: date-time
                       type: string
                     createdAt:
                       description: CreatedAt is the timestamp when this batch was
@@ -1748,6 +1762,7 @@ rules:
   - appstudio.redhat.com
   resources:
   - environments
+  - releaseplanadmissions
   - releaseplans
   verbs:
   - get
@@ -2275,7 +2290,7 @@ spec:
         - --leader-elector-retry-period=5s
         command:
         - /manager
-        image: quay.io/konflux-ci/integration-service:c20a01c6897c3b86ee7e06c80ef68cc2531c4ff3
+        image: quay.io/konflux-ci/integration-service:b8cbccf858b87a79d5cd241c55d0b6b0a747887e
         livenessProbe:
           httpGet:
             path: /healthz
@@ -2359,7 +2374,7 @@ spec:
             - --zap-log-level=debug
             - --pr-snapshots-to-keep=70
             - --non-pr-snapshots-to-keep=640
-            image: quay.io/konflux-ci/integration-service:c20a01c6897c3b86ee7e06c80ef68cc2531c4ff3
+            image: quay.io/konflux-ci/integration-service:b8cbccf858b87a79d5cd241c55d0b6b0a747887e
             imagePullPolicy: Always
             name: test-gc
             resources:
