@@ -329,6 +329,9 @@ github.com/prometheus/procfs v0.22.0 h1:6q9+/JL9IKAPbCmBrv9n5O5Ty3NKnciV5X7YGw0o
 github.com/prometheus/procfs v0.22.0/go.mod h1:CvmFr/GVhIjIvWJZW3tgkODBQMRIf0EyWMQLHCHab58=
 github.com/redhat-appstudio/jvm-build-service v0.0.0-20250301023318-b47170d413c5 h1:VcuZ+FHZ42EdUvn3NLqIHP8FkjzKhdV1Z+ckeWIP0u8=
 github.com/redhat-appstudio/jvm-build-service v0.0.0-20250301023318-b47170d413c5/go.mod h1:H6/3l7fjcXWNUkqsGggcCpkj6Yip5Q1XKySjuV374Ic=
+github.com/robfig/cron v1.2.0 h1:ZjScXvvxeQ63Dbyxy76Fj3AT3Ut0aKsyd2/tl3DTMuQ=
+github.com/robfig/cron/v3 v3.0.1 h1:WdRxkvbJztn8LMz/QEvLN5sBU+xKpSqwwUO1Pjr4qDs=
+github.com/robfig/cron/v3 v3.0.1/go.mod h1:eQICP3HwyT7UooqI/z+Ov+PtYAWygg1TEWWzGIFLtro=
 github.com/rogpeppe/go-internal v1.14.1 h1:UQB4HGPB6osV0SQTLymcB4TgvyWu6ZyliaW0tI/otEQ=
 github.com/rogpeppe/go-internal v1.14.1/go.mod h1:MaRKkUm5W0goXpeCfT7UZI6fk/L7L7so1lCWt35ZSgc=
 github.com/santhosh-tekuri/jsonschema/v5 v5.3.1 h1:lZUw3E0/J3roVtGQ+SCrUrg3ON6NgVqpn3+iol9aGu4=
@@ -360,12 +363,12 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tektoncd/cli v0.46.2 h1:QHPxXdYLaw3NhK1LBl1eIlQXphWqq178BEc+FgtPaBo=
-github.com/tektoncd/cli v0.46.2/go.mod h1:qmLx5HXBJckpzk2nEAkJ+fRt+NHilS1ygj7MzkifKYk=
+github.com/tektoncd/cli v0.47.1 h1:mxG2MfhjpGol8D86pMAC8zdZabTI+f27I3xY1GKhCsI=
+github.com/tektoncd/cli v0.47.1/go.mod h1:8aHv8XmBwluiytgU0T9xMBS66fH1hATcDqFPSaK9o10=
 github.com/tektoncd/pipeline v1.19.0 h1:Ub+Hcf9at88+CZ8HPv6dMDnHEa4hMqSv7Z68ZJB0CIM=
 github.com/tektoncd/pipeline v1.19.0/go.mod h1:k5qBPdKuxAAP0XjdXrVENPvVLLCAkRfS2s+2ubJD4Pc=
-github.com/tektoncd/triggers v0.36.4 h1:e5QSSXakZ5Nf+c3BcBM6yX+HUmxokjORafQlEbH5fJc=
-github.com/tektoncd/triggers v0.36.4/go.mod h1:O0u/q77jhBpFrkzUc63k9o75cHgPnRWsEEKT136k8lw=
+github.com/tektoncd/triggers v0.38.0 h1:VAe/Ni0KxCI3iqpfcKBGN04nk4Jo4nD7c94GsmKoUHE=
+github.com/tektoncd/triggers v0.38.0/go.mod h1:OfBRYiBSRBZNPxwWckf4T4ycz+mImCccs5ix55BwUJI=
 github.com/tidwall/gjson v1.18.0 h1:FIDeeyB800efLX89e5a8Y0BNH+LOngJyGrIWxG2FKQY=
 github.com/tidwall/gjson v1.18.0/go.mod h1:/wbyibRr2FHMks5tjHJ5F8dMZh3AcwJEMf5vlfC0lxk=
 github.com/tidwall/match v1.1.1 h1:+Ho715JplO36QYgwN9PGYNhgZvoUSc9X2c80KVTi+GA=
