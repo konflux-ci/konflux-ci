@@ -229,7 +229,7 @@ spec:
         fi
 
         # Extract image tag (find the release-sha-* format)
-        IMAGE_TAG=$(jq -r '.status.artifacts.images[0].urls[] | select(contains("release-sha-"))' <<< "$RELEASE" | head -1)
+        IMAGE_TAG=$(jq -r '.status.artifacts.images[0].urls[]? | select(contains("release-sha-"))' <<< "$RELEASE" | head -1)
         if [ -z "$IMAGE_TAG" ] || [ "$IMAGE_TAG" == "null" ]; then
           echo "Warning: image tag not found in Release artifacts, skipping GitHub event"
           exit 0
