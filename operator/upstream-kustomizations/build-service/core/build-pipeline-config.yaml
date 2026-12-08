@@ -10,7 +10,7 @@ data:
     - name: fbc-builder
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-fbc-builder@sha256:12f16a4a48281dc68c6762473108259520468aeee810ef1573df9f047f407d05
     - name: docker-build
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:67a7da892ff43178cf47af72ca987f40385fc3e0f8c5dafac58469b4b63773e6
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:416dcd6e6627a8d0724521bfb485de72798be7a38a046841b90819472ca09e07
     - name: docker-build-oci-ta
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:750910a3f35184e97e6b3fefecdbea7513344a11f423f1b5dc91b703041f1cfb
     - name: tekton-bundle-builder
