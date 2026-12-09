@@ -23,7 +23,7 @@ require (
 	github.com/onsi/ginkgo/v2 v2.35.0
 	github.com/onsi/gomega v1.44.0
 	github.com/opencontainers/image-spec v1.1.1
-	github.com/openshift-pipelines/pipelines-as-code v0.50.0
+	github.com/openshift-pipelines/pipelines-as-code v0.54.1
 	github.com/openshift/api v0.0.0-20261209011803-933acd433154
 	github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c
 	github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4
@@ -129,7 +129,7 @@ require (
 	github.com/go-openapi/swag/yamlutils v0.29.2 // indirect
 	github.com/go-task/slim-sprig/v3 v3.0.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/gobwas/glob v1.0.0 // indirect
+	github.com/gobwas/glob v1.1.0 // indirect
 	github.com/golang-jwt/jwt/v4 v4.5.2 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/google/btree v1.1.3 // indirect
