@@ -62,6 +62,8 @@ type ScrapeTokenReconcilerConfig struct {
 	// MetricsTLSSecretName is the operand TLS Secret verified before deferred ServiceMonitor
 	// apply. When empty, defaults to metrics-server-cert (controller operands).
 	MetricsTLSSecretName string
+	// Audiences is passed through to TokenCreator.CreateScraperToken.
+	Audiences []string
 }
 
 // DeferredSMApplyResult captures operand ServiceMonitor state from deferred apply without
@@ -105,6 +107,7 @@ func ReconcilePrometheusScrapeToken(ctx context.Context, cfg ScrapeTokenReconcil
 		Scraper:          cfg.Scraper,
 		OperandNamespace: cfg.OperandNamespace,
 		Apply:            cfg.Apply,
+		Audiences:        cfg.Audiences,
 	})
 	if err != nil {
 		return reconcile.Result{}, err

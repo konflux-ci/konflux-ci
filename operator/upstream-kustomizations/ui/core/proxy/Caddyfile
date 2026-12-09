@@ -18,7 +18,6 @@
 	}
 }
 
-# TODO: protect metrics with kube-rbac-proxy sidecar (https://github.com/openshift/kube-rbac-proxy)
 :2112 {
 	tls {
 		get_certificate file {
@@ -26,7 +25,13 @@
 			key /mnt/serving-cert/tls.key
 		}
 	}
-	metrics /metrics
+	route {
+		forward_auth 127.0.0.1:6001 {
+			uri /oauth2/auth
+			header_up Authorization {http.request.header.Authorization}
+		}
+		metrics /metrics
+	}
 }
 
 :9443 {

@@ -49,6 +49,29 @@ const (
 	// SessionCookieName is the oauth2-proxy session cookie (OAUTH2_PROXY_COOKIE_NAME).
 	// The __Host- prefix requires Secure, Path=/, and no Domain attribute.
 	SessionCookieName = "__Host-konflux-ci-cookie"
+
+	// MetricsCookieName is the session cookie name for the metrics oauth2-proxy container.
+	MetricsCookieName = "__Host-konflux-ui-metrics-cookie"
+	// MetricsClientID is the OIDC client ID (and expected JWT audience) for metrics auth.
+	MetricsClientID = "konflux-ui-proxy-metrics"
+	// MetricsHTTPAddress is the loopback listen address for the metrics oauth2-proxy container.
+	MetricsHTTPAddress = "127.0.0.1:6001"
+	// MetricsJWKSURL is the Kubernetes API server JWKS endpoint.
+	MetricsJWKSURL = "https://kubernetes.default.svc/openid/v1/jwks"
+	// ServiceAccountCAFile is the in-cluster Kubernetes API server CA bundle path.
+	ServiceAccountCAFile = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+	// MetricsAllowedSubjectsVolumeName is the volume name for the metrics subject allowlist ConfigMap.
+	MetricsAllowedSubjectsVolumeName = "metrics-allowed-subjects"
+	// MetricsAllowedSubjectsConfigMapName is the ConfigMap name for the metrics subject allowlist.
+	MetricsAllowedSubjectsConfigMapName = "oauth2-proxy-metrics-allowed-subjects"
+	// MetricsAllowedSubjectsMountDir is the mount directory for the metrics subject allowlist.
+	MetricsAllowedSubjectsMountDir = "/etc/oauth2-proxy-metrics"
+	// MetricsAllowedSubjectsFilename is the key/filename inside the allowlist ConfigMap.
+	MetricsAllowedSubjectsFilename = "allowed-subjects"
+	// MetricsAllowedSubjectsMountPath is the full path to the mounted allowlist file.
+	MetricsAllowedSubjectsMountPath = MetricsAllowedSubjectsMountDir + "/" + MetricsAllowedSubjectsFilename
+
+	oauth2ProxyRedirectURLEnv = "OAUTH2_PROXY_REDIRECT_URL"
 )
 
 var (
@@ -89,12 +112,12 @@ func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.Contai
 	}
 	if relativeRedirect {
 		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: "/oauth2/callback"},
+			{Name: oauth2ProxyRedirectURLEnv, Value: "/oauth2/callback"},
 			{Name: "OAUTH2_PROXY_REVERSE_PROXY", Value: "true"},
 		}, env...)
 	} else {
 		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: endpoint.JoinPath("/oauth2/callback").String()},
+			{Name: oauth2ProxyRedirectURLEnv, Value: endpoint.JoinPath("/oauth2/callback").String()},
 		}, env...)
 	}
 	return customization.WithEnv(env...)
@@ -186,4 +209,37 @@ func WithWhitelistDomains(hosts ...string) customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_WHITELIST_DOMAINS", Value: strings.Join(hosts, ",")},
 	)
+}
+
+// BuildMetricsOAuth2ProxyOptions builds container options for the metrics-only
+// oauth2-proxy sidecar protecting :2112/metrics.
+// It validates Kubernetes ServiceAccount JWTs via the API server JWKS and restricts
+// access to the subjects listed in the mounted allowlist file (no email-domains=*).
+func BuildMetricsOAuth2ProxyOptions(issuerURL string) []customization.ContainerOption {
+	return []customization.ContainerOption{
+		customization.WithEnv(
+			corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER", Value: "oidc"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_CLIENT_ID", Value: MetricsClientID},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_HTTP_ADDRESS", Value: MetricsHTTPAddress},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: issuerURL},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_OIDC_DISCOVERY", Value: "true"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_JWKS_URL", Value: MetricsJWKSURL},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER_CA_FILES", Value: ServiceAccountCAFile},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_EMAIL_CLAIM", Value: "sub"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE", Value: MetricsAllowedSubjectsMountPath},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", Value: "true"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", Value: "false"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_NAME", Value: MetricsCookieName},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SECURE", Value: "true"},
+			// Placeholder URLs required for oauth2-proxy startup when login flow is unused.
+			corev1.EnvVar{Name: "OAUTH2_PROXY_LOGIN_URL", Value: "https://kubernetes.default.svc/unused-login"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_REDEEM_URL", Value: "https://kubernetes.default.svc/unused-redeem"},
+			corev1.EnvVar{Name: oauth2ProxyRedirectURLEnv, Value: "https://127.0.0.1:6001/oauth2/callback"},
+		),
+		customization.WithVolumeMounts(corev1.VolumeMount{
+			Name:      MetricsAllowedSubjectsVolumeName,
+			MountPath: MetricsAllowedSubjectsMountDir,
+			ReadOnly:  true,
+		}),
+	}
 }

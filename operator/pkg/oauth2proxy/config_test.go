@@ -246,3 +246,35 @@ func TestOptionsAreComposable(t *testing.T) {
 	// Verify cookie config
 	g.Expect(envMap["OAUTH2_PROXY_COOKIE_SECURE"]).To(Equal("true"))
 }
+
+func TestBuildMetricsOAuth2ProxyOptions(t *testing.T) {
+	g := NewGomegaWithT(t)
+
+	c := &corev1.Container{}
+	ctx := customization.DeploymentContext{}
+	for _, opt := range BuildMetricsOAuth2ProxyOptions("https://kubernetes.default.svc") {
+		opt(c, ctx)
+	}
+
+	envMap := envVarsToMap(c.Env)
+	g.Expect(envMap["OAUTH2_PROXY_PROVIDER"]).To(Equal("oidc"))
+	g.Expect(envMap["OAUTH2_PROXY_CLIENT_ID"]).To(Equal(MetricsClientID))
+	g.Expect(envMap["OAUTH2_PROXY_HTTP_ADDRESS"]).To(Equal(MetricsHTTPAddress))
+	g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal("https://kubernetes.default.svc"))
+	g.Expect(envMap["OAUTH2_PROXY_SKIP_OIDC_DISCOVERY"]).To(Equal("true"))
+	g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(Equal(MetricsJWKSURL))
+	g.Expect(envMap["OAUTH2_PROXY_PROVIDER_CA_FILES"]).To(Equal(ServiceAccountCAFile))
+	g.Expect(envMap["OAUTH2_PROXY_OIDC_EMAIL_CLAIM"]).To(Equal("sub"))
+	g.Expect(envMap["OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE"]).To(Equal(MetricsAllowedSubjectsMountPath))
+	g.Expect(envMap["OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS"]).To(Equal("true"))
+	g.Expect(envMap["OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK"]).To(Equal("false"))
+	g.Expect(envMap["OAUTH2_PROXY_COOKIE_NAME"]).To(Equal(MetricsCookieName))
+	g.Expect(envMap["OAUTH2_PROXY_COOKIE_NAME"]).NotTo(Equal(SessionCookieName))
+	g.Expect(envMap["OAUTH2_PROXY_COOKIE_SECURE"]).To(Equal("true"))
+	g.Expect(envMap).NotTo(HaveKey("OAUTH2_PROXY_EMAIL_DOMAINS"))
+
+	g.Expect(c.VolumeMounts).To(HaveLen(1))
+	g.Expect(c.VolumeMounts[0].Name).To(Equal(MetricsAllowedSubjectsVolumeName))
+	g.Expect(c.VolumeMounts[0].MountPath).To(Equal(MetricsAllowedSubjectsMountDir))
+	g.Expect(c.VolumeMounts[0].ReadOnly).To(BeTrue())
+}
