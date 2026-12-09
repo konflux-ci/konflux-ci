@@ -28,7 +28,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go test -mod=mod -c -o /tmp/conformance.test ./tests/conformance
 
 # CLI tools — copied from task-runner to avoid internet downloads.
-FROM quay.io/konflux-ci/task-runner@sha256:e272c1e1c60a4ecc72ff9c8d65bc48da534de6f1ce0d5aba79db3ac532d11c35 AS tools
+FROM quay.io/konflux-ci/task-runner:v4@sha256:bdcb5a1eef159c0d7553252f5b4f2214301ad47a84242db5a4120059a218bb11 AS tools
 
 # Runtime image — ubi10-minimal, no Go toolchain, no source code.
 FROM registry.access.redhat.com/ubi10/ubi-minimal@sha256:d878ee3be25356c51a51cbd88de279a541de4ca75e4549d1e8cb22a63f7db23c
