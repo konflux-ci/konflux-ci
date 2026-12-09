@@ -397,11 +397,12 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 
 			ginkgo.When("Integration Test PipelineRun completes successfully", ginkgo.Label(upstreamKonfluxTestLabel), func() {
 				ginkgo.It("should lead to Snapshot CR being marked as passed", func() {
-					gomega.Eventually(func() bool {
-						snapshot, err = fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
-						gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-						return fw.AsKubeAdmin.CommonController.HaveTestsSucceeded(snapshot)
-					}, time.Minute*5, defaultPollingInterval).Should(gomega.BeTrue(), "tests have not succeeded for snapshot %s/%s", snapshot.GetNamespace(), snapshot.GetName())
+					gomega.Eventually(func(g gomega.Gomega) {
+						currentSnapshot, getErr := fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
+						g.Expect(getErr).ShouldNot(gomega.HaveOccurred())
+						snapshot = currentSnapshot
+						g.Expect(fw.AsKubeAdmin.CommonController.HaveTestsSucceeded(snapshot)).To(gomega.BeTrue())
+					}, time.Minute*5, defaultPollingInterval).Should(gomega.Succeed(), "tests have not succeeded for snapshot %s/%s", snapshot.GetNamespace(), snapshot.GetName())
 				})
 
 				ginkgo.It("should trigger creation of Release CR", func() {
