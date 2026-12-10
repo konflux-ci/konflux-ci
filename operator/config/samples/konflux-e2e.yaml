@@ -134,22 +134,25 @@ spec:
           # Display a banner at the top of the Konflux UI to all users.
           - summary: "Welcome to Konflux-CI! This development and testing environment has been deployed with default insecure passwords!"
             type: danger
-      # clusterConfig:
-      #   data:
-      #     # Proxy configuration for builds (stored in "cluster-config" ConfigMap).
-      #     # These values are read by PipelineRuns to configure caching behavior.
-      #     # allowCacheProxy: true
-      #     # httpProxy: "squid.caching.svc.cluster.local:3128"
-      #     # noProxy: ""
-      #     # allowPackageRegistryProxy: true
-      #     # packageRegistryProxyNpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # # Yarn and pnpm use the same npm-compatible registry endpoint in most deployments.
-      #     # packageRegistryProxyYarnUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # packageRegistryProxyGomodUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"
-      #     # packageRegistryProxyPipUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"
-      #     # packageRegistryProxyPnpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # packageRegistryProxyBundlerUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"
-      #     # packageRegistryProxyCargoUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"
+      clusterConfig:
+        data:
+          # Enable CBOM generation so sast-crypto-scan runs (not SKIPPED) in e2e/conformance.
+          # Opt-in cluster-wide; keep unset on non-e2e sample CRs.
+          enableCBOMGenerationTask: true
+          # Proxy configuration for builds (stored in "cluster-config" ConfigMap).
+          # These values are read by PipelineRuns to configure caching behavior.
+          # allowCacheProxy: true
+          # httpProxy: "squid.caching.svc.cluster.local:3128"
+          # noProxy: ""
+          # allowPackageRegistryProxy: true
+          # packageRegistryProxyNpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # # Yarn and pnpm use the same npm-compatible registry endpoint in most deployments.
+          # packageRegistryProxyYarnUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # packageRegistryProxyGomodUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"
+          # packageRegistryProxyPipUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"
+          # packageRegistryProxyPnpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # packageRegistryProxyBundlerUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"
+          # packageRegistryProxyCargoUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"
   # enterpriseContract:
   #   # skipPolicies disables deployment of EnterpriseContractPolicy resources.
   #   # When true, only CRDs, namespace, RBAC, and ConfigMap are deployed;
