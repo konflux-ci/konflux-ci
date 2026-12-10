@@ -1400,6 +1400,7 @@ spec:
                   - StaleReferences: True when spec.nudges reference missing Components (set by the build pipeline controller).
                   - BatchDefaultsSupported: False with reason NotImplemented when spec.batchDefaults is set but not yet applied.
                     The validating webhook also warns on create/update when batchDefaults is present.
+                  - BatchBlocked: True while any active batch is in Blocked phase under failurePolicy Block (ADR 0072).
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1702,6 +1703,7 @@ rules:
   - serviceaccounts
   verbs:
   - create
+  - delete
   - get
   - list
   - update
@@ -1778,6 +1780,7 @@ rules:
   - konflux-ci.dev
   resources:
   - componentgroups
+  - components
   - nudgeconfigs
   verbs:
   - get
@@ -1789,24 +1792,19 @@ rules:
   - konflux-ci.dev
   resources:
   - componentgroups/finalizers
+  - components/finalizers
   verbs:
   - update
 - apiGroups:
   - konflux-ci.dev
   resources:
   - componentgroups/status
+  - components/status
   - nudgeconfigs/status
   verbs:
   - get
   - patch
   - update
-- apiGroups:
-  - konflux-ci.dev
-  resources:
-  - components
-  verbs:
-  - get
-  - list
 - apiGroups:
   - pipelinesascode.tekton.dev
   resources:
@@ -1829,8 +1827,10 @@ rules:
   - rolebindings
   verbs:
   - create
+  - delete
   - get
   - list
+  - update
   - watch
 - apiGroups:
   - resolution.tekton.dev
@@ -2290,7 +2290,7 @@ spec:
         - --leader-elector-retry-period=5s
         command:
         - /manager
-        image: quay.io/konflux-ci/integration-service:9687d8f14606d0213167dcc53de3217fea17892a
+        image: quay.io/konflux-ci/integration-service:cb66e62ae8db87090340cd7139849292148318a1
         livenessProbe:
           httpGet:
             path: /healthz
@@ -2374,7 +2374,7 @@ spec:
             - --zap-log-level=debug
             - --pr-snapshots-to-keep=70
             - --non-pr-snapshots-to-keep=640
-            image: quay.io/konflux-ci/integration-service:9687d8f14606d0213167dcc53de3217fea17892a
+            image: quay.io/konflux-ci/integration-service:cb66e62ae8db87090340cd7139849292148318a1
             imagePullPolicy: Always
             name: test-gc
             resources:
