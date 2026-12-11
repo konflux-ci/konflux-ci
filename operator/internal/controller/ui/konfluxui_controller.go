@@ -123,6 +123,12 @@ const (
 	kubeArchiveCAHashAnnotation = "konflux.konflux-ci.dev/kubearchive-ca-hash"
 	kubeArchiveCAPathEnv        = "KUBEARCHIVE_CA_PATH"
 	kubeArchiveCAPath           = "/mnt/kubearchive-ca/ca-bundle.crt"
+
+	// Tekton Results public CA ConfigMap and proxy configuration.
+	tektonResultsCAConfigMapName  = "tekton-results-ca-bundle"
+	tektonResultsCAHashAnnotation = "konflux.konflux-ci.dev/tekton-results-ca-hash"
+	tektonResultsCAPathEnv        = "TEKTON_RESULTS_CA_PATH"
+	tektonResultsCAPath           = "/mnt/tekton-results-ca/ca-bundle.crt"
 )
 
 // UICleanupGVKs defines which resource types should be cleaned up when they are
@@ -265,8 +271,13 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile KubeArchive CA bundle")
 	}
 
+	tektonResultsCAHash, err := r.reconcileTektonResultsCA(ctx, tc, ui)
+	if err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Tekton Results CA bundle")
+	}
+
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, endpoint, additionalFQDNs); err != nil {
+	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, tektonResultsCAHash, endpoint, additionalFQDNs); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -392,9 +403,10 @@ func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tra
 // dexConfigMapName is the name of the Dex ConfigMap to use (empty if not configured).
 // segmentSecretName is the name of the content-hashed Segment Secret (empty if not configured).
 // kubeArchiveCAHash rolls the proxy when the published KubeArchive CA changes.
+// tektonResultsCAHash does the same for the published Tekton Results CA.
 // endpoint is the base URL used to configure oauth2-proxy.
 // additionalFQDNs are normalized alias hosts (already de-duplicated against the primary host).
-func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
+func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, tektonResultsCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
 	log := logf.FromContext(ctx)
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
@@ -433,6 +445,9 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 			if err := applyUIDeploymentCustomizations(deployment, ui, r.ClusterInfo, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, endpoint, additionalFQDNs); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
 			}
+			// Applied after the overlay so the init container exists and keeps
+			// the env var it was given.
+			applyTektonResultsCA(deployment, tektonResultsCAHash)
 		}
 
 		// Apply customizations for services
@@ -1099,6 +1114,12 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		Watches(&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.mapKubeArchiveCASecretToUI),
+			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
+		Watches(&corev1.ConfigMap{},
+			handler.EnqueueRequestsFromMapFunc(r.mapTektonResultsCAConfigMapToUI),
+			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
+		Watches(&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapTektonResultsCASecretToUI),
 			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		// Watch KonfluxSegmentBridge CR so Segment config changes trigger a UI reconcile
 		Watches(&konfluxv1alpha1.KonfluxSegmentBridge{},

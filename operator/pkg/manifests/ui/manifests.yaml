@@ -165,7 +165,7 @@ data:
     {\n            # TODO: switch to {http.vars.backend_token} once Tekton Results\n
     \           # accepts the \"konflux-backend\" audience in TokenReview.\n            #
     See backend-token volume in proxy.yaml for context.\n            header_up Authorization
-    \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/backend-tls.conf\n
+    \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/tekton-results-tls.conf\n
     \       }\n    }\n}\n"
   watson.caddy: |
     handle_path /api/chatbot/* {
@@ -186,7 +186,7 @@ data:
     }
 kind: ConfigMap
 metadata:
-  name: proxy-caddy-templates-g54776cd5t
+  name: proxy-caddy-templates-ck7cdg97tm
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -286,6 +286,7 @@ data:
     SNIPPETS_DIR=${SNIPPETS_DIR:-/mnt/caddy-snippets}
     SERVICE_CA_PATH=${SERVICE_CA_PATH:-/mnt/service-ca/service-ca.crt}
     KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
+    TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
 
     # A DNS name with an optional trailing dot and an optional numeric port.
     # Empty is valid: Tekton Results uses it to clear an override. Keep this
@@ -352,6 +353,29 @@ data:
         log "tekton-results resolved to ${hostname}"
         render_template __TEKTON_RESULTS_HOSTNAME__ "${hostname}" \
           "${TEMPLATES_DIR}/tekton-results.caddy" "${SNIPPETS_DIR}/tekton-results.caddy"
+
+        # Results serves a certificate issued outside the Konflux PKI, so the
+        # service CA does not cover it off OpenShift. The proxy sends an
+        # impersonation-capable token on this route, so a configured bundle is
+        # mandatory once it is set: fail rather than fall back to skipping.
+        if [ -n "${TEKTON_RESULTS_CA_PATH}" ]; then
+          if [ ! -s "${TEKTON_RESULTS_CA_PATH}" ]; then
+            log "tekton-results TLS: configured CA bundle is missing or empty"
+            exit 1
+          fi
+          printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${TEKTON_RESULTS_CA_PATH}" \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: configured CA bundle"
+        elif [ -s "${SERVICE_CA_PATH}" ]; then
+          printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: service CA"
+        else
+          printf 'WARNING: no configured CA bundle or service CA, tekton-results TLS verification disabled\n'
+          printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: verification disabled (no configured CA bundle or service CA)"
+        fi
       else
         log "tekton-results not available, skipping"
       fi
@@ -459,7 +483,7 @@ data:
     log "done"
 kind: ConfigMap
 metadata:
-  name: proxy-generate-config-8df488fhtc
+  name: proxy-generate-config-2t8fbc6t49
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -758,6 +782,9 @@ spec:
         - mountPath: /mnt/kubearchive-ca
           name: kubearchive-ca
           readOnly: true
+        - mountPath: /mnt/tekton-results-ca
+          name: tekton-results-ca
+          readOnly: true
         - mountPath: /opt/app-root/src/static-content
           name: static-content
         - mountPath: /opt/app-root/src/segment
@@ -847,6 +874,9 @@ spec:
         - mountPath: /mnt/kubearchive-ca
           name: kubearchive-ca
           readOnly: true
+        - mountPath: /mnt/tekton-results-ca
+          name: tekton-results-ca
+          readOnly: true
         - mountPath: /opt/app-root/src/static-content
           name: static-content
       serviceAccountName: proxy
@@ -863,7 +893,7 @@ spec:
           items:
           - key: generate-proxy-config.sh
             path: generate-proxy-config.sh
-          name: proxy-generate-config-8df488fhtc
+          name: proxy-generate-config-2t8fbc6t49
         name: generate-proxy-config-script
       - name: kube-api-token
         projected:
@@ -889,7 +919,7 @@ spec:
         name: proxy-caddyfile
       - configMap:
           defaultMode: 420
-          name: proxy-caddy-templates-g54776cd5t
+          name: proxy-caddy-templates-ck7cdg97tm
         name: caddy-templates
       - emptyDir: {}
         name: caddy-snippets
@@ -917,6 +947,13 @@ spec:
           name: kubearchive-ca-bundle
           optional: true
         name: kubearchive-ca
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt
+          name: tekton-results-ca-bundle
+          optional: true
+        name: tekton-results-ca
       - emptyDir: {}
         name: static-content
       - name: segment-bridge-config

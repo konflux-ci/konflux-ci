@@ -66,7 +66,7 @@ func (r *KonfluxUIReconciler) reconcileKubeArchiveCA(ctx context.Context, tc *tr
 	if bundle == nil {
 		return "", fmt.Errorf("key not found in Secret %s/%s", ref.Namespace, ref.Name)
 	}
-	if err := validateKubeArchiveCABundle(bundle); err != nil {
+	if err := validateCABundle(bundle); err != nil {
 		return "", fmt.Errorf("invalid KubeArchive CA Secret %s/%s key %q: %w", ref.Namespace, ref.Name, ref.Key, err)
 	}
 
@@ -86,7 +86,9 @@ func (r *KonfluxUIReconciler) reconcileKubeArchiveCA(ctx context.Context, tc *tr
 	return contenthash.String(string(bundle)), nil
 }
 
-func validateKubeArchiveCABundle(bundle []byte) error {
+// validateCABundle rejects anything that is not a bundle of PEM CA
+// certificates. Shared by every proxy route that publishes a trust anchor.
+func validateCABundle(bundle []byte) error {
 	rest := bytes.TrimSpace(bundle)
 	if len(rest) == 0 {
 		return fmt.Errorf("CA bundle is empty")

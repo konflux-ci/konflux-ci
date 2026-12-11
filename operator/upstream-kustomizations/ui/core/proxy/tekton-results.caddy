@@ -15,7 +15,7 @@ handle_path /api/k8s/plugins/tekton-results/* {
             # accepts the "konflux-backend" audience in TokenReview.
             # See backend-token volume in proxy.yaml for context.
             header_up Authorization "Bearer {http.vars.kube_token}"
-            import /mnt/caddy-snippets/backend-tls.conf
+            import /mnt/caddy-snippets/tekton-results-tls.conf
         }
     }
 }

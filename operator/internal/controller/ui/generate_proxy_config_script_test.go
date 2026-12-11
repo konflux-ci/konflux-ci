@@ -152,6 +152,65 @@ var _ = Describe("generate-proxy-config.sh", func() {
 		Entry("fails when the selected bundle is empty", true, []byte{}, true, "", true),
 	)
 
+	DescribeTable("selects Tekton Results TLS trust",
+		func(configureDedicatedCA bool, dedicatedBundle []byte, withServiceCA bool, wantBundle string, wantErr bool) {
+			caDir := filepath.Dir(serviceCA)
+			dedicatedCA := filepath.Join(caDir, "tekton-results-ca.crt")
+			serviceCAPath := filepath.Join(caDir, "service-ca.crt")
+			if dedicatedBundle != nil {
+				Expect(os.WriteFile(dedicatedCA, dedicatedBundle, 0o644)).To(Succeed())
+			}
+			if withServiceCA {
+				Expect(os.WriteFile(serviceCAPath, []byte("service-ca"), 0o644)).To(Succeed())
+			}
+			env := map[string]string{
+				"TEMPLATES_DIR":           templates,
+				"SNIPPETS_DIR":            snippets,
+				"SERVICE_CA_PATH":         serviceCAPath,
+				"STATIC_DIR":              staticDir,
+				"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+			}
+			if configureDedicatedCA {
+				env["TEKTON_RESULTS_CA_PATH"] = dedicatedCA
+			}
+			out, err := runProxyConfigScript(scriptDir, env)
+			if wantErr {
+				Expect(err).To(HaveOccurred())
+				Expect(string(out)).To(ContainSubstring("configured CA bundle is missing or empty"))
+				Expect(filepath.Join(snippets, "tekton-results-tls.conf")).NotTo(BeAnExistingFile())
+				return
+			}
+			Expect(err).NotTo(HaveOccurred(), string(out))
+			wantTLS := "tls_insecure_skip_verify"
+			if wantBundle != "" {
+				wantTLS = "tls_trust_pool file " + filepath.Join(caDir, wantBundle)
+			}
+			Expect(readSnippet(snippets, "tekton-results-tls.conf")).To(Equal("transport http {\n    " + wantTLS + "\n}\n"))
+		},
+		Entry("prefers the selected dedicated CA", true, []byte("dedicated-ca"), true, "tekton-results-ca.crt", false),
+		Entry("uses the service CA without a configured dedicated CA", false, nil, true, "service-ca.crt", false),
+		Entry("uses the fallback without either CA", false, nil, false, "", false),
+		Entry("fails when the selected bundle is missing", true, nil, true, "", true),
+		Entry("fails when the selected bundle is empty", true, []byte{}, true, "", true),
+	)
+
+	It("points the Tekton Results route at its own trust snippet", func() {
+		By("running the script with the route resolved")
+		out, err := runProxyConfigScript(scriptDir, map[string]string{
+			"TEMPLATES_DIR":           templates,
+			"SNIPPETS_DIR":            snippets,
+			"SERVICE_CA_PATH":         serviceCA,
+			"STATIC_DIR":              staticDir,
+			"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+		})
+		Expect(err).NotTo(HaveOccurred(), string(out))
+
+		By("importing the per-route snippet rather than the shared one")
+		tekton := readSnippet(snippets, "tekton-results.caddy")
+		Expect(tekton).To(ContainSubstring("import /mnt/caddy-snippets/tekton-results-tls.conf"))
+		Expect(tekton).NotTo(ContainSubstring("import /mnt/caddy-snippets/backend-tls.conf"))
+	})
+
 	DescribeTable("treats the dotted Watson default as the external host",
 		func(withServiceCA bool) {
 			serviceCAPath := serviceCA

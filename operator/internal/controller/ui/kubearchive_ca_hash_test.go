@@ -190,9 +190,9 @@ func TestValidateKubeArchiveCABundle(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateKubeArchiveCABundle(tt.bundle)
+			err := validateCABundle(tt.bundle)
 			if (err == nil) != tt.valid {
-				t.Errorf("validateKubeArchiveCABundle() error = %v, want valid %t", err, tt.valid)
+				t.Errorf("validateCABundle() error = %v, want valid %t", err, tt.valid)
 			}
 		})
 	}
