@@ -2290,7 +2290,7 @@ spec:
         - --leader-elector-retry-period=5s
         command:
         - /manager
-        image: quay.io/konflux-ci/integration-service:cb66e62ae8db87090340cd7139849292148318a1
+        image: quay.io/konflux-ci/integration-service:604d1424ea7b95c62ebeb7c8ebe610251eb832df
         livenessProbe:
           httpGet:
             path: /healthz
@@ -2374,7 +2374,7 @@ spec:
             - --zap-log-level=debug
             - --pr-snapshots-to-keep=70
             - --non-pr-snapshots-to-keep=640
-            image: quay.io/konflux-ci/integration-service:cb66e62ae8db87090340cd7139849292148318a1
+            image: quay.io/konflux-ci/integration-service:604d1424ea7b95c62ebeb7c8ebe610251eb832df
             imagePullPolicy: Always
             name: test-gc
             resources:
