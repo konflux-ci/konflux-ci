@@ -197,9 +197,9 @@ if [ "${WATSON_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/watson.caddy" ];
   log "watson endpoint enabled (${watson_host})"
 fi
 
-# Every route now resolves its own trust anchor above. backend-tls.conf is gone:
-# a shared snippet meant enabling one route could point another at a pool that
-# cannot verify it.
+# Each route resolves its own trust anchor above, and writes its own snippet.
+# Routes must not share one: a pool that verifies one backend will not
+# verify another.
 
 STATIC_DIR=${STATIC_DIR:-/opt/app-root/src/static-content}
 out="${STATIC_DIR}/runtime-config.js"

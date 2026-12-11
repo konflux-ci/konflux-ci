@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
@@ -299,6 +300,46 @@ func TestReconcileKiteCA(t *testing.T) {
 		wrongKey.Spec.Proxy.Endpoints.Kite.CABundleSecretRef.Key = "absent"
 		_, err := reconciler.reconcileKiteCA(context.Background(), tc, wrongKey)
 		g.Expect(err).To(MatchError(ContainSubstring("key not found")))
+	})
+
+	t.Run("rejects a certificate that is not a CA", func(t *testing.T) {
+		g := NewWithT(t)
+		leafOnly := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "leaf-ca", Namespace: "konflux-kite"},
+			Data:       map[string][]byte{"ca.crt": kubeArchiveTestCertificate(g, false)},
+		}
+		g.Expect(c.Create(context.Background(), leafOnly)).To(Succeed())
+		leafUI := ui.DeepCopy()
+		leafUI.Spec.Proxy.Endpoints.Kite.CABundleSecretRef.Name = "leaf-ca"
+		_, err := reconciler.reconcileKiteCA(context.Background(), tc, leafUI)
+		g.Expect(err).To(MatchError(ContainSubstring("not a CA")))
+	})
+
+	// A rejected apply must surface rather than report a hash for a bundle the
+	// proxy was never pointed at.
+	t.Run("returns the apply failure", func(t *testing.T) {
+		g := NewWithT(t)
+		applyErr := errors.New("ConfigMap apply rejected")
+		failing := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source.DeepCopy()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					if obj.GetName() == kiteCAConfigMapName {
+						return applyErr
+					}
+					return nil
+				},
+			}).Build()
+		failingTC := tracking.NewClientWithOwnership(failing, tracking.OwnershipConfig{
+			Owner:             ui,
+			OwnerLabelKey:     constant.KonfluxOwnerLabel,
+			ComponentLabelKey: constant.KonfluxComponentLabel,
+			Component:         "ui",
+			FieldManager:      FieldManager,
+		})
+		failingReconciler := &KonfluxUIReconciler{Client: failing}
+		hash, err := failingReconciler.reconcileKiteCA(context.Background(), failingTC, ui)
+		g.Expect(errors.Is(err, applyErr)).To(BeTrue(), "reconcile error: %v", err)
+		g.Expect(hash).To(BeEmpty())
 	})
 
 	// Disabling the route must stop the bundle being published, even with a
