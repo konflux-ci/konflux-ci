@@ -123,7 +123,7 @@ data:
     be set explicitly, at create time, to a non-serviceaccount identity.\n# Must be
     a valid Kubernetes label value (no '@'; use '.' for email-like values).\nRELEASE_AUTHOR=\"konflux-ci.noreply\"\n#
     renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog
-    currentValue=development\nCATALOG_REVISION=\"4071b3000cd3730420a1ef142864ade2313ee454\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
+    currentValue=development\nCATALOG_REVISION=\"3e09715e44a425548e708c8e64764773e0862288\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
     [[ $# -gt 0 ]]; do\n    case $1 in\n        -t|--tenant-namespace)\n            TENANT_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -m|--managed-namespace)\n            MANAGED_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -a|--application)\n            APPLICATION=\"$2\"\n
