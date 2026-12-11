@@ -8,6 +8,7 @@ SNIPPETS_DIR=${SNIPPETS_DIR:-/mnt/caddy-snippets}
 SERVICE_CA_PATH=${SERVICE_CA_PATH:-/mnt/service-ca/service-ca.crt}
 KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
 TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
+KITE_CA_PATH=${KITE_CA_PATH:-}
 
 # A DNS name with an optional trailing dot and an optional numeric port.
 # Empty is valid: Tekton Results uses it to clear an override. Keep this
@@ -108,6 +109,28 @@ if [ "${KITE_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/kite.caddy" ]; the
   require_proxy_hostname KITE_HOSTNAME "${hostname}"
   render_template __KITE_HOSTNAME__ "${hostname}" \
     "${TEMPLATES_DIR}/kite.caddy" "${SNIPPETS_DIR}/kite.caddy"
+
+  # Kite receives the same impersonation-capable token as the other routes, so
+  # a configured bundle is mandatory once it is set.
+  if [ -n "${KITE_CA_PATH}" ]; then
+    if [ ! -s "${KITE_CA_PATH}" ]; then
+      log "kite TLS: configured CA bundle is missing or empty"
+      exit 1
+    fi
+    printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${KITE_CA_PATH}" \
+      > "${SNIPPETS_DIR}/kite-tls.conf"
+    log "kite TLS: configured CA bundle"
+  elif [ -s "${SERVICE_CA_PATH}" ]; then
+    printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+      > "${SNIPPETS_DIR}/kite-tls.conf"
+    log "kite TLS: service CA"
+  else
+    printf 'WARNING: no configured CA bundle or service CA, kite TLS verification disabled\n'
+    printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+      > "${SNIPPETS_DIR}/kite-tls.conf"
+    log "kite TLS: verification disabled (no configured CA bundle or service CA)"
+  fi
+
   log "kite endpoint enabled (${hostname})"
 fi
 
@@ -174,20 +197,9 @@ if [ "${WATSON_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/watson.caddy" ];
   log "watson endpoint enabled (${watson_host})"
 fi
 
-# Generate TLS transport config for backend services (Tekton Results, KubeArchive, etc.).
-# On OpenShift, the service-ca-operator injects the CA bundle into a ConfigMap
-# mounted at SERVICE_CA_PATH. When present, backends are verified against this CA.
-# Otherwise, fall back to skipping verification (the default for non-OpenShift
-# clusters; see docs for how to configure cert-manager to issue trusted certs).
-if [ -f "${SERVICE_CA_PATH}" ]; then
-  printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
-    > "${SNIPPETS_DIR}/backend-tls.conf"
-  log "using service CA for backend TLS verification"
-else
-  printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
-    > "${SNIPPETS_DIR}/backend-tls.conf"
-  log "no service CA found, backend TLS verification disabled"
-fi
+# Every route now resolves its own trust anchor above. backend-tls.conf is gone:
+# a shared snippet meant enabling one route could point another at a pool that
+# cannot verify it.
 
 STATIC_DIR=${STATIC_DIR:-/opt/app-root/src/static-content}
 out="${STATIC_DIR}/runtime-config.js"

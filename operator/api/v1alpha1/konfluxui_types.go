@@ -153,7 +153,7 @@ type ProxyEndpointsSpec struct {
 	// Kite enables the Kite plugin endpoint.
 	// When enabled, requests to /api/k8s/plugins/kite/ are proxied to the Kite backend.
 	// +optional
-	Kite *EndpointSpec `json:"kite,omitempty"`
+	Kite *KiteEndpointSpec `json:"kite,omitempty"`
 	// KubeArchive enables the KubeArchive plugin endpoint.
 	// When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
 	// +optional
@@ -180,6 +180,16 @@ type EndpointSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
+}
+
+// KiteEndpointSpec configures the Kite proxy endpoint and its CA trust.
+type KiteEndpointSpec struct {
+	EndpointSpec `json:",inline"`
+	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+	// The operator synchronizes changes and rolls out the proxy when the CA changes.
+	// When omitted, the proxy uses its existing platform CA behavior.
+	// +optional
+	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
 }
 
 // KubeArchiveEndpointSpec configures the KubeArchive proxy endpoint and its CA trust.
