@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
@@ -279,6 +280,33 @@ func TestReconcileTektonResultsCA(t *testing.T) {
 		leafUI.Spec.Proxy.TektonResults.CABundleSecretRef.Name = "leaf-ca"
 		_, err := reconciler.reconcileTektonResultsCA(context.Background(), tc, leafUI)
 		g.Expect(err).To(MatchError(ContainSubstring("not a CA")))
+	})
+
+	// A rejected apply must surface rather than report a hash for a bundle the
+	// proxy was never pointed at.
+	t.Run("returns the apply failure", func(t *testing.T) {
+		g := NewWithT(t)
+		applyErr := errors.New("ConfigMap apply rejected")
+		failing := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source.DeepCopy()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+					if obj.GetName() == tektonResultsCAConfigMapName {
+						return applyErr
+					}
+					return nil
+				},
+			}).Build()
+		failingTC := tracking.NewClientWithOwnership(failing, tracking.OwnershipConfig{
+			Owner:             ui,
+			OwnerLabelKey:     constant.KonfluxOwnerLabel,
+			ComponentLabelKey: constant.KonfluxComponentLabel,
+			Component:         "ui",
+			FieldManager:      FieldManager,
+		})
+		failingReconciler := &KonfluxUIReconciler{Client: failing}
+		hash, err := failingReconciler.reconcileTektonResultsCA(context.Background(), failingTC, ui)
+		g.Expect(errors.Is(err, applyErr)).To(BeTrue(), "reconcile error: %v", err)
+		g.Expect(hash).To(BeEmpty())
 	})
 
 	for _, tt := range []struct {
