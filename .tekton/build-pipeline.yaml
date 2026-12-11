@@ -233,7 +233,7 @@ spec:
       - name: name
         value: buildah-remote-oci-ta
       - name: bundle
-        value: quay.io/konflux-ci/tekton-catalog/task-buildah-remote-oci-ta:0.16.1@sha256:8043083dfbe711abcf42885e8b4c89d1b1db2819e49dea14465ea32977291ff5
+        value: quay.io/konflux-ci/tekton-catalog/task-buildah-remote-oci-ta:0.16.2@sha256:d3b4c2cd442bc41df121815482832d1adf4df8defd96e165c62ee754b08d6194
       - name: kind
         value: task
       resolver: bundles
@@ -613,7 +613,7 @@ spec:
       - name: name
         value: sast-crypto-scan-oci-ta
       - name: bundle
-        value: quay.io/konflux-ci/tekton-catalog/task-sast-crypto-scan-oci-ta:0.4.0@sha256:fc2cf96afbade04a9fa058f70a828c3cb83a8d07c0582fc1075ccddf6a371abb
+        value: quay.io/konflux-ci/tekton-catalog/task-sast-crypto-scan-oci-ta:0.4.0@sha256:386eb697326b76bba2b3404567170ff94bfc66bced44cb7fd91643e9920e8419
     params:
     - name: image-digest
       value: $(tasks.build-image-index.results.IMAGE_DIGEST)
