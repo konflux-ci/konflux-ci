@@ -129,6 +129,10 @@ const (
 	tektonResultsCAHashAnnotation = "konflux.konflux-ci.dev/tekton-results-ca-hash"
 	tektonResultsCAPathEnv        = "TEKTON_RESULTS_CA_PATH"
 	tektonResultsCAPath           = "/mnt/tekton-results-ca/ca-bundle.crt"
+
+	// configMapKind is the Kind the published CA bundles are applied with, and
+	// the Kind orphan cleanup lists them under.
+	configMapKind = "ConfigMap"
 )
 
 // UICleanupGVKs defines which resource types should be cleaned up when they are
@@ -144,7 +148,7 @@ var UICleanupGVKs = append([]schema.GroupVersionKind{
 	// Secret is optional - only created for OpenShift OAuth when configureLoginWithOpenShift is true
 	{Group: "", Version: "v1", Kind: "Secret"},
 	// The KubeArchive CA ConfigMap is only created when a source Secret is configured.
-	{Group: "", Version: "v1", Kind: "ConfigMap"},
+	{Group: "", Version: "v1", Kind: configMapKind},
 }, kubernetes.ComponentMetricsOrphanCleanupGVKs...)
 
 // UIClusterScopedAllowList restricts which cluster-scoped resources can be deleted

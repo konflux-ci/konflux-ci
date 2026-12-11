@@ -72,7 +72,7 @@ func (r *KonfluxUIReconciler) reconcileTektonResultsCA(ctx context.Context, tc *
 	}
 
 	configMap := &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: configMapKind},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      tektonResultsCAConfigMapName,
 			Namespace: uiNamespace,

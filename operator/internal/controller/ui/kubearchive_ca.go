@@ -71,7 +71,7 @@ func (r *KonfluxUIReconciler) reconcileKubeArchiveCA(ctx context.Context, tc *tr
 	}
 
 	configMap := &corev1.ConfigMap{
-		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: configMapKind},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      kubeArchiveCAConfigMapName,
 			Namespace: uiNamespace,
