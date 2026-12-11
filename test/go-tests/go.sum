@@ -43,8 +43,8 @@ github.com/cloudevents/sdk-go/v2 v2.16.2 h1:ZYDFrYke4FD+jM8TZTJJO6JhKHzOQl2oqpFK
 github.com/cloudevents/sdk-go/v2 v2.16.2/go.mod h1:laOcGImm4nVJEU+PHnUrKL56CKmRL65RlQF0kRmW/kg=
 github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQA=
 github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
-github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=
-github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
+github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
+github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
 github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee h1:1QkaZ8QEbXKstywQ9wx7YEH1iXFCcRD8KNEo06Y5SgE=
 github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee/go.mod h1:Ro+ZnSAcT+8T/Zhv6tEwnhhAjdXLaDXt/AUJ2MSPvzk=
 github.com/conforma/crds/api v0.1.53 h1:ohx+CNlCKDXWEaVTXe+svixb9O1x6JIHk7f8Ggljabk=
