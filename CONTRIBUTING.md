@@ -134,8 +134,8 @@ on the step and reference it as `"$VAR"` instead:
   run: ./build.sh "$TAG"
 ```
 
-CI runs with `--min-confidence medium`, so lower-confidence audits are reported
-locally but do not fail the check.
+CI and the local command both use `--min-confidence medium`, so low-confidence
+findings stay hidden unless you omit that flag.
 
 # Operator Development
 
