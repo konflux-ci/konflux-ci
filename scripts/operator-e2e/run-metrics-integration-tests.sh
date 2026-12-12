@@ -9,6 +9,9 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}" && pwd)"
+if [ "$#" -gt 0 ]; then
+  shift
+fi
 LABEL_FILTER="${METRICS_GINKGO_LABEL_FILTER:-metrics}"
 
 cd "${REPO_ROOT}/test/go-tests"
