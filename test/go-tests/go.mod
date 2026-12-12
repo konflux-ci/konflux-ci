@@ -21,7 +21,7 @@ require (
 	github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/onsi/ginkgo/v2 v2.35.0
-	github.com/onsi/gomega v1.44.0
+	github.com/onsi/gomega v1.45.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/openshift-pipelines/pipelines-as-code v0.54.1
 	github.com/openshift/api v0.0.0-20261209220216-4ba1742dd493
