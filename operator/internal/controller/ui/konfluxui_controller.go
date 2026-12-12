@@ -129,6 +129,9 @@ const (
 // no longer part of the desired state. Only optional/conditional resources are listed here.
 // Always-applied resources don't need cleanup (they're always tracked and never become orphans).
 var UICleanupGVKs = append([]schema.GroupVersionKind{
+	// ConfigMap is needed for deferred cleanup of previous hashed Dex ConfigMaps.
+	// The current hash is tracked; previous hashes are marked for orphan cleanup.
+	corev1.SchemeGroupVersion.WithKind("ConfigMap"),
 	// Ingress is optional - only created when spec.ingress.enabled is true
 	{Group: "networking.k8s.io", Version: "v1", Kind: "Ingress"},
 	// ConsoleLink is optional - only created on OpenShift when ingress is enabled
@@ -245,8 +248,10 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	additionalFQDNs := uniqueAdditionalFQDNs(ctx, endpoint.Host, ui.Spec.GetIngress().AdditionalFQDNs)
 
 	// Reconcile Dex ConfigMap first (if configured) to get the ConfigMap name
-	// This must happen before applyManifests so we can set the correct ConfigMap reference
-	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, ui, endpoint, additionalFQDNs)
+	// This must happen before applyManifests so we can set the correct ConfigMap reference.
+	// The tracking client is passed so that the current hash is tracked and previous hashes
+	// are marked for deferred cleanup by CleanupOrphans.
+	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, tc, ui, endpoint, additionalFQDNs)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Dex ConfigMap")
 	}
@@ -916,11 +921,12 @@ func generateRandomBytes(length int, urlSafe bool) ([]byte, error) {
 }
 
 // reconcileDexConfigMap creates or updates the Dex ConfigMap based on the DexConfig in the CR.
-// It generates a content-based hash suffix for the ConfigMap name (like kustomize),
-// cleans up old ConfigMaps, and returns the new ConfigMap name.
+// It generates a content-based hash suffix for the ConfigMap name (like kustomize)
+// and returns the new ConfigMap name. Previous hashes are marked for deferred cleanup
+// via the tracking client; CleanupOrphans removes them after the Deployment is retargeted.
 // endpoint is the UI endpoint; the Dex issuer may use ResolveDexEndpoint(endpoint).
 // additionalFQDNs are normalized alias hosts used for Dex redirect URIs.
-func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string) (string, error) {
+func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string) (string, error) {
 	// Resolve whether OpenShift login should be enabled
 	openShiftLoginEnabled := isOpenShiftLoginEnabled(ui, r.ClusterInfo)
 
@@ -958,18 +964,11 @@ func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *kon
 		return "", fmt.Errorf("failed to marshal Dex config to YAML: %w", err)
 	}
 
-	// Use hashedconfigmap to apply the ConfigMap with content-based hash suffix
-	hcm := hashedconfigmap.New(
-		r.Client,
-		r.Scheme,
-		dexConfigMapBaseName,
-		uiNamespace,
-		dexConfigKey,
-		dexConfigMapLabel,
-		FieldManager,
-	)
+	// Use hashedconfigmap to apply the ConfigMap with content-based hash suffix.
+	// The tracking client handles ownership and deferred cleanup of previous hashes.
+	hcm := hashedconfigmap.New(tc, dexConfigMapBaseName, uiNamespace, dexConfigKey, dexConfigMapLabel)
 
-	result, err := hcm.Apply(ctx, string(configYAML), ui)
+	result, err := hcm.Apply(ctx, string(configYAML))
 	if err != nil {
 		return "", err
 	}
