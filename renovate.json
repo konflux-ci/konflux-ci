@@ -283,6 +283,19 @@
       "datasourceTemplate": "github-releases"
     },
     {
+      "description": "Track zizmor version in shell scripts",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/\\.github/scripts/.*\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
+        "ZIZMOR_VERSION=\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
       "description": "Track kustomize version in GitHub Actions workflows",
       "customType": "regex",
       "matchStringsStrategy": "combination",
