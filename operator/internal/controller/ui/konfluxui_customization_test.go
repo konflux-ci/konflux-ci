@@ -299,7 +299,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		cases := []*konfluxv1alpha1.ProxyDeploymentSpec{
 			{TektonResults: &konfluxv1alpha1.TektonResultsSpec{Hostname: "results.example/extra"}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-				Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example com"},
+				Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example com"}},
 			}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
 				KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example/extra"}},
@@ -1263,7 +1263,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("disabled endpoints are skipped", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			Kite:        &konfluxv1alpha1.EndpointSpec{Enabled: false},
+			Kite:        &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: false}},
 			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: false}},
 			Watson:      &konfluxv1alpha1.WatsonEndpointSpec{Enabled: false},
 		}
@@ -1276,7 +1276,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("kite enabled sets env vars on init container", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true},
+			Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true}},
 		}
 
 		initOpts, _, err := appendEndpointOverlays(endpoints, nil, nil)
@@ -1290,9 +1290,11 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("kite with custom hostname sets KITE_HOSTNAME", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			Kite: &konfluxv1alpha1.EndpointSpec{
-				Enabled:  true,
-				Hostname: "custom-kite.svc.cluster.local",
+			Kite: &konfluxv1alpha1.KiteEndpointSpec{
+				EndpointSpec: konfluxv1alpha1.EndpointSpec{
+					Enabled:  true,
+					Hostname: "custom-kite.svc.cluster.local",
+				},
 			},
 		}
 
@@ -1365,7 +1367,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 			{
 				name: "kite",
 				endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-					Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example/extra"},
+					Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example/extra"}},
 				},
 			},
 			{
@@ -1421,7 +1423,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 	t.Run("all endpoints enabled together", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		endpoints := &konfluxv1alpha1.ProxyEndpointsSpec{
-			Kite:        &konfluxv1alpha1.EndpointSpec{Enabled: true},
+			Kite:        &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true}},
 			KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "ka.ns.svc.cluster.local"}},
 			Watson:      &konfluxv1alpha1.WatsonEndpointSpec{Enabled: true, SecretName: "watson-secret"},
 		}
@@ -1470,7 +1472,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		g := gomega.NewWithT(t)
 		spec := &konfluxv1alpha1.ProxyDeploymentSpec{
 			Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-				Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true},
+				Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true}},
 			},
 		}
 
@@ -1724,7 +1726,7 @@ func TestRuntimeConfigOverlays(t *testing.T) {
 		}
 		spec := &konfluxv1alpha1.ProxyDeploymentSpec{
 			Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
-				Kite: &konfluxv1alpha1.EndpointSpec{Enabled: true},
+				Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true}},
 			},
 		}
 

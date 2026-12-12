@@ -3896,6 +3896,32 @@ spec:
                                   Kite enables the Kite plugin endpoint.
                                   When enabled, requests to /api/k8s/plugins/kite/ are proxied to the Kite backend.
                                 properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                      The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                      When omitted, the proxy uses its existing platform CA behavior.
+                                    properties:
+                                      key:
+                                        description: Key identifies the PEM-encoded
+                                          CA certificate bundle in the source Secret.
+                                        minLength: 1
+                                        type: string
+                                      name:
+                                        description: Name is the name of the source
+                                          Secret.
+                                        minLength: 1
+                                        type: string
+                                      namespace:
+                                        description: Namespace is the namespace containing
+                                          the source Secret.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - key
+                                    - name
+                                    - namespace
+                                    type: object
                                   enabled:
                                     default: false
                                     description: Enabled controls whether this endpoint
@@ -4464,6 +4490,33 @@ spec:
                               Unlike endpoints below, Results is a core platform backend: it is enabled by
                               default (DNS discovery at proxy init) and is not gated by an enabled flag.
                             properties:
+                              caBundleSecretRef:
+                                description: |-
+                                  CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                  The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                  Results serves a certificate issued outside the Konflux PKI, so on a cluster
+                                  without the OpenShift service CA this is the only trust anchor the proxy has.
+                                  When omitted, the proxy uses its existing platform CA behavior.
+                                properties:
+                                  key:
+                                    description: Key identifies the PEM-encoded CA
+                                      certificate bundle in the source Secret.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: Name is the name of the source Secret.
+                                    minLength: 1
+                                    type: string
+                                  namespace:
+                                    description: Namespace is the namespace containing
+                                      the source Secret.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                - namespace
+                                type: object
                               hostname:
                                 description: |-
                                   Hostname overrides DNS discovery for the Results API service.

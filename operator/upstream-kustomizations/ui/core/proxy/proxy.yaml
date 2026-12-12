@@ -71,6 +71,12 @@ spec:
         - name: kubearchive-ca
           mountPath: /mnt/kubearchive-ca
           readOnly: true
+        - name: tekton-results-ca
+          mountPath: /mnt/tekton-results-ca
+          readOnly: true
+        - name: kite-ca
+          mountPath: /mnt/kite-ca
+          readOnly: true
         - name: static-content
           mountPath: /opt/app-root/src/static-content
         securityContext:
@@ -152,6 +158,12 @@ spec:
             readOnly: true
           - name: kubearchive-ca
             mountPath: /mnt/kubearchive-ca
+            readOnly: true
+          - name: tekton-results-ca
+            mountPath: /mnt/tekton-results-ca
+            readOnly: true
+          - name: kite-ca
+            mountPath: /mnt/kite-ca
             readOnly: true
           - name: static-content
             mountPath: /opt/app-root/src/static-content
@@ -256,6 +268,24 @@ spec:
         - name: kubearchive-ca
           configMap:
             name: kubearchive-ca-bundle
+            optional: true
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        # The UI controller sets TEKTON_RESULTS_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
+        - name: tekton-results-ca
+          configMap:
+            name: tekton-results-ca-bundle
+            optional: true
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        # The UI controller sets KITE_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
+        - name: kite-ca
+          configMap:
+            name: kite-ca-bundle
             optional: true
             items:
               - key: ca-bundle.crt
