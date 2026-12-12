@@ -158,7 +158,7 @@ spec:
       description: >-
         Pinned commit of tekton-integration-catalog for kind-ibm and other catalog tasks (bump when upgrading tasks).
       # renovate: datasource=git-refs depName=https://github.com/konflux-ci/tekton-integration-catalog
-      default: 65ee2e58263e2be591338e9522e3d029164344f2
+      default: ba703ad7c5ec491514d9f355ec01c0ee5d6f40be
   tasks:
     # IBM VSI instance names are limited to 40 characters. PipelineRun names are
     # too long and PR numbers can collide across repositories, so derive a short
@@ -170,7 +170,7 @@ spec:
             description: Short globally unique IBM-safe cluster identifier.
         steps:
           - name: hash-pipeline-run-uid
-            image: registry.access.redhat.com/ubi10/go-toolset@sha256:b8590331e60e57bcacb9f191ea20634efdfac413ce7666041a80f6acd28e2d2e
+            image: registry.access.redhat.com/ubi10/go-toolset@sha256:f849d31b244fa3c304a8bc4f0b2138bb4894f442006d2bcc319bd7982fc358b4
             script: |
               #!/usr/bin/env bash
               set -o errexit -o nounset -o pipefail

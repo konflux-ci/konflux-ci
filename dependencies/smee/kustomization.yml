@@ -11,7 +11,7 @@ images:
     newTag: latest@sha256:6894f98248086a2fcd36f7d85346ca3903138b316db1636028fa7ffedfc99ba5
   - name: quay.io/konflux-ci/smee-sidecar
     newName: quay.io/konflux-ci/smee-sidecar
-    newTag: latest@sha256:71737a3c4cd1ed4f3107acebeb22931eaa1010410b697d2083514b1f8bf0f27a
+    newTag: latest@sha256:b306b526273ae64cb95647e1af1da3bf1bfe4642accae8f4b022c61b251ffd2e
 
 patches:
   - path: smee-channel-id.yaml
