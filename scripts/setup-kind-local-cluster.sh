@@ -61,7 +61,7 @@ add_image_cache_to_kind_config() {
   - hostPath: ${cache_dir}
     containerPath: /var/lib/containerd
 EOF
-        sed -i "/extraMounts:/r ${entry}" "${config_file}"
+        sed -i.bak "/extraMounts:/r ${entry}" "${config_file}" && rm "${config_file}.bak"
         rm -f "${entry}"
     else
         # No extraMounts yet – append the section to the node definition
@@ -233,8 +233,12 @@ if [[ "${ENABLE_REGISTRY_PORT}" -eq 1 ]]; then
     echo "Port ${REGISTRY_HOST_PORT} is available."
 fi
 
-# Use unified kind config (supports all architectures)
-KIND_CONFIG="${REPO_ROOT}/kind-config.yaml"
+# Use unified kind config (supports all architectures). Edit a temporary copy
+# so the tracked kind-config.yaml is left unchanged, even if creation fails.
+KIND_CONFIG=$(mktemp "${TMPDIR:-/tmp}/kind-config.XXXXXX")
+# Replaces the Podman restore trap set earlier, so it is called here too.
+trap 'rm -f "${KIND_CONFIG}"; restore_podman_default' EXIT
+cp "${REPO_ROOT}/kind-config.yaml" "${KIND_CONFIG}"
 
 # Update kind config with configured memory
 echo "Configuring Kind cluster with ${KIND_MEMORY_GB}Gi memory..."
@@ -262,10 +266,6 @@ fi
 KIND_CLUSTER="${KIND_CLUSTER:-konflux}"
 echo "Creating Kind cluster '${KIND_CLUSTER}'..."
 kind create cluster --name "${KIND_CLUSTER}" --config "${KIND_CONFIG}"
-
-# Revert kind config changes
-echo "Reverting kind config to original state..."
-(cd "${REPO_ROOT}" && git checkout kind-config.yaml 2>/dev/null || true)
 
 sleep 2
 
