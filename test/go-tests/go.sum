@@ -297,8 +297,8 @@ github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJw
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
 github.com/openshift-pipelines/pipelines-as-code v0.54.1 h1:HPf+oJOjkvLxQwZYUoNDAproD4tk/nWuh/saokgxAz8=
 github.com/openshift-pipelines/pipelines-as-code v0.54.1/go.mod h1:V9Vbadj2v/cZtZwyRKdpc/PJoz83jmEzeluMBLPPpAM=
-github.com/openshift/api v0.0.0-20261209220216-4ba1742dd493 h1:zZAiEnOsITdPFdgkodmO0zP+KbrX+Z7Y0BAzbsuEoP4=
-github.com/openshift/api v0.0.0-20261209220216-4ba1742dd493/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
+github.com/openshift/api v0.0.0-20261211164103-af5d93487e0a h1:1iS6am7wCTWoaju2zKf7+b8XoOiE9z+7F5vSDyk5Gv0=
+github.com/openshift/api v0.0.0-20261211164103-af5d93487e0a/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
 github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c h1:cShcr5vTrCMiB7sTOexItcfFn5w2QO31SKYIjdUIgJk=
 github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c/go.mod h1:dlG9gcaTGS201mWKOotdPoOEXA8lZM3hZQYyV4lAiEk=
 github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4 h1:3iSOj7xqW9MH/i0pL8XSY5zEm5ZnB4Eq0bKSx9g/NFk=
