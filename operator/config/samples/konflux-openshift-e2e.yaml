@@ -102,6 +102,10 @@ spec:
       publicInfo:
         environment: development
         visibility: public
+      clusterConfig:
+        data:
+          # Enable CBOM generation so sast-crypto-scan runs (not SKIPPED) in e2e/conformance.
+          enableCBOMGenerationTask: true
   certManager:
     createClusterIssuer: true
   internalRegistry:
