@@ -7,6 +7,7 @@ TEMPLATES_DIR=${TEMPLATES_DIR:-/mnt/caddy-templates}
 SNIPPETS_DIR=${SNIPPETS_DIR:-/mnt/caddy-snippets}
 SERVICE_CA_PATH=${SERVICE_CA_PATH:-/mnt/service-ca/service-ca.crt}
 KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
+TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
 
 # A DNS name with an optional trailing dot and an optional numeric port.
 # Empty is valid: Tekton Results uses it to clear an override. Keep this
@@ -73,6 +74,29 @@ if [ -f "${TEMPLATES_DIR}/tekton-results.caddy" ]; then
     log "tekton-results resolved to ${hostname}"
     render_template __TEKTON_RESULTS_HOSTNAME__ "${hostname}" \
       "${TEMPLATES_DIR}/tekton-results.caddy" "${SNIPPETS_DIR}/tekton-results.caddy"
+
+    # Results serves a certificate issued outside the Konflux PKI, so the
+    # service CA does not cover it off OpenShift. The proxy sends an
+    # impersonation-capable token on this route, so a configured bundle is
+    # mandatory once it is set: fail rather than fall back to skipping.
+    if [ -n "${TEKTON_RESULTS_CA_PATH}" ]; then
+      if [ ! -s "${TEKTON_RESULTS_CA_PATH}" ]; then
+        log "tekton-results TLS: configured CA bundle is missing or empty"
+        exit 1
+      fi
+      printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${TEKTON_RESULTS_CA_PATH}" \
+        > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+      log "tekton-results TLS: configured CA bundle"
+    elif [ -s "${SERVICE_CA_PATH}" ]; then
+      printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+        > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+      log "tekton-results TLS: service CA"
+    else
+      printf 'WARNING: no configured CA bundle or service CA, tekton-results TLS verification disabled\n'
+      printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+        > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+      log "tekton-results TLS: verification disabled (no configured CA bundle or service CA)"
+    fi
   else
     log "tekton-results not available, skipping"
   fi
