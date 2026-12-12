@@ -575,7 +575,7 @@ spec:
             secretKeyRef:
               key: client-secret
               name: oauth2-proxy-client-secret
-        image: quay.io/konflux-ci/dex@sha256:27ebfdc7eeaac8f36e39d281bd1ff9301aabd1a25a49b96884c055f9efd42d77
+        image: quay.io/konflux-ci/dex@sha256:d54882ad8cc8178dd76f44f167ac1e04fc76bd195d4b94cff2a2145b177ddd88
         livenessProbe:
           failureThreshold: 24
           httpGet:
@@ -693,7 +693,7 @@ spec:
         - /etc/caddy/Caddyfile
         - --adapter
         - caddyfile
-        image: quay.io/konflux-ci/reverse-proxy@sha256:147e7f88b873e77588bac634a76c89c9ea49df7de0c6190cadb6b1c5343bc622
+        image: quay.io/konflux-ci/reverse-proxy@sha256:ea4c563c0aebc479edf8e97384175f299cddb7cbbc3b7d2923b617ae2705d92b
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -780,7 +780,7 @@ spec:
             secretKeyRef:
               key: cookie-secret
               name: oauth2-proxy-cookie-secret
-        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:408d1a3eb5f476a90c9a155449809a717c35c9ba0962126abcd67d7f8df57717
+        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:22fc4b91122c5a461e4f8912658ffd0dde3dcfdbfdd7f5d1fdf5af2e9e94dfa4
         name: oauth2-proxy
         ports:
         - containerPort: 6000
@@ -802,7 +802,7 @@ spec:
         - -R
         - /opt/app-root/src/.
         - /mnt/static-content/
-        image: quay.io/konflux-ci/konflux-ui@sha256:d30516a06718599573a0a34ae31c8a26761b419107964bd6ffc2582739898316
+        image: quay.io/konflux-ci/konflux-ui@sha256:99b6e6e114e308b8d35daeb6e740ae2e0c0dfad2dace8411f581bbd3a1f5d2db
         name: copy-static-content
         resources:
           limits:
@@ -820,7 +820,7 @@ spec:
       - command:
         - bash
         - /var/run/scripts/konflux-ci.dev/generate-proxy-config.sh
-        image: quay.io/konflux-ci/konflux-ui@sha256:d30516a06718599573a0a34ae31c8a26761b419107964bd6ffc2582739898316
+        image: quay.io/konflux-ci/konflux-ui@sha256:99b6e6e114e308b8d35daeb6e740ae2e0c0dfad2dace8411f581bbd3a1f5d2db
         name: generate-proxy-config
         resources:
           limits:
