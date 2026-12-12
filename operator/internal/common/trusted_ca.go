@@ -32,6 +32,7 @@ import (
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
@@ -134,15 +135,9 @@ func ApplyTrustedCAMount(deployment *appsv1.Deployment, spec *konfluxv1alpha1.Tr
 		}
 	}
 
-	if contentHash == "" {
-		delete(deployment.Spec.Template.Annotations, TrustedCAHashAnnotation)
-		return nil
-	}
-	if deployment.Spec.Template.Annotations == nil {
-		deployment.Spec.Template.Annotations = map[string]string{}
-	}
-	deployment.Spec.Template.Annotations[TrustedCAHashAnnotation] = contentHash
-	return nil
+	return customization.NewPodOverlay(
+		customization.WithPodTemplateAnnotation(TrustedCAHashAnnotation, contentHash),
+	).ApplyToDeployment(deployment)
 }
 
 // TrustedCAHashForApply returns the hash to stamp on the pod template.

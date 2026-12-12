@@ -42,6 +42,9 @@ type PodOverlay struct {
 	// argReplacements holds args that replace (not append) base args with the same
 	// flag key. Key is the container name, value is the list of replacement args.
 	argReplacements map[string][]string
+	// podTemplateAnnotations holds pod-template annotation updates.
+	// A non-empty value sets the annotation; an empty value removes the key.
+	podTemplateAnnotations map[string]string
 }
 
 // PodOverlayOption is a functional option for configuring a PodOverlay.
@@ -205,6 +208,17 @@ func WithTopologySpreadConstraints(constraints ...corev1.TopologySpreadConstrain
 	}
 }
 
+// WithPodTemplateAnnotation sets a pod-template annotation.
+// An empty value removes the key.
+func WithPodTemplateAnnotation(key, value string) PodOverlayOption {
+	return func(p *PodOverlay) {
+		if p.podTemplateAnnotations == nil {
+			p.podTemplateAnnotations = make(map[string]string)
+		}
+		p.podTemplateAnnotations[key] = value
+	}
+}
+
 // ApplyToPodTemplateSpec applies customizations to a PodTemplateSpec.
 // This is the core method that all workload-specific methods use.
 func (p *PodOverlay) ApplyToPodTemplateSpec(template *corev1.PodTemplateSpec) error {
@@ -239,6 +253,9 @@ func (p *PodOverlay) ApplyToPodTemplateSpec(template *corev1.PodTemplateSpec) er
 
 	// Apply Secret volume updates
 	applySecretVolumeUpdates(template.Spec.Volumes, p.secretVolumeUpdates)
+
+	// Apply pod-template annotation updates
+	applyPodTemplateAnnotations(template, p.podTemplateAnnotations)
 
 	return nil
 }
@@ -427,5 +444,21 @@ func applySecretVolumeUpdates(volumes []corev1.Volume, updates map[string]string
 		if secretName, ok := updates[vol.Name]; ok && vol.Secret != nil {
 			vol.Secret.SecretName = secretName
 		}
+	}
+}
+
+// applyPodTemplateAnnotations applies pod-template annotation updates.
+// Non-empty values are written to template.Annotations (initializing the map
+// when nil); empty values delete the key.
+func applyPodTemplateAnnotations(template *corev1.PodTemplateSpec, annotations map[string]string) {
+	for k, v := range annotations {
+		if v == "" {
+			delete(template.Annotations, k)
+			continue
+		}
+		if template.Annotations == nil {
+			template.Annotations = make(map[string]string)
+		}
+		template.Annotations[k] = v
 	}
 }
