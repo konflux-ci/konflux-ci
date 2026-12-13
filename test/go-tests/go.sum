@@ -240,8 +240,8 @@ github.com/klauspost/compress v1.20.2 h1:v5tiZvm1KGLyg5d5oXdXe3lsSPrbEUiKoXGia//
 github.com/klauspost/compress v1.20.2/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78 h1:m9J/XXXGUvEDR+r8lRe1jxIPSGOlmbMe4YJNO4FHBfI=
 github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78/go.mod h1:948Z+a1IbfRT0RtoHzWWSN9YEucSbMJTHaMhz7dVICc=
-github.com/konflux-ci/build-service v0.0.0-20261128053412-32f23b288e57 h1:rzQvfDPuzreAOg2tgUiC8f/dV5DssG2ZPRNqHpKS+JY=
-github.com/konflux-ci/build-service v0.0.0-20261128053412-32f23b288e57/go.mod h1:h7ZmbD3YUQHSbbqsbt9Hu2rL7Ns+S0JKZE2ZS1VNcEE=
+github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793 h1:MTG0Xx2aeRTTyeNZfEvOPYKzV1YBdh6bFAW9m92QXTQ=
+github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793/go.mod h1:t5hEF3UxBbxKtVBXrJ80hanQ0IO5dflVybbC6AZeEa8=
 github.com/konflux-ci/image-controller v0.0.0-20261203164917-2326bb6198cc h1:enO6eYXh6ghjRixcaZGbwnnuNcseUiuHJzCsSZAyWx4=
 github.com/konflux-ci/image-controller v0.0.0-20261203164917-2326bb6198cc/go.mod h1:RzoqOBBYKAQOSYB9pJ1b/cyYFjwwMLJV4mXXpE2ivgI=
 github.com/konflux-ci/integration-service v0.0.0-20261029165049-252be6df555b h1:Mkm7NiwFiBQ35p4pCqQV0SDhhe9qvmKx3WahWTBIk6Q=
