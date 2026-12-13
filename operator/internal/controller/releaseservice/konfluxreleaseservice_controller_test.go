@@ -1643,11 +1643,11 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			}
 		}
 
-		getServiceMonitor := func(ctx context.Context) (*unstructured.Unstructured, error) {
+		getServiceMonitor := func(ctx context.Context) error {
 			sm := &unstructured.Unstructured{}
 			sm.SetGroupVersionKind(serviceMonitorGVK)
 			err := k8sClient.Get(ctx, serviceMonitorNN, sm)
-			return sm, err
+			return err
 		}
 
 		BeforeEach(func(ctx context.Context) {
@@ -1676,7 +1676,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			testutil.DeferCleanupParentAndChildren(k8sClient, releaseService, metricsScrapeChildren()...)
 
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(err).NotTo(HaveOccurred())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -1726,7 +1726,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			// Wait for orphan cleanup from the disabled reconcile (and any stale
 			// enabled reconcile racing the CR recreate) before Consistently.
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -1737,7 +1737,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			Consistently(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
