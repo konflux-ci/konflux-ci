@@ -261,11 +261,20 @@ func runProxyConfigScript(scriptDir string, extra map[string]string) ([]byte, er
 
 func proxyConfigScriptEnv(extra map[string]string) []string {
 	env := make([]string, 0, 1+len(extra))
-	env = append(env, "PATH="+os.Getenv("PATH"))
+	env = append(env, "PATH="+getentStubDir()+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for key, value := range extra {
 		env = append(env, key+"="+value)
 	}
 	return env
+}
+
+// getentStubDir returns a directory with a getent that finds no hosts, so the
+// specs don't depend on the host's getent (macOS has none).
+func getentStubDir() string {
+	dir := GinkgoT().TempDir()
+	stub := filepath.Join(dir, "getent")
+	Expect(os.WriteFile(stub, []byte("#!/bin/sh\nexit 2\n"), 0o700)).To(Succeed())
+	return dir
 }
 
 func readSnippet(dir, name string) string {
