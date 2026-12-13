@@ -161,7 +161,7 @@ spec:
           value: X-User
         - name: AUTH_GROUPS_HEADER
           value: X-Group
-        image: quay.io/konflux-ci/namespace-lister@sha256:86249073f4d52c2e87caf16115f1668750ebb66c6e113821915ced900e04df72
+        image: quay.io/konflux-ci/namespace-lister@sha256:091150c942f27e606389116d5e80abe49e1ac938ddaf2ac6b2db24ae38f169d2
         livenessProbe:
           httpGet:
             path: /healthz
