@@ -45,8 +45,8 @@ github.com/cloudflare/circl v1.6.5 h1:O64F26HEqNhznd/hrC5KZXVKYuKM2rx4deZDTc4ihQ
 github.com/cloudflare/circl v1.6.5/go.mod h1:h5LNyxAc5nTue9DS5jT+48en2PSDYt3zdGnz5OstK6c=
 github.com/coder/websocket v1.8.16 h1:3u7G2/C4IF5ncN2CgWFzJDxi6r2YcAkrH4iuhW9Ufwo=
 github.com/coder/websocket v1.8.16/go.mod h1:slZlZ2RCpBuY7SoXP2ua+STdhFHqyi8S9HbNrP06H18=
-github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee h1:1QkaZ8QEbXKstywQ9wx7YEH1iXFCcRD8KNEo06Y5SgE=
-github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee/go.mod h1:Ro+ZnSAcT+8T/Zhv6tEwnhhAjdXLaDXt/AUJ2MSPvzk=
+github.com/codeready-toolchain/api v0.0.0-20261209080720-f53af52b6da4 h1:bV19LbgfKBXz2trPmMhDNKlRitr8rZ8+QZu5DbMYBos=
+github.com/codeready-toolchain/api v0.0.0-20261209080720-f53af52b6da4/go.mod h1:tu8TWozo/hfbaoiIzx9udnmgwDmkD+8SWcVYETrUVdo=
 github.com/conforma/crds/api v0.1.53 h1:ohx+CNlCKDXWEaVTXe+svixb9O1x6JIHk7f8Ggljabk=
 github.com/conforma/crds/api v0.1.53/go.mod h1:Aoh3jj3DXuEXmDHGVGrev5kte6msr6Igbwcr7fpc+BY=
 github.com/coreos/go-semver v0.3.1 h1:yi21YpKnrx1gt5R+la8n5WgS0kCrsPp33dmEyHReZr4=

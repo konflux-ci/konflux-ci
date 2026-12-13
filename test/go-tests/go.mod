@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/coder/websocket v1.8.16
-	github.com/codeready-toolchain/api v0.0.0-20261124082612-04e0e4655cee
+	github.com/codeready-toolchain/api v0.0.0-20261209080720-f53af52b6da4
 	github.com/conforma/crds/api v0.1.53
 	github.com/devfile/library/v2 v2.4.0
 	github.com/docker/cli v29.10.1+incompatible
