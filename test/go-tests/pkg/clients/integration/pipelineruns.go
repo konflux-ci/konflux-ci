@@ -138,11 +138,11 @@ func (i *Controller) WaitForIntegrationPipelineToGetStarted(testScenarioName, sn
 	err := wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, shortTimeout, true, func(ctx context.Context) (done bool, err error) {
 		testPipelinerun, err = i.GetIntegrationPipelineRun(testScenarioName, snapshotName, appNamespace)
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s", testScenarioName, appNamespace, snapshotName)
+			ginkgo.GinkgoWriter.Printf("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s\n", testScenarioName, appNamespace, snapshotName)
 			return false, nil
 		}
 		if !testPipelinerun.HasStarted() {
-			ginkgo.GinkgoWriter.Println("pipelinerun %s/%s hasn't started yet", testPipelinerun.GetNamespace(), testPipelinerun.GetName())
+			ginkgo.GinkgoWriter.Printf("pipelinerun %s/%s hasn't started yet\n", testPipelinerun.GetNamespace(), testPipelinerun.GetName())
 			return false, nil
 		}
 		return true, nil
@@ -157,7 +157,7 @@ func (i *Controller) WaitForIntegrationPipelineToBeFinished(testScenario *integr
 	return wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, superLongTimeout, true, func(ctx context.Context) (done bool, err error) {
 		pipelineRun, err := i.GetIntegrationPipelineRun(testScenario.Name, snapshot.Name, appNamespace)
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s", testScenario.GetName(), snapshot.GetNamespace(), snapshot.GetName())
+			ginkgo.GinkgoWriter.Printf("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s\n", testScenario.GetName(), snapshot.GetNamespace(), snapshot.GetName())
 			return false, nil
 		}
 		ginkgo.GinkgoWriter.Printf("PipelineRun %s reason: %s\n", pipelineRun.Name, pipelineRun.GetStatusCondition().GetCondition(apis.ConditionSucceeded).GetReason())
@@ -235,7 +235,7 @@ func (i *Controller) WaitForFinalizerToGetRemovedFromIntegrationPipeline(testSce
 	return wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, shortTimeout, true, func(ctx context.Context) (done bool, err error) {
 		pipelineRun, err := i.GetIntegrationPipelineRun(testScenario.Name, snapshot.Name, appNamespace)
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s", testScenario.GetName(), snapshot.GetNamespace(), snapshot.GetName())
+			ginkgo.GinkgoWriter.Printf("PipelineRun has not been created yet for test scenario %s and snapshot %s/%s\n", testScenario.GetName(), snapshot.GetNamespace(), snapshot.GetName())
 			return false, nil
 		}
 		if controllerutil.ContainsFinalizer(pipelineRun, "test.appstudio.openshift.io/pipelinerun") {
@@ -282,7 +282,7 @@ func (i *Controller) WaitForBuildPipelineToBeFinished(testNamespace, application
 	return logs, wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, 30*time.Minute, true, func(ctx context.Context) (done bool, err error) {
 		pipelineRun, err := i.GetBuildPipelineRun(componentName, applicationName, testNamespace, false, sha)
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("Build pipelineRun has not been created yet for app %s/%s, and component %s", testNamespace, applicationName, componentName)
+			ginkgo.GinkgoWriter.Printf("Build pipelineRun has not been created yet for app %s/%s, and component %s\n", testNamespace, applicationName, componentName)
 			return false, nil
 		}
 		for _, condition := range pipelineRun.Status.Conditions {
