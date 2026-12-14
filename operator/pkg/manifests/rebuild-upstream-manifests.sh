@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Rebuild operator/pkg/manifests/<component>/manifests.yaml for every top-level
-# component under operator/upstream-kustomizations (same layout as process-component.sh).
+# component under operator/upstream-kustomizations.
 #
 # Usage:
 #   rebuild-upstream-manifests.sh <workspace-root>

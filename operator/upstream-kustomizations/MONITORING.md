@@ -6,5 +6,5 @@ scrape models, and migration steps: **[../docs/component-monitoring.md](../docs/
 After editing overlays, rebuild embedded manifests:
 
 ```bash
-bash operator/pkg/manifests/process-component.sh <component> <repo-root>
+bash operator/pkg/manifests/rebuild-upstream-manifests.sh <repo-root>
 ```
