@@ -72,7 +72,7 @@ operator/upstream-kustomizations/<component>/
 ```
 
 Built manifests land in `operator/pkg/manifests/<component>/manifests.yaml` via
-`operator/pkg/manifests/process-component.sh`.
+`operator/pkg/manifests/rebuild-upstream-manifests.sh` (or `kustomize build`).
 
 **Rule:** upstream remote kustomizations may ship monitoring scaffolding; `core/` strips
 those so they are not duplicated. `monitoring/` is the single source of truth for what
@@ -386,8 +386,7 @@ that already apply to operator scrape token components.
 ### 5. Rebuild and verify
 
 ```bash
-cd operator/pkg/manifests
-bash process-component.sh <component> /path/to/konflux-ci
+bash operator/pkg/manifests/rebuild-upstream-manifests.sh /path/to/konflux-ci
 ```
 
 - [ ] Prometheus target **up** (verified TLS when cert-manager enabled)
@@ -415,7 +414,7 @@ item below. Steps follow the established pattern across build-service,
 image-controller, integration-service, namespace-lister, and UI. Cross-reference the scrape model
 tables and migration guide above for architectural context. For overlay and manifest
 steps (creating `monitoring/` kustomization, rebuilding embedded manifests via
-`process-component.sh`), see
+`rebuild-upstream-manifests.sh`), see
 [Migrate a component](#migrate-a-component-legacy-interim--unified).
 
 **API and code generation:**

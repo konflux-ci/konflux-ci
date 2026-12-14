@@ -38,9 +38,9 @@ set -euo pipefail
 #
 # Example with additional info:
 #   create-or-update-issue.sh \
-#     "⚠️ Upstream Manifests Update Workflow Failed" \
-#     "The scheduled workflow to update upstream manifests has failed." \
-#     /tmp/component-results.json
+#     "⚠️ Release Verification Workflow Failed" \
+#     "Release verification failed for branch main." \
+#     /tmp/verification-details.txt
 
 if [ $# -lt 2 ] || [ $# -gt 3 ]; then
   echo "Error: Invalid number of arguments"
@@ -131,7 +131,7 @@ if [ -n "$ADDITIONAL_INFO_FILE" ] && [ -f "$ADDITIONAL_INFO_FILE" ]; then
   if command -v jq >/dev/null 2>&1; then
     # Check if it's valid JSON
     if jq empty "$ADDITIONAL_INFO_FILE" 2>/dev/null; then
-      # Format component results similar to update-upstream-manifests.yaml
+      # Format component results JSON if provided
       FAILED_COMPONENTS=$(jq -r '.failed[]? | "- \(.component): \(.message)"' "$ADDITIONAL_INFO_FILE" 2>/dev/null || echo "")
       SUCCESSFUL_COMPONENTS=$(jq -r '.successful[]? | "- \(.component): \(.message)"' "$ADDITIONAL_INFO_FILE" 2>/dev/null || echo "")
       UP_TO_DATE_COMPONENTS=$(jq -r '.up_to_date[]? | "- \(.component)"' "$ADDITIONAL_INFO_FILE" 2>/dev/null || echo "")
@@ -217,7 +217,7 @@ Please check the workflow logs to identify and fix the issue.
 *This issue was automatically created by the ${WORKFLOW_NAME}*"
 
 # Check for existing open issue with the same title
-# List issues with labels 'automated' and 'workflow-failure' (same filtering as update-upstream-manifests.yaml)
+# List issues with labels 'automated' and 'workflow-failure'
 ISSUES=$(gh issue list \
   --repo "${REPO_OWNER}/${REPO_NAME}" \
   --state open \
