@@ -28,10 +28,11 @@ for FOUND_PID in ${ALL_PIDS}; do
     echo "Found operator process: pid=${FOUND_PID}"
 
     # Also kill child processes (the compiled binary spawned by go run)
-    mapfile -t CHILD_PIDS < <(pgrep -P "${FOUND_PID}" 2>/dev/null) || true
+    CHILD_PIDS=$(pgrep -P "${FOUND_PID}" 2>/dev/null) || true
 
     echo "Stopping operator (pid ${FOUND_PID})..."
-    if kill "${FOUND_PID}" "${CHILD_PIDS[@]}" 2>/dev/null; then
+    # shellcheck disable=SC2086 # split the PID list into arguments
+    if kill "${FOUND_PID}" ${CHILD_PIDS} 2>/dev/null; then
         echo "Sent TERM to process ${FOUND_PID} and its children."
     else
         echo "Process ${FOUND_PID} is already stopped."
@@ -48,7 +49,8 @@ for FOUND_PID in ${ALL_PIDS}; do
 
     if ps -p "${FOUND_PID}" > /dev/null 2>&1; then
         echo "WARNING: Process ${FOUND_PID} still running after 5s, sending SIGKILL..." >&2
-        kill -9 "${FOUND_PID}" "${CHILD_PIDS[@]}" 2>/dev/null || true
+        # shellcheck disable=SC2086
+        kill -9 "${FOUND_PID}" ${CHILD_PIDS} 2>/dev/null || true
         sleep 1
         if ps -p "${FOUND_PID}" > /dev/null 2>&1; then
             echo "ERROR: Failed to stop process ${FOUND_PID}" >&2
