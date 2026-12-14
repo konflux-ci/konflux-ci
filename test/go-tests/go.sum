@@ -361,8 +361,8 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.4.0/go.mod h1:j7eGeouHqKxXV5pUuKE4zz7dFj8WfuZ+81PSLYec5m4=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
-github.com/tektoncd/cli v0.47.1 h1:mxG2MfhjpGol8D86pMAC8zdZabTI+f27I3xY1GKhCsI=
-github.com/tektoncd/cli v0.47.1/go.mod h1:8aHv8XmBwluiytgU0T9xMBS66fH1hATcDqFPSaK9o10=
+github.com/tektoncd/cli v0.47.2 h1:WEhh2m8k0TiH1vG57cCWxmW4PMsBiFm08VkRoh05PAM=
+github.com/tektoncd/cli v0.47.2/go.mod h1:8aHv8XmBwluiytgU0T9xMBS66fH1hATcDqFPSaK9o10=
 github.com/tektoncd/pipeline v1.19.0 h1:Ub+Hcf9at88+CZ8HPv6dMDnHEa4hMqSv7Z68ZJB0CIM=
 github.com/tektoncd/pipeline v1.19.0/go.mod h1:k5qBPdKuxAAP0XjdXrVENPvVLLCAkRfS2s+2ubJD4Pc=
 github.com/tektoncd/triggers v0.38.0 h1:VAe/Ni0KxCI3iqpfcKBGN04nk4Jo4nD7c94GsmKoUHE=
