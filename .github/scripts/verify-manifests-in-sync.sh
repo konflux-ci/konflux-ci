@@ -16,6 +16,18 @@ REPO_ROOT="$(cd "${REPO_ROOT}" && pwd)"
 cd "${REPO_ROOT}"
 
 source "${REPO_ROOT}/.github/scripts/export-third-party-chart-env.sh"
+# shellcheck disable=SC1091 source=generate-lib.sh
+source "${REPO_ROOT}/.github/scripts/generate-lib.sh"
+
+# Checked before the first write: this script regenerates tracked files in place
+# and compares with git diff, so a tool found missing partway through would
+# leave the tree modified and the result meaningless.
+for tool in kustomize helm yq; do
+  if ! command -v "${tool}" &>/dev/null; then
+    echo "${tool} is required but not installed" >&2
+    exit 1
+  fi
+done
 
 fail=false
 
@@ -52,13 +64,17 @@ done
 echo "== Verifying upstream-derived envtest CRDs =="
 ec_crd_path="operator/test/crds/enterprise-contract/enterprisecontractpolicies.appstudio.redhat.com.yaml"
 mkdir -p "$(dirname "${ec_crd_path}")"
-yq 'select(.kind == "CustomResourceDefinition" and .metadata.name == "enterprisecontractpolicies.appstudio.redhat.com")' \
-  operator/pkg/manifests/enterprise-contract/manifests.yaml > "${ec_crd_path}"
+generate_to "${ec_crd_path}" \
+  yq \
+  'select(.kind == "CustomResourceDefinition" and .metadata.name == "enterprisecontractpolicies.appstudio.redhat.com")' \
+  operator/pkg/manifests/enterprise-contract/manifests.yaml
 # Release has multiple CRDs; only extract the one needed by envtest (Owns() watch target).
 release_crd_path="operator/test/crds/release/releaseserviceconfigs.appstudio.redhat.com.yaml"
 mkdir -p "$(dirname "${release_crd_path}")"
-yq 'select(.kind == "CustomResourceDefinition" and .metadata.name == "releaseserviceconfigs.appstudio.redhat.com")' \
-  operator/pkg/manifests/release/manifests.yaml > "${release_crd_path}"
+generate_to "${release_crd_path}" \
+  yq \
+  'select(.kind == "CustomResourceDefinition" and .metadata.name == "releaseserviceconfigs.appstudio.redhat.com")' \
+  operator/pkg/manifests/release/manifests.yaml
 
 envtest_crd_paths=("${ec_crd_path}" "${release_crd_path}")
 if ! git diff --exit-code -- "${envtest_crd_paths[@]}" 2>/dev/null; then
