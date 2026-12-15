@@ -397,6 +397,10 @@ func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tra
 func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
 	log := logf.FromContext(ctx)
 
+	// Resolve Dex endpoint overrides (hostname/port) for the OpenShift OAuth
+	// ServiceAccount redirect annotation when a custom Dex endpoint is configured.
+	dexEndpoint := ui.ResolveDexEndpoint(endpoint)
+
 	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for UI: %w", err)
@@ -442,7 +446,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 
 		// Apply customizations for service accounts
 		if serviceAccount, ok := obj.(*corev1.ServiceAccount); ok {
-			applyUIServiceAccountCustomizations(serviceAccount, openShiftLoginEnabled, endpoint)
+			applyUIServiceAccountCustomizations(serviceAccount, openShiftLoginEnabled, dexEndpoint)
 		}
 
 		if err := common.ApplyMetricsScraperBindingSubjects(uiNamespace, obj); err != nil {
