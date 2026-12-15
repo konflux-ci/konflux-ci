@@ -27,7 +27,6 @@ require (
 	github.com/redhat-appstudio/jvm-build-service v0.0.0-20250301023318-b47170d413c5
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/pipeline v1.19.0
-	github.com/xanzy/go-gitlab v0.115.0
 	golang.org/x/oauth2 v0.38.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
@@ -177,6 +176,7 @@ require (
 	github.com/spf13/afero v1.15.0 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
+	github.com/xanzy/go-gitlab v0.108.0 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel v1.48.0 // indirect
