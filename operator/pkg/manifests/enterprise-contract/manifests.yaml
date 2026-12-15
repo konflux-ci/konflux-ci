@@ -423,4 +423,4 @@ spec:
     - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=586b6e7b58cbe44e4465c21f1c3fa714c863c06f
     name: Default
     policy:
-    - oci::quay.io/conforma/release-policy:latest@sha256:5f79a1f1c4ec2d47ba9e6fb52ed574aaf7e9e7d720223728b32c7cffe5c26d9f
+    - oci::quay.io/conforma/release-policy:latest@sha256:f4bfe5b27d8332ccadc2df3eee0943ac0f030341144f0ed9537aa79900bfb916
