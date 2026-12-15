@@ -297,8 +297,8 @@ github.com/openshift-pipelines/pipelines-as-code v0.55.0 h1:6+Cq03lXu7aohg5FE8Gt
 github.com/openshift-pipelines/pipelines-as-code v0.55.0/go.mod h1:a4JZ4P7B+L4R+RIvsH6BhaDrieT2IBEn7UMN7K8uL4w=
 github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b h1:1ejj1Rn8Vyr0W4HpEJ3MRgSdkjYaP/C9KpUggTs/ZdI=
 github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
-github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c h1:cShcr5vTrCMiB7sTOexItcfFn5w2QO31SKYIjdUIgJk=
-github.com/openshift/client-go v0.0.0-20261117110410-e591d492769c/go.mod h1:dlG9gcaTGS201mWKOotdPoOEXA8lZM3hZQYyV4lAiEk=
+github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549 h1:URLn1O9pHgjBE/rHtQ/UYaXgnbt6kPOOFxvUH/+98h8=
+github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549/go.mod h1:ST6NDh6La6MOBr3gck77Wm6uO9RdkBgclGOGROUYMBQ=
 github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4 h1:3iSOj7xqW9MH/i0pL8XSY5zEm5ZnB4Eq0bKSx9g/NFk=
 github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4/go.mod h1:s1G3few/8gleyuHGzLx5A/kT3ZDqY19Ll5aPJnn54d4=
 github.com/operator-framework/operator-lib v0.19.0 h1:az6ogYj21rtU0SF9uYctRLyKp2dtlqTsmpfehFy6Ce8=
