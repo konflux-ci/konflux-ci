@@ -18,5 +18,5 @@ data:
     - name: tekton-bundle-builder-oci-ta
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:76acd06dea83377f5f7dd2991284950a739f88c13919c8e1d2f269ad1c21b4be
     - name: docker-build-oci-ta-min
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:e17c993f6f947e4059fcc97ec1f2c6ba955f80c2135be77eb0908d6bb5c698c3
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:ceaeeccfa80c92ce2405031a70a74a1eed1d3431914f3020bc5439ab0249d7df
       description: minimal version of the docker-build-oci-ta pipeline, which requires less compute resources. In addition, it doesn't contain tasks which require user provided secrets.
