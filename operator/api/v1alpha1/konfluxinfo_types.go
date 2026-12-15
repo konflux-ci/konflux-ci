@@ -165,7 +165,15 @@ type RBACRole struct {
 	DisplayName string `json:"displayName,omitempty"`
 }
 
+// The rules below match the banner validation in konflux-ui, which skips
+// banners that fail it. konflux-ui only requires the times when the first set
+// field of year, month, dayOfWeek and dayOfMonth is non-zero, so a Sunday
+// (dayOfWeek 0) banner does not need them. An empty time is omitted from the
+// banner ConfigMap, so it counts as unset.
+
 // BannerItem contains individual banner configuration
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month) || (has(self.dayOfWeek) ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime) && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime) > 0)",message="startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month)) || has(self.dayOfMonth)",message="dayOfMonth is required when year or month is set"
 type BannerItem struct {
 	// Summary is the banner text (5-500 chars, supports Markdown)
 	// +kubebuilder:validation:MinLength=5
@@ -177,10 +185,12 @@ type BannerItem struct {
 	Type string `json:"type"`
 
 	// StartTime is the start time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	StartTime string `json:"startTime,omitempty"`
 
 	// EndTime is the end time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	EndTime string `json:"endTime,omitempty"`
 
@@ -189,6 +199,8 @@ type BannerItem struct {
 	TimeZone string `json:"timeZone,omitempty"`
 
 	// Year is the year for one-time banners
+	// +kubebuilder:validation:Minimum=1970
+	// +kubebuilder:validation:Maximum=9999
 	// +optional
 	Year *int `json:"year,omitempty"`
 
