@@ -15,7 +15,7 @@
 set -euo pipefail
 
 # renovate: datasource=github-releases depName=zizmorcore/zizmor
-ZIZMOR_VERSION="1.32.0"
+ZIZMOR_VERSION="1.33.1"
 
 REPO_ROOT="${1:-${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}}"
 REPO_ROOT="$(cd "${REPO_ROOT}" && pwd)"
