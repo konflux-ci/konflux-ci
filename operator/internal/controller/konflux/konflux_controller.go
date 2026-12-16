@@ -225,8 +225,15 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Update health metric on every exit path based on the final Ready condition.
-	defer func() { operatormetrics.SetKonfluxUp(konflux.IsReady()) }()
+	// Update health metric on exit based on the persisted Ready condition.
+	// Skip updating if the final status write failed so unpersisted in-memory
+	// readiness does not overwrite the gauge.
+	statusUpdateFailed := false
+	defer func() {
+		if !statusUpdateFailed {
+			operatormetrics.SetKonfluxUp(konflux.IsReady())
+		}
+	}()
 
 	log.Info("Reconciling Konflux", "name", konflux.Name)
 
@@ -550,6 +557,7 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Update the status subresource with all collected conditions
 	if err := r.Status().Update(ctx, konflux); err != nil {
+		statusUpdateFailed = true
 		log.Error(err, "Failed to update Konflux status")
 		return ctrl.Result{}, err
 	}
