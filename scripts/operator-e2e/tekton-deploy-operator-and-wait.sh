@@ -52,3 +52,6 @@ if ! kubectl wait --for=condition=Ready konflux konflux --timeout="${E2E_KONFLUX
   exit 1
 fi
 echo "✓ Konflux is ready (out-of-cluster operator)"
+
+# Kind: Results TLS from konflux-issuer (SKIP_CLUSTER_ISSUER during deps).
+bash "${REPO_ROOT}/scripts/ensure-tekton-results-tls.sh" "${REPO_ROOT}"
