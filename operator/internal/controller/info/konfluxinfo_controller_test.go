@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -155,6 +156,104 @@ var _ = Describe("KonfluxInfo Controller", func() {
 			By("clearing the override without a configured list")
 			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"bannerOverride":null}}`)))).To(Succeed())
 			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{})
+		})
+	})
+
+	Context("Banner validation", func() {
+		bannerCR := func(item konfluxv1alpha1.BannerItem) *konfluxv1alpha1.KonfluxInfo {
+			return &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					Banner: &konfluxv1alpha1.Banner{Items: &[]konfluxv1alpha1.BannerItem{item}},
+				},
+			}
+		}
+
+		DescribeTable("rejects banners that konflux-ui would skip",
+			func(ctx context.Context, item konfluxv1alpha1.BannerItem, message string) {
+				cr := bannerCR(item)
+				err := k8sClient.Create(ctx, cr)
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring(message))
+			},
+			Entry("start time without a leading zero", konfluxv1alpha1.BannerItem{
+				Summary: "Planned maintenance", Type: "warning", DayOfWeek: ptr.To(1), StartTime: "9:00", EndTime: "11:00",
+			}, "spec.banner.items[0].startTime"),
+			Entry("end time after 23:59", konfluxv1alpha1.BannerItem{
+				Summary: "Planned maintenance", Type: "warning", DayOfWeek: ptr.To(1), StartTime: "09:00", EndTime: "24:00",
+			}, "spec.banner.items[0].endTime"),
+			Entry("year before 1970", konfluxv1alpha1.BannerItem{
+				Summary: "Holiday notice", Type: "info", Year: ptr.To(26), Month: ptr.To(12), DayOfMonth: ptr.To(24),
+				StartTime: "00:00", EndTime: "23:59",
+			}, "spec.banner.items[0].year"),
+			Entry("weekly banner without times", konfluxv1alpha1.BannerItem{
+				Summary: "Weekly maintenance", Type: "info", DayOfWeek: ptr.To(2),
+			}, "startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"),
+			Entry("monthly banner without an end time", konfluxv1alpha1.BannerItem{
+				Summary: "Monthly maintenance", Type: "info", DayOfMonth: ptr.To(15), StartTime: "09:00",
+			}, "startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"),
+			Entry("year and month without dayOfMonth", konfluxv1alpha1.BannerItem{
+				Summary: "Cluster upgrade", Type: "info", Year: ptr.To(2026), Month: ptr.To(12), StartTime: "09:00", EndTime: "12:00",
+			}, "dayOfMonth is required when year or month is set"),
+		)
+
+		It("rejects a banner override that konflux-ui would skip", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					BannerOverride: &konfluxv1alpha1.BannerItem{
+						Summary: "Incident: builds are delayed", Type: "danger", StartTime: "9:30", EndTime: "18:00",
+					},
+				},
+			}
+			err := k8sClient.Create(ctx, cr)
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+			Expect(err.Error()).To(ContainSubstring("spec.bannerOverride.startTime"))
+		})
+
+		DescribeTable("accepts banners that konflux-ui accepts",
+			func(ctx context.Context, item konfluxv1alpha1.BannerItem) {
+				cr := bannerCR(item)
+				Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			},
+			Entry("without a schedule", konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"}),
+			Entry("with times only", konfluxv1alpha1.BannerItem{
+				Summary: "New feature available", Type: "info", StartTime: "08:00", EndTime: "20:00",
+			}),
+			Entry("weekly", konfluxv1alpha1.BannerItem{
+				Summary: "Weekly maintenance", Type: "info", DayOfWeek: ptr.To(1), StartTime: "09:00", EndTime: "11:00",
+			}),
+			Entry("on Sundays without times, as konflux-ui allows", konfluxv1alpha1.BannerItem{
+				Summary: "Sunday notice", Type: "info", DayOfWeek: ptr.To(0),
+			}),
+			Entry("monthly", konfluxv1alpha1.BannerItem{
+				Summary: "Monthly maintenance", Type: "info", DayOfMonth: ptr.To(15), StartTime: "14:00", EndTime: "18:00",
+			}),
+			Entry("on a date", konfluxv1alpha1.BannerItem{
+				Summary: "Security patch", Type: "danger", Year: ptr.To(2026), Month: ptr.To(3), DayOfMonth: ptr.To(15),
+				StartTime: "00:00", EndTime: "23:59",
+			}),
+		)
+
+		It("treats an empty time as unset", func(ctx context.Context) {
+			cr := bannerCR(konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"})
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			By("accepting empty times on a banner without a schedule")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(
+				`{"spec":{"banner":{"items":[{"summary":"Welcome to Konflux","type":"info","startTime":"","endTime":""}]}}}`,
+			)))).To(Succeed())
+
+			By("rejecting an empty time on a scheduled banner")
+			err := k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(
+				`{"spec":{"banner":{"items":[{"summary":"Planned maintenance","type":"warning","dayOfWeek":1,"startTime":"","endTime":"11:00"}]}}}`,
+			)))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+			Expect(err.Error()).To(ContainSubstring("startTime and endTime are required"))
 		})
 	})
 

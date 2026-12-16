@@ -693,7 +693,7 @@ spec:
         - /etc/caddy/Caddyfile
         - --adapter
         - caddyfile
-        image: quay.io/konflux-ci/reverse-proxy@sha256:ea4c563c0aebc479edf8e97384175f299cddb7cbbc3b7d2923b617ae2705d92b
+        image: quay.io/konflux-ci/reverse-proxy@sha256:eb196e6aa9e9f742fead829abf6dbd81fac0a5104820d076f2c49c7359d1b125
         livenessProbe:
           failureThreshold: 3
           httpGet:

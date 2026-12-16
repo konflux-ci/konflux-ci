@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/cert-manager/cert-manager v1.21.3
 	github.com/go-logr/logr v1.4.4
-	github.com/onsi/ginkgo/v2 v2.36.0
+	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0
 	github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b
 	github.com/prometheus/client_golang v1.25.0
