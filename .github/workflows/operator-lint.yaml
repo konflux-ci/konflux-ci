@@ -5,6 +5,10 @@ on:
   merge_group:
     types: [checks_requested]
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   check-changes:
     name: Check for relevant changes
