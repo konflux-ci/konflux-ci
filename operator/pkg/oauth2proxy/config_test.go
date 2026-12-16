@@ -57,6 +57,109 @@ func TestWithProvider(t *testing.T) {
 	g.Expect(envMap["OAUTH2_PROXY_PROMPT"]).To(Equal("login"))
 }
 
+func TestWithOIDCIssuerURL(t *testing.T) {
+	tests := []struct {
+		name        string
+		dexEndpoint *url.URL
+		want        string
+	}{
+		{
+			name:        "with hostname and port",
+			dexEndpoint: &url.URL{Scheme: "https", Host: "dex.example.com:9443"},
+			want:        "https://dex.example.com:9443/idp/",
+		},
+		{
+			name:        "with hostname only",
+			dexEndpoint: &url.URL{Scheme: "https", Host: "dex-override.example.com"},
+			want:        "https://dex-override.example.com/idp/",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			envMap := envVarsToMap(applyOption(WithOIDCIssuerURL(tt.dexEndpoint)))
+			g.Expect(envMap).To(Equal(map[string]string{
+				"OAUTH2_PROXY_OIDC_ISSUER_URL": tt.want,
+			}))
+		})
+	}
+}
+
+func TestWithLoginURL(t *testing.T) {
+	tests := []struct {
+		name       string
+		uiEndpoint *url.URL
+		want       string
+	}{
+		{
+			name:       "with hostname and port",
+			uiEndpoint: &url.URL{Scheme: "https", Host: "UI.Example.COM:443"},
+			want:       "https://UI.Example.COM:443/idp/auth",
+		},
+		{
+			name:       "with hostname only",
+			uiEndpoint: &url.URL{Scheme: "https", Host: "konflux.example.com"},
+			want:       "https://konflux.example.com/idp/auth",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			envMap := envVarsToMap(applyOption(WithLoginURL(tt.uiEndpoint)))
+			g.Expect(envMap).To(Equal(map[string]string{
+				"OAUTH2_PROXY_LOGIN_URL": tt.want,
+			}))
+		})
+	}
+}
+
+func TestWithRedirectURL(t *testing.T) {
+	tests := []struct {
+		name             string
+		uiEndpoint       *url.URL
+		relativeRedirect bool
+		want             map[string]string
+		wantAbsent       []string
+	}{
+		{
+			name:             "absolute callback preserves UI host and port",
+			uiEndpoint:       &url.URL{Scheme: "https", Host: "UI.Example.COM:443"},
+			relativeRedirect: false,
+			want: map[string]string{
+				"OAUTH2_PROXY_REDIRECT_URL": "https://UI.Example.COM:443/oauth2/callback",
+			},
+			wantAbsent: []string{"OAUTH2_PROXY_REVERSE_PROXY"},
+		},
+		{
+			name:             "relative callback enables reverse-proxy mode",
+			uiEndpoint:       &url.URL{Scheme: "https", Host: "konflux.example.com"},
+			relativeRedirect: true,
+			want: map[string]string{
+				"OAUTH2_PROXY_REDIRECT_URL":  "/oauth2/callback",
+				"OAUTH2_PROXY_REVERSE_PROXY": "true",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewGomegaWithT(t)
+
+			envMap := envVarsToMap(applyOption(WithRedirectURL(tt.uiEndpoint, tt.relativeRedirect)))
+			for key, wantValue := range tt.want {
+				g.Expect(envMap[key]).To(Equal(wantValue), "env var %s", key)
+			}
+			for _, key := range tt.wantAbsent {
+				g.Expect(envMap).NotTo(HaveKey(key), "env var %s", key)
+			}
+		})
+	}
+}
+
 func TestWithOIDCURLs(t *testing.T) {
 	tests := []struct {
 		name             string

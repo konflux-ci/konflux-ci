@@ -396,11 +396,227 @@ var _ = Describe("KonfluxUI Controller", func() {
 				for _, env := range oauth2.Env {
 					envMap[env.Name] = env.Value
 				}
-				// oauth2-proxy still uses the UI endpoint for login/issuer URLs.
-				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal("https://UI.Example.COM:443/idp/"))
+				// oauth2-proxy expects tokens from the overridden Dex issuer while keeping
+				// browser login and callbacks on the UI endpoint.
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal(cfg.Issuer))
+				g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(Equal("https://UI.Example.COM:443/idp/auth"))
 				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_REVERSE_PROXY"]).To(Equal("true"))
+				g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/token"))
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/keys"))
 				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal(
 					"ui.example.com,alias.example.com",
+				))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("propagates Dex hostname override to OIDC issuer and keeps UI callback without additionalFQDNs", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(false),
+							FQDN:    "UI.Example.COM:443",
+						},
+						Dex: &konfluxv1alpha1.DexDeploymentSpec{
+							Config: &dex.DexParams{
+								Hostname: "dex-override.example.com",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			Eventually(func(g Gomega) {
+				cmList := &corev1.ConfigMapList{}
+				g.Expect(k8sClient.List(ctx, cmList,
+					client.InNamespace(uiNamespace),
+					client.MatchingLabels{dexConfigMapLabel: "true"},
+				)).To(Succeed())
+				g.Expect(cmList.Items).NotTo(BeEmpty(), "expected a Dex ConfigMap")
+
+				var cfg dex.Config
+				g.Expect(yaml.Unmarshal([]byte(cmList.Items[0].Data[dexConfigKey]), &cfg)).To(Succeed())
+				g.Expect(cfg.Issuer).To(Equal("https://dex-override.example.com/idp/"))
+
+				var oauth2Client *dex.Client
+				for i := range cfg.StaticClients {
+					if cfg.StaticClients[i].ID == dex.OAuth2ProxyClientID {
+						oauth2Client = &cfg.StaticClients[i]
+						break
+					}
+				}
+				g.Expect(oauth2Client).NotTo(BeNil())
+				g.Expect(oauth2Client.RedirectURIs).To(Equal([]string{
+					"https://UI.Example.COM:443/oauth2/callback",
+				}))
+
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal(cfg.Issuer))
+				g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(Equal("https://UI.Example.COM:443/idp/auth"))
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("https://UI.Example.COM:443/oauth2/callback"))
+				g.Expect(envMap).NotTo(HaveKey("OAUTH2_PROXY_REVERSE_PROXY"))
+				g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/token"))
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/keys"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal("UI.Example.COM:443"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("preserves explicit non-default Dex and UI ports across issuer and callbacks", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(false),
+							FQDN:    "ui.example.com:8443",
+						},
+						Dex: &konfluxv1alpha1.DexDeploymentSpec{
+							Config: &dex.DexParams{
+								Hostname: "dex-override.example.com",
+								Port:     "9443",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			Eventually(func(g Gomega) {
+				cmList := &corev1.ConfigMapList{}
+				g.Expect(k8sClient.List(ctx, cmList,
+					client.InNamespace(uiNamespace),
+					client.MatchingLabels{dexConfigMapLabel: "true"},
+				)).To(Succeed())
+				g.Expect(cmList.Items).NotTo(BeEmpty(), "expected a Dex ConfigMap")
+
+				var cfg dex.Config
+				g.Expect(yaml.Unmarshal([]byte(cmList.Items[0].Data[dexConfigKey]), &cfg)).To(Succeed())
+				g.Expect(cfg.Issuer).To(Equal("https://dex-override.example.com:9443/idp/"))
+
+				var oauth2Client *dex.Client
+				for i := range cfg.StaticClients {
+					if cfg.StaticClients[i].ID == dex.OAuth2ProxyClientID {
+						oauth2Client = &cfg.StaticClients[i]
+						break
+					}
+				}
+				g.Expect(oauth2Client).NotTo(BeNil())
+				g.Expect(oauth2Client.RedirectURIs).To(Equal([]string{
+					"https://ui.example.com:8443/oauth2/callback",
+				}))
+
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal(cfg.Issuer))
+				g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(Equal("https://ui.example.com:8443/idp/auth"))
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("https://ui.example.com:8443/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal("ui.example.com:8443"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("normalizes and deduplicates additionalFQDNs while keeping Dex override issuer", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(false),
+							FQDN:    "UI.Example.COM:443",
+							AdditionalFQDNs: []string{
+								"Alias-A.Example.COM:443",
+								"ui.example.com",
+								"alias-a.example.com",
+							},
+						},
+						Dex: &konfluxv1alpha1.DexDeploymentSpec{
+							Config: &dex.DexParams{
+								Hostname: "dex-override.example.com",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			Eventually(func(g Gomega) {
+				cmList := &corev1.ConfigMapList{}
+				g.Expect(k8sClient.List(ctx, cmList,
+					client.InNamespace(uiNamespace),
+					client.MatchingLabels{dexConfigMapLabel: "true"},
+				)).To(Succeed())
+				g.Expect(cmList.Items).NotTo(BeEmpty(), "expected a Dex ConfigMap")
+
+				var cfg dex.Config
+				g.Expect(yaml.Unmarshal([]byte(cmList.Items[0].Data[dexConfigKey]), &cfg)).To(Succeed())
+				g.Expect(cfg.Issuer).To(Equal("https://dex-override.example.com/idp/"))
+
+				var oauth2Client *dex.Client
+				for i := range cfg.StaticClients {
+					if cfg.StaticClients[i].ID == dex.OAuth2ProxyClientID {
+						oauth2Client = &cfg.StaticClients[i]
+						break
+					}
+				}
+				g.Expect(oauth2Client).NotTo(BeNil())
+				g.Expect(oauth2Client.RedirectURIs).To(Equal([]string{
+					"https://ui.example.com/oauth2/callback",
+					"https://alias-a.example.com/oauth2/callback",
+				}))
+
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal(cfg.Issuer))
+				g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(Equal("https://UI.Example.COM:443/idp/auth"))
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_REVERSE_PROXY"]).To(Equal("true"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal(
+					"ui.example.com,alias-a.example.com",
 				))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})

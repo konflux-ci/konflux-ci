@@ -42,8 +42,9 @@ With this configuration:
   resource. You are responsible for routing traffic to the `proxy` service in the
   `konflux-ui` namespace.
 - **`ingress.fqdn`** — the operator configures oauth2-proxy, dex, and all
-  related components to use this hostname for OIDC redirect URLs, issuer URLs,
-  and allowed redirect domains. This ensures authentication flows work correctly
+  related components to use this hostname for OIDC login/redirect URLs, allowed
+  redirect domains, and (unless overridden by `dex.config.hostname`) the OIDC
+  issuer URL. This ensures authentication flows work correctly
   with your custom URL. An optional `:port` suffix (for example
   `konflux.example.com:8443`) is supported in this endpoint-only mode. Do **not**
   include `:port` when ingress is effectively enabled (explicit `true`, or unset on
@@ -76,10 +77,12 @@ spec:
 ```
 
 The operator keeps a single primary UI endpoint (from `fqdn` / `hostname`) for the
-managed Ingress, ConsoleLink, and oauth2-proxy login/issuer URLs (`/idp/auth`).
-`spec.dex.config.hostname` (and optional `port`) only moves the Dex ConfigMap
-issuer and the OpenShift connector callback; it does not change where oauth2-proxy
-sends the browser for login. For each additional FQDN it only:
+managed Ingress, ConsoleLink, oauth2-proxy login URL (`/idp/auth`), and
+oauth2-proxy callback host. When `spec.dex.config.hostname` (and optional `port`)
+is set, it moves the Dex ConfigMap issuer, the oauth2-proxy expected OIDC issuer
+(`OAUTH2_PROXY_OIDC_ISSUER_URL`), and the OpenShift connector callback to that
+Dex endpoint, while browser login (`/idp/auth`) and OAuth2 callbacks stay on the
+primary UI endpoint. For each additional FQDN it only:
 
 - adds a Dex oauth2-proxy client redirect URI (`https://<fqdn>/oauth2/callback`)
 - adds the host to the oauth2-proxy whitelist

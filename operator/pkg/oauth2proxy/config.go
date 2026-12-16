@@ -77,27 +77,50 @@ func WithProvider() customization.ContainerOption {
 
 // --- OIDC URL Configuration ---
 
-// WithOIDCURLs configures the external-facing OIDC URLs based on the endpoint URL.
-// These URLs are used by browsers to interact with the OIDC flow.
+// WithOIDCIssuerURL configures the expected OIDC token issuer URL.
+// This must match the Dex ConfigMap issuer (which follows dex.config.hostname
+// when set) so oauth2-proxy accepts both browser ID tokens and CLI Bearer JWTs.
+func WithOIDCIssuerURL(dexEndpoint *url.URL) customization.ContainerOption {
+	return customization.WithEnv(
+		corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: dexEndpoint.JoinPath("/idp/").String()},
+	)
+}
+
+// WithLoginURL configures the browser-facing OIDC authorization URL.
+// It stays on the primary UI endpoint, where Caddy proxies /idp/* to Dex.
+func WithLoginURL(uiEndpoint *url.URL) customization.ContainerOption {
+	return customization.WithEnv(
+		corev1.EnvVar{Name: "OAUTH2_PROXY_LOGIN_URL", Value: uiEndpoint.JoinPath("/idp/auth").String()},
+	)
+}
+
+// WithRedirectURL configures the oauth2-proxy callback URL on the UI endpoint.
 // When relativeRedirect is true, OAUTH2_PROXY_REDIRECT_URL is set to the path-only
 // callback and reverse-proxy mode is enabled so the callback host follows the
 // request Host header (required when serving the UI on additional FQDNs).
-func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.ContainerOption {
-	env := []corev1.EnvVar{
-		{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: endpoint.JoinPath("/idp/").String()},
-		{Name: "OAUTH2_PROXY_LOGIN_URL", Value: endpoint.JoinPath("/idp/auth").String()},
-	}
+func WithRedirectURL(uiEndpoint *url.URL, relativeRedirect bool) customization.ContainerOption {
 	if relativeRedirect {
-		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: "/oauth2/callback"},
-			{Name: "OAUTH2_PROXY_REVERSE_PROXY", Value: "true"},
-		}, env...)
-	} else {
-		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: endpoint.JoinPath("/oauth2/callback").String()},
-		}, env...)
+		return customization.WithEnv(
+			corev1.EnvVar{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: "/oauth2/callback"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_REVERSE_PROXY", Value: "true"},
+		)
 	}
-	return customization.WithEnv(env...)
+	return customization.WithEnv(
+		corev1.EnvVar{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: uiEndpoint.JoinPath("/oauth2/callback").String()},
+	)
+}
+
+// WithOIDCURLs configures all external-facing OIDC URLs from a single endpoint.
+// Use WithOIDCIssuerURL, WithLoginURL, and WithRedirectURL when the Dex issuer
+// host differs from the UI host.
+//
+// Deprecated: Use WithOIDCIssuerURL, WithLoginURL, and WithRedirectURL instead.
+func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.ContainerOption {
+	return func(c *corev1.Container, ctx customization.DeploymentContext) {
+		WithRedirectURL(endpoint, relativeRedirect)(c, ctx)
+		WithOIDCIssuerURL(endpoint)(c, ctx)
+		WithLoginURL(endpoint)(c, ctx)
+	}
 }
 
 // WithInternalDexURLs configures the internal URLs for direct Dex communication.
