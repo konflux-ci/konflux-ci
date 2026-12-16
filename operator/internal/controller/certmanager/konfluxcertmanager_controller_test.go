@@ -1179,6 +1179,64 @@ var _ = Describe("KonfluxCertManager Controller", Ordered, func() {
 			Expect(bundleCond).NotTo(BeNil())
 			Expect(bundleCond.Status).To(Equal(metav1.ConditionFalse))
 			Expect(bundleCond.Reason).To(Equal(condition.ReasonBundleNotDistributed))
+
+			readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+			Expect(readyCond).NotTo(BeNil())
+			Expect(readyCond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(readyCond.Reason).To(Equal(condition.ReasonBundleNotDistributed))
+			Expect(readyCond.Message).To(Equal(bundleCond.Message))
+		})
+
+		It("should keep Ready True when distributeClusterCABundle is disabled", func() {
+			s := runtime.NewScheme()
+			Expect(konfluxv1alpha1.AddToScheme(s)).To(Succeed())
+			Expect(appsv1.AddToScheme(s)).To(Succeed())
+			Expect(corev1.AddToScheme(s)).To(Succeed())
+
+			disabled := false
+			cm := &konfluxv1alpha1.KonfluxCertManager{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       CRName,
+					UID:        "test-uid",
+					Generation: 1,
+				},
+				Spec: konfluxv1alpha1.KonfluxCertManagerSpec{
+					CreateClusterIssuer:       &disabled,
+					DistributeClusterCABundle: &disabled,
+				},
+			}
+
+			cl := fake.NewClientBuilder().
+				WithScheme(s).
+				WithStatusSubresource(cm).
+				WithObjects(cm).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(_ context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+						return nil
+					},
+				}).
+				Build()
+
+			r := &KonfluxCertManagerReconciler{
+				Client:      cl,
+				Scheme:      s,
+				ObjectStore: objectStore,
+			}
+
+			result, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: CRName}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+
+			updated := &konfluxv1alpha1.KonfluxCertManager{}
+			Expect(cl.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+			bundleCond := meta.FindStatusCondition(updated.Status.Conditions, constant.ConditionTypeClusterCABundleDistributed)
+			Expect(bundleCond).NotTo(BeNil())
+			Expect(bundleCond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(bundleCond.Reason).To(Equal(condition.ReasonBundleDistributionDisabled))
+
+			readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+			Expect(readyCond).NotTo(BeNil())
+			Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
 		})
 	})
 })
