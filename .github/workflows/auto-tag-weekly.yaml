@@ -62,6 +62,7 @@ jobs:
     needs: get-branches
     if: needs.get-branches.outputs.branches == '[]'
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
@@ -89,6 +90,7 @@ jobs:
     env:
       BRANCH: ${{ matrix.branch }}
     permissions:
+      actions: read
       contents: write
       issues: write
     strategy:
