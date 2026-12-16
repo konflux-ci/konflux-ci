@@ -225,6 +225,7 @@ func TestIngressSpecValidationPatterns(t *testing.T) {
 			"results.example\nbad",
 			"results.example\"x",
 			"-leading.example.com",
+			"results-.example.com",
 			"example.com:",
 			"results.example.com..",
 		} {

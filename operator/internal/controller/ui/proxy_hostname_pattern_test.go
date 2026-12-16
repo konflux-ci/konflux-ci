@@ -49,6 +49,11 @@ func TestGenerateProxyConfigRejectsInvalidProxyHostnames(t *testing.T) {
 			value:    "-results.example.com",
 		},
 		{
+			name:     "label ending with a hyphen",
+			variable: "TEKTON_RESULTS_HOSTNAME",
+			value:    "results-.example.com",
+		},
+		{
 			name:     "label longer than 63 characters",
 			variable: "TEKTON_RESULTS_HOSTNAME",
 			value:    strings.Repeat("a", 64) + ".example.com",
