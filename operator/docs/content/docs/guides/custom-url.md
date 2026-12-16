@@ -77,17 +77,20 @@ spec:
 ```
 
 The operator keeps a single primary UI endpoint (from `fqdn` / `hostname`) for the
-managed Ingress, ConsoleLink, oauth2-proxy login URL (`/idp/auth`), and
-oauth2-proxy callback host. When `spec.dex.config.hostname` (and optional `port`)
-is set, it moves the Dex ConfigMap issuer, the oauth2-proxy expected OIDC issuer
-(`OAUTH2_PROXY_OIDC_ISSUER_URL`), and the OpenShift connector callback to that
-Dex endpoint, while browser login (`/idp/auth`) and OAuth2 callbacks stay on the
-primary UI endpoint. For each additional FQDN it only:
+managed Ingress, ConsoleLink, and browser-facing OAuth2 login URL (`/idp/auth`).
 
-- adds a Dex oauth2-proxy client redirect URI (`https://<fqdn>/oauth2/callback`)
-- adds the host to the oauth2-proxy whitelist
-- switches oauth2-proxy to a relative `/oauth2/callback` redirect with
-  reverse-proxy mode so the OAuth callback returns to the hostname the user accessed
+- **OAuth2 callbacks:** without additional FQDNs, oauth2-proxy uses the primary
+  UI callback (`https://<primary-ui-host>/oauth2/callback`). When
+  `additionalFQDNs` are set, the operator adds a Dex oauth2-proxy client redirect
+  URI (`https://<fqdn>/oauth2/callback`) and whitelist entry for each alias, and
+  switches oauth2-proxy to a relative `/oauth2/callback` redirect with
+  reverse-proxy mode so the callback host follows the request host and the
+  browser returns to the hostname it originally accessed.
+- **Dex hostname override:** when `spec.dex.config.hostname` (and optional
+  `port`) is set, the Dex ConfigMap issuer, `OAUTH2_PROXY_OIDC_ISSUER_URL`, and
+  the OpenShift connector callback use that effective Dex endpoint. Browser
+  login (`/idp/auth`) remains on the primary UI endpoint, and OAuth2 callback
+  behavior remains governed by the UI endpoint and configured aliases.
 
 An alias written as `host:443` is registered as `https://host/oauth2/callback`
 (default HTTPS port stripped). Users who open the UI on an alias are redirected to
