@@ -393,15 +393,15 @@ data:
     - name: fbc-builder
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-fbc-builder@sha256:12f16a4a48281dc68c6762473108259520468aeee810ef1573df9f047f407d05
     - name: docker-build
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:416dcd6e6627a8d0724521bfb485de72798be7a38a046841b90819472ca09e07
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:1ee47d84aa7b5bf92d04a15065188147fab40a0b3b64f911e2eb5ebd7e90a62f
     - name: docker-build-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:acae82859a049ab21dee407f70a43b270de764168b09ebff5b14eb43a84e7b5a
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:6e563a7dc9708cc43fde0d916b44944219cdfee054ba041dee30c6d3d234aaf9
     - name: tekton-bundle-builder
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:925c961d336ec43fbb9a36b6aefa78524f5a3f83d3a483af20bfb624aeccb7f2
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:c04e1af10968a49c6b36e96bf8f31c9118d7b408869ec76a68332120ff898c3c
     - name: tekton-bundle-builder-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:8ff83ea50551304590ea1b961d11db07fcebfa0a143d96fff58831c1e1e90461
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:9500890b02d43621a4e69ddef217da441de7b968748263ff518dc06d416e029b
     - name: docker-build-oci-ta-min
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:21c053a8a9428f70c98cda68750fc75dcb9abdabde38e5088a196618fa0cee87
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:5bf91b7d2909cbeb990fadff8e934d73d9d057cae9ee24ab635b4bedef9677d5
       description: minimal version of the docker-build-oci-ta pipeline, which requires less compute resources. In addition, it doesn't contain tasks which require user provided secrets.
 kind: ConfigMap
 metadata:

@@ -61,7 +61,7 @@ spec:
         optional: true
   steps:
     - name: send-github-event
-      image: quay.io/konflux-ci/release-service-utils:latest@sha256:6acdd0b91be50055e77e7d66724a598bae3ae991922ac3e4843d96d66a06c791
+      image: quay.io/konflux-ci/release-service-utils:latest@sha256:e455e68ec4ed6b9d4f2812f115740b782410344ca40297e2ebdadd037f8957f2
       volumeMounts:
         - name: github-token
           mountPath: "/etc/secrets/token"

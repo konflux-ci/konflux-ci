@@ -2397,7 +2397,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 		})
 
 		// createUI creates the KonfluxUI CR and registers DeferCleanup for it and leftover secrets.
-		createUI := func(ctx context.Context) *konfluxv1alpha1.KonfluxUI {
+		createUI := func(ctx context.Context) {
 			ui := &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
 			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
 			DeferCleanup(func(ctx context.Context) {
@@ -2406,7 +2406,6 @@ var _ = Describe("KonfluxUI Controller", func() {
 					_ = k8sClient.Delete(ctx, &s) //nolint:gosec
 				}
 			})
-			return ui
 		}
 
 		// createBridgeCR creates a KonfluxSegmentBridge CR and registers DeferCleanup for it.
@@ -2834,11 +2833,11 @@ var _ = Describe("KonfluxUI Controller", func() {
 		}
 		metricsReaderCRName := "konflux-ui-proxy-metrics-reader"
 
-		getServiceMonitor := func(ctx context.Context) (*unstructured.Unstructured, error) {
+		getServiceMonitor := func(ctx context.Context) error {
 			sm := &unstructured.Unstructured{}
 			sm.SetGroupVersionKind(serviceMonitorGVK)
 			err := k8sClient.Get(ctx, serviceMonitorNN, sm)
-			return sm, err
+			return err
 		}
 
 		cleanupMetricsResources := func(ctx context.Context) {
@@ -2867,7 +2866,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			})
 
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(err).NotTo(HaveOccurred())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -2898,7 +2897,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			waitForReconcile(ctx)
 
 			Consistently(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
