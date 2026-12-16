@@ -93,6 +93,7 @@ jobs:
     needs: [e2e-ocp420-x86, e2e-ocp420-arm64, promote-release]
     if: ${{ failure() && !inputs.dry_run }}
     permissions:
+      actions: read
       contents: read
       issues: write
     steps:
