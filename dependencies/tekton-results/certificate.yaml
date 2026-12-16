@@ -1,0 +1,22 @@
+# Serving certificate for Tekton Results on Kind / non-OpenShift.
+# The Tekton Operator otherwise mints a self-signed non-CA leaf in
+# tekton-results-tls, which the UI proxy cannot use as caBundleSecretRef.
+# Issue from konflux-issuer so Kind CI can point
+# proxy.tektonResults.caBundleSecretRef at cert-manager/konflux-ca-secret.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: tekton-results-api
+  namespace: tekton-pipelines
+spec:
+  dnsNames:
+    - tekton-results-api-service.tekton-pipelines.svc
+    - tekton-results-api-service.tekton-pipelines.svc.cluster.local
+  # Pinned below konflux-ca renewBefore (4380h); ca.crt is not refreshed when the CA renews.
+  duration: 2160h
+  renewBefore: 720h
+  issuerRef:
+    kind: ClusterIssuer
+    name: konflux-issuer
+    group: cert-manager.io
+  secretName: tekton-results-tls
