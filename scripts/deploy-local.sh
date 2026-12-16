@@ -383,6 +383,9 @@ case "${INSTALL_METHOD}" in
 
         echo "Deploying operator..."
         make deploy IMG="${OPERATOR_IMG}"
+
+        # Reset kustomization changes to avoid leaving modified files
+        git checkout config/manager/kustomization.yaml 2>/dev/null || true
         cd "${REPO_ROOT}"
         ;;
 
