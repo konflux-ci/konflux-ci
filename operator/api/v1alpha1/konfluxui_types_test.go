@@ -19,6 +19,7 @@ package v1alpha1
 import (
 	"maps"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -228,6 +229,10 @@ func TestIngressSpecValidationPatterns(t *testing.T) {
 			"results-.example.com",
 			"example.com:",
 			"results.example.com..",
+			"results..example.com",
+			strings.Repeat("a", 64) + ".example.com",
+			"results.example.com:0",
+			"results.example.com:99999",
 		} {
 			g.Expect(proxyBackendHostnamePattern.MatchString(value)).To(gomega.BeFalse(), "hostname %q", value)
 		}
