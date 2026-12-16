@@ -3683,6 +3683,10 @@ spec:
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?\/[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                       type: object
+                    safeToRetry:
+                      description: SafeToRetry indicates whether this managed pipeline
+                        attempt is safe to retry
+                      type: boolean
                     startTime:
                       description: StartTime is the time when the managed pipeline
                         attempt started
@@ -4959,7 +4963,7 @@ spec:
               key: token
               name: release-service-github-token
               optional: true
-        image: quay.io/konflux-ci/release-service:30fdf255f1f8dc95e9f980566214721d52ccd036
+        image: quay.io/konflux-ci/release-service:074c2b073b8882ffebf0b944419b8f06be6c5fed
         livenessProbe:
           httpGet:
             path: /healthz
