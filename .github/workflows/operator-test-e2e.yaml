@@ -455,6 +455,8 @@ jobs:
           MY_GITHUB_ORG: ${{ secrets.GH_ORG }}
           E2E_APPLICATIONS_NAMESPACE: default-tenant
           E2E_DEPLOY_TEST_RESOURCES: "true"
+          # Needs a live UI reconciler (GHA keeps the operator up; Tekton Kind does not).
+          KONFLUX_PROXY_TEST_KUBEARCHIVE_CA: "true"
         run: |
           ./test/e2e/run-e2e.sh \
             -ginkgo.github-output \
