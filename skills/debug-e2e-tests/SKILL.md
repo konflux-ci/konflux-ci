@@ -347,7 +347,7 @@ wrong image content, unexpected data in pipeline results, one arch passes
 while the other fails, or tests that break only when CI is busy.
 
 **Fix:** ensure every concurrent job uses unique external resource names. See
-`operator/hack/setup-release.sh` `--image-name-prefix` (`-I`) for an example.
+`operator/upstream-kustomizations/cli/setup-release.sh` `--image-name-prefix` (`-I`) for an example.
 
 ### Output Format
 
