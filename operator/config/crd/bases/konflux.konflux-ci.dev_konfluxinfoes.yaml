@@ -62,6 +62,7 @@ spec:
                         endTime:
                           description: EndTime is the end time in HH:mm format (required
                             if date fields are set)
+                          pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                           type: string
                         month:
                           description: Month is the month (1-12)
@@ -71,6 +72,7 @@ spec:
                         startTime:
                           description: StartTime is the start time in HH:mm format
                             (required if date fields are set)
+                          pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                           type: string
                         summary:
                           description: Summary is the banner text (5-500 chars, supports
@@ -91,11 +93,22 @@ spec:
                           type: string
                         year:
                           description: Year is the year for one-time banners
+                          maximum: 9999
+                          minimum: 1970
                           type: integer
                       required:
                       - summary
                       - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: startTime and endTime are required when year, month,
+                          dayOfWeek or dayOfMonth is set
+                        rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                          ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime)
+                          && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime)
+                          > 0)'
+                      - message: dayOfMonth is required when year or month is set
+                        rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
                     type: array
                 type: object
               bannerOverride:
@@ -116,6 +129,7 @@ spec:
                   endTime:
                     description: EndTime is the end time in HH:mm format (required
                       if date fields are set)
+                    pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                     type: string
                   month:
                     description: Month is the month (1-12)
@@ -125,6 +139,7 @@ spec:
                   startTime:
                     description: StartTime is the start time in HH:mm format (required
                       if date fields are set)
+                    pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                     type: string
                   summary:
                     description: Summary is the banner text (5-500 chars, supports
@@ -145,11 +160,22 @@ spec:
                     type: string
                   year:
                     description: Year is the year for one-time banners
+                    maximum: 9999
+                    minimum: 1970
                     type: integer
                 required:
                 - summary
                 - type
                 type: object
+                x-kubernetes-validations:
+                - message: startTime and endTime are required when year, month, dayOfWeek
+                    or dayOfMonth is set
+                  rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                    ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime)
+                    && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime)
+                    > 0)'
+                - message: dayOfMonth is required when year or month is set
+                  rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
               clusterConfig:
                 description: |-
                   ClusterConfig defines cluster-wide key-value configuration.

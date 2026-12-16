@@ -26,7 +26,7 @@ import (
 
 // taskNames lists pipeline tasks whose Tekton results are validated for default (docker) builds.
 // docker-build-oci-ta-min and related pipelines use tpa-scan instead of the former clair-scan task.
-var taskNames = []string{"tpa-scan", "clamav-scan", "deprecated-base-image-check", "validate-fbc"}
+var taskNames = []string{"tpa-scan", "clamav-scan", "deprecated-base-image-check", "sast-crypto-scan", "validate-fbc"}
 
 // tasksGatedBySkipChecks are pipeline tasks that run only when params.skip-checks is "false".
 // When skip-checks is "true", Tekton skips them and they have no TaskRun in ChildReferences.
@@ -34,6 +34,7 @@ var tasksGatedBySkipChecks = map[string]bool{
 	"tpa-scan":                    true,
 	"clamav-scan":                 true,
 	"deprecated-base-image-check": true,
+	"sast-crypto-scan":            true,
 }
 
 type TestOutput struct {
@@ -98,7 +99,7 @@ func ValidateBuildPipelineTestResults(pipelineRun *pipeline.PipelineRun, c crcli
 		if !isFBCBuild && taskName == "validate-fbc" {
 			continue
 		}
-		if isFBCBuild && (taskName == "tpa-scan" || taskName == "clamav-scan") {
+		if isFBCBuild && (taskName == "tpa-scan" || taskName == "clamav-scan" || taskName == "sast-crypto-scan") {
 			continue
 		}
 		// When skip-checks is true, Tekton skips the check tasks; they have no TaskRun. Skip validating them.

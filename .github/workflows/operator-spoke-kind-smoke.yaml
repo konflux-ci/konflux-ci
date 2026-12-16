@@ -40,7 +40,7 @@ jobs:
       # renovate: datasource=github-releases depName=kubernetes-sigs/kind
       KIND_VERSION: "0.33.0"
       # renovate: datasource=github-releases depName=kubernetes/kubernetes
-      KUBECTL_VERSION: "1.37.3"
+      KUBECTL_VERSION: "1.37.4"
       KIND_EXPERIMENTAL_PROVIDER: podman
       CLUSTER_NAME: konflux-spoke-smoke
       OPERATOR_IMAGE: localhost/konflux-operator:local

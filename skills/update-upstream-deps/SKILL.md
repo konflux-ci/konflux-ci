@@ -26,27 +26,9 @@ Other components (cli, ui, registry, namespace-lister, etc.) have local-only con
 
 ## Update Methods
 
-### Automated (weekly)
+### Automated
 
-`.github/workflows/update-upstream-manifests.yaml` runs weekly on Mondays at 02:00 UTC; use `workflow_dispatch` for an on-demand run.
-
-Renovate also proposes ref/tag bumps via `renovate.json`. MintMaker/Renovate pin-only PRs may spawn a manifest companion PR — see [companion-pr-review](../companion-pr-review/SKILL.md) for review/skip rules (agents); see `CONTRIBUTING.md` for maintainer merge guidance.
-
-### Single Component (local)
-
-Requires: `gh` CLI authenticated, `kustomize`
-
-```bash
-./operator/pkg/manifests/process-component.sh build-service "$(pwd)"
-```
-
-In local mode: updates refs, rebuilds manifests, extracts envtest CRDs, reports changes.
-
-### All Components
-
-```bash
-./operator/pkg/manifests/process-all-components.sh "$(pwd)"
-```
+Renovate proposes ref/tag bumps via `renovate.json`. MintMaker/Renovate pin-only PRs may spawn a manifest companion PR — see [companion-pr-review](../companion-pr-review/SKILL.md) for review/skip rules (agents); see `CONTRIBUTING.md` for maintainer merge guidance.
 
 ### Manual
 
@@ -64,9 +46,7 @@ In local mode: updates refs, rebuilds manifests, extracts envtest CRDs, reports 
 
 | Script | Purpose |
 |--------|---------|
-| `operator/pkg/manifests/update-upstream-refs.sh` | Resolves latest SHA |
-| `operator/pkg/manifests/process-component.sh` | Single component update |
-| `operator/pkg/manifests/process-all-components.sh` | All components |
+| `operator/pkg/manifests/rebuild-upstream-manifests.sh` | Rebuilds all embedded manifests and envtest CRDs |
 
 ## Regenerating Manifests After Source Changes
 
@@ -84,8 +64,6 @@ kustomize build operator/upstream-kustomizations/<component> \
 ```bash
 ./operator/pkg/manifests/rebuild-upstream-manifests.sh "$(pwd)"
 ```
-
-> **Note:** `process-component.sh` also runs `update-upstream-refs.sh` before building, which may overwrite manual edits to kustomization files. Use the raw `kustomize build` command above when you only need to regenerate manifests after a local edit.
 
 The CI check **`verify-manifests-in-sync`** will fail if rendered manifests are out of sync with their source kustomizations.
 

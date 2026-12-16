@@ -13,13 +13,13 @@ configMapGenerator:
   - generate-proxy-config.sh
   name: proxy-generate-config
 images:
-- digest: sha256:d30516a06718599573a0a34ae31c8a26761b419107964bd6ffc2582739898316
+- digest: sha256:b8bfad9de747c3c91f69e4dd71c93e3acddb86779efe85820be313f24e7633ba
   name: quay.io/konflux-ci/konflux-ui
   newName: quay.io/konflux-ci/konflux-ui
-- digest: sha256:408d1a3eb5f476a90c9a155449809a717c35c9ba0962126abcd67d7f8df57717
+- digest: sha256:a7752456ad4accb0fa247269df48fc162c5b4273e42d5bf854ad42f540688353
   name: registry.access.redhat.com/hi/oauth2-proxy
   newName: registry.access.redhat.com/hi/oauth2-proxy
-- digest: sha256:147e7f88b873e77588bac634a76c89c9ea49df7de0c6190cadb6b1c5343bc622
+- digest: sha256:eb196e6aa9e9f742fead829abf6dbd81fac0a5104820d076f2c49c7359d1b125
   name: quay.io/konflux-ci/reverse-proxy
   newName: quay.io/konflux-ci/reverse-proxy
 kind: Kustomization
