@@ -25,15 +25,12 @@ on:
 
 env:
   # renovate: datasource=github-releases depName=gohugoio/hugo
-  HUGO_VERSION: "0.171.1"
+  HUGO_VERSION: "0.172.2"
   # renovate: datasource=github-releases depName=sass/dart-sass
-  DART_SASS_VERSION: "1.108.2"
+  DART_SASS_VERSION: "1.109.0"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-  issues: write
 
 concurrency:
   group: "pages"
@@ -44,6 +41,8 @@ jobs:
   build-docs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -105,6 +104,9 @@ jobs:
   build:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read  # actions/configure-pages reads the Pages site config
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
@@ -168,6 +170,10 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
@@ -181,6 +187,9 @@ jobs:
       github.ref == 'refs/heads/main' &&
       (needs.build.result == 'failure' || needs.deploy.result == 'failure')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 

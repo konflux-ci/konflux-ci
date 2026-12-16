@@ -61,7 +61,6 @@ Examples:
   # Full customization
   $(basename "$0") -t my-tenant -m my-managed -a my-app -c comp1 -c comp2
 EOF
-    exit 1
 }
 
 # Wait for an ImageRepository to reach "ready" state
@@ -97,7 +96,7 @@ RELEASE_NAME="local-release"
 # Must be a valid Kubernetes label value (no '@'; use '.' for email-like values).
 RELEASE_AUTHOR="konflux-ci.noreply"
 # renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog currentValue=development
-CATALOG_REVISION="4071b3000cd3730420a1ef142864ade2313ee454"
+CATALOG_REVISION="beec121da3dfbc51e11bf39be7f722edaca847b4"
 IMAGE_NAME_PREFIX=""
 COMPONENTS=()
 
@@ -149,10 +148,12 @@ while [[ $# -gt 0 ]]; do
             ;;
         -h|--help)
             usage
+            exit 0
             ;;
         *)
-            echo "Unknown option: $1"
-            usage
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
             ;;
     esac
 done

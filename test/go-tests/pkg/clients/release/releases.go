@@ -193,11 +193,11 @@ func (r *Controller) WaitForReleasePipelineToGetStarted(release *releaseApi.Rele
 	err := wait.PollUntilContextTimeout(context.Background(), time.Second*2, time.Minute*5, true, func(ctx context.Context) (done bool, err error) {
 		releasePipelinerun, err = r.GetPipelineRunInNamespace(managedNamespace, release.GetName(), release.GetNamespace())
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("PipelineRun has not been created yet for release %s/%s", release.GetNamespace(), release.GetName())
+			ginkgo.GinkgoWriter.Printf("PipelineRun has not been created yet for release %s/%s\n", release.GetNamespace(), release.GetName())
 			return false, nil
 		}
 		if !releasePipelinerun.HasStarted() {
-			ginkgo.GinkgoWriter.Println("pipelinerun %s/%s hasn't started yet", releasePipelinerun.GetNamespace(), releasePipelinerun.GetName())
+			ginkgo.GinkgoWriter.Printf("pipelinerun %s/%s hasn't started yet\n", releasePipelinerun.GetNamespace(), releasePipelinerun.GetName())
 			return false, nil
 		}
 		return true, nil
@@ -212,7 +212,7 @@ func (r *Controller) WaitForReleasePipelineToBeFinished(release *releaseApi.Rele
 	return wait.PollUntilContextTimeout(context.Background(), constants.PipelineRunPollingInterval, 30*time.Minute, true, func(ctx context.Context) (done bool, err error) {
 		pipelineRun, err := r.GetPipelineRunInNamespace(managedNamespace, release.GetName(), release.GetNamespace())
 		if err != nil {
-			ginkgo.GinkgoWriter.Println("PipelineRun has not been created yet for release %s/%s", release.GetNamespace(), release.GetName())
+			ginkgo.GinkgoWriter.Printf("PipelineRun has not been created yet for release %s/%s\n", release.GetNamespace(), release.GetName())
 			return false, nil
 		}
 		for _, condition := range pipelineRun.Status.Conditions {
