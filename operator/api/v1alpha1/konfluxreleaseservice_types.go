@@ -119,11 +119,19 @@ type TimeoutMitigation struct {
 	Task *TimeoutAdjustment `json:"task,omitempty"`
 }
 
+// release-service parses Increment and MaxTimeout with Go's time.ParseDuration,
+// and a value it cannot parse makes the whole ReleaseServiceConfig unreadable to
+// it. The patterns accept exactly what time.ParseDuration accepts.
+
 // TimeoutAdjustment defines how to adjust a timeout on each retry.
 type TimeoutAdjustment struct {
-	// Increment is the duration to add to the timeout on each retry.
+	// Increment is the duration to add to the timeout on each retry,
+	// as a Go duration such as "30m" or "1h30m".
+	// +kubebuilder:validation:Pattern=`^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$`
 	Increment string `json:"increment"`
-	// MaxTimeout is the maximum time allowed across retries.
+	// MaxTimeout is the maximum time allowed across retries,
+	// as a Go duration such as "12h".
+	// +kubebuilder:validation:Pattern=`^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$`
 	// +optional
 	MaxTimeout string `json:"maxTimeout,omitempty"`
 }
