@@ -77,21 +77,19 @@ func TestGenerateProxyConfigRejectsInvalidProxyHostnames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			templates := filepath.Join(root, "templates")
 			snippets := filepath.Join(root, "snippets")
 			staticDir := filepath.Join(root, "static")
 			binDir := filepath.Join(root, "bin")
-			for _, dir := range []string{templates, snippets, staticDir, binDir} {
+			for _, dir := range []string{snippets, staticDir, binDir} {
 				if err := os.MkdirAll(dir, 0o755); err != nil {
 					t.Fatalf("creating %s: %v", dir, err)
 				}
 			}
-			copyProxyTemplates(t, scriptDir, templates)
 			writeGetentStub(t, binDir)
 
 			env := []string{
 				"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-				"TEMPLATES_DIR=" + templates,
+				"TEMPLATES_DIR=" + scriptDir,
 				"SNIPPETS_DIR=" + snippets,
 				"STATIC_DIR=" + staticDir,
 				"SERVICE_CA_PATH=" + filepath.Join(root, "missing-service-ca.crt"),
@@ -116,26 +114,6 @@ func TestGenerateProxyConfigRejectsInvalidProxyHostnames(t *testing.T) {
 				t.Fatalf("output echoes the rejected value: %s", out)
 			}
 		})
-	}
-}
-
-func copyProxyTemplates(t *testing.T, scriptDir, dest string) {
-	t.Helper()
-	entries, err := os.ReadDir(scriptDir)
-	if err != nil {
-		t.Fatalf("reading %s: %v", scriptDir, err)
-	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".caddy") {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(scriptDir, entry.Name()))
-		if err != nil {
-			t.Fatalf("reading %s: %v", entry.Name(), err)
-		}
-		if err := os.WriteFile(filepath.Join(dest, entry.Name()), content, 0o644); err != nil {
-			t.Fatalf("writing %s: %v", entry.Name(), err)
-		}
 	}
 }
 
