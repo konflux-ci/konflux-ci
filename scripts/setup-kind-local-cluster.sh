@@ -61,8 +61,8 @@ add_image_cache_to_kind_config() {
   - hostPath: ${cache_dir}
     containerPath: /var/lib/containerd
 EOF
-        sed -i "/extraMounts:/r ${entry}" "${config_file}"
-        rm -f "${entry}"
+        sed -i.bak "/extraMounts:/r ${entry}" "${config_file}"
+        rm -f "${config_file}.bak" "${entry}"
     else
         # No extraMounts yet – append the section to the node definition
         cat >> "${config_file}" <<EOF
