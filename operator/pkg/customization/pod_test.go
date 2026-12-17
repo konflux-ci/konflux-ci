@@ -2425,3 +2425,76 @@ func TestValidateCronJobContainer(t *testing.T) {
 		g.Expect(ValidateCronJobContainer(makeCronJob(), "worker")).To(gomega.MatchError(gomega.ContainSubstring("worker")))
 	})
 }
+
+func TestWithPodTemplateAnnotation(t *testing.T) {
+	makeDeployment := func(annotations map[string]string) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-deploy"},
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Annotations: annotations},
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{Name: "app", Image: "app:v1"}},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("sets new annotation and preserves existing ones", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		dep := makeDeployment(map[string]string{"existing": "keep"})
+		p := NewPodOverlay(WithPodTemplateAnnotation("example.com/hash", "abc123"))
+
+		g.Expect(p.ApplyToDeployment(dep)).To(gomega.Succeed())
+		g.Expect(dep.Spec.Template.Annotations).To(gomega.Equal(map[string]string{
+			"existing":         "keep",
+			"example.com/hash": "abc123",
+		}))
+	})
+
+	t.Run("initializes nil annotations map when setting an annotation", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		dep := makeDeployment(nil)
+		p := NewPodOverlay(WithPodTemplateAnnotation("example.com/hash", "abc123"))
+
+		g.Expect(p.ApplyToDeployment(dep)).To(gomega.Succeed())
+		g.Expect(dep.Spec.Template.Annotations).To(gomega.Equal(map[string]string{
+			"example.com/hash": "abc123",
+		}))
+	})
+
+	t.Run("empty value removes existing annotation and preserves others", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		dep := makeDeployment(map[string]string{
+			"example.com/hash": "stale",
+			"existing":         "keep",
+		})
+		p := NewPodOverlay(WithPodTemplateAnnotation("example.com/hash", ""))
+
+		g.Expect(p.ApplyToDeployment(dep)).To(gomega.Succeed())
+		g.Expect(dep.Spec.Template.Annotations).To(gomega.Equal(map[string]string{
+			"existing": "keep",
+		}))
+	})
+
+	t.Run("empty value on nil annotations map is a no-op", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		dep := makeDeployment(nil)
+		p := NewPodOverlay(WithPodTemplateAnnotation("example.com/hash", ""))
+
+		g.Expect(p.ApplyToDeployment(dep)).To(gomega.Succeed())
+		g.Expect(dep.Spec.Template.Annotations).To(gomega.BeNil())
+	})
+
+	t.Run("no annotation option leaves base annotations unchanged", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		dep := makeDeployment(map[string]string{"existing": "keep"})
+		p := NewPodOverlay()
+
+		g.Expect(p.ApplyToDeployment(dep)).To(gomega.Succeed())
+		g.Expect(dep.Spec.Template.Annotations).To(gomega.Equal(map[string]string{
+			"existing": "keep",
+		}))
+	})
+}
