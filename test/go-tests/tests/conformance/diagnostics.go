@@ -16,8 +16,16 @@ import (
 	releaseApi "github.com/konflux-ci/release-service/api/v1alpha1"
 	tektonutils "github.com/konflux-ci/release-service/tekton/utils"
 	pipeline "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	authv1 "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/klog/v2"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -26,12 +34,23 @@ const (
 	collectDataGitHubFlakeMarker = "diagnostic: known-flake collect-data-github-api"
 	// collect-data logs the curl line and jq parse error back-to-back; ignore distant pairings.
 	collectDataGitHubAPIFlakeParseErrorWindow = 512
+
+	// Names used by build-service when provisioning per-component build PipelineRun SAs.
+	// See build-service EnsureBuildPipelineServiceAccount / ensureBuildPipelineServiceAccountBinding.
+	buildPipelineSAPrefix              = "build-pipeline-"
+	buildPipelineRunnerRoleBindingName = "konflux-pipelines-runner-bindings"
+	buildPipelineRunnerClusterRoleName = "appstudio-pipelines-runner"
+	appstudioPipelinesSCCName          = "appstudio-pipelines-scc"
+	pipelinesSCCName                   = "pipelines-scc"
 )
 
 // probedGitHubAPI tracks PipelineRuns for which the outbound GitHub probe already ran.
 // The release failure path is polled by Eventually; probing once avoids repeated
 // outbound calls and extra load on shared CI egress rate limits.
 var probedGitHubAPI sync.Map
+
+// probedBuildPipelineSCC tracks tenant namespaces already dumped for SCC/SA diagnostics.
+var probedBuildPipelineSCC sync.Map
 
 // collectDataGitHubAPIFlakeRe matches the unauthenticated GitHub commit lookup in
 // release-service-catalog collect-data when jq fails on a non-JSON response.
@@ -329,4 +348,179 @@ func probeGitHubCommitAPI(apiURL, label, token string) {
 		resp.Header.Get("X-Ratelimit-Resource"),
 		strings.TrimSpace(string(body)),
 	)
+}
+
+// logBuildPipelineSCCDiagnostics dumps tenant build-pipeline SA ↔ appstudio-pipelines-scc
+// wiring. Clone TaskRuns request runAsUser:0; without RoleBinding
+// konflux-pipelines-runner-bindings → ClusterRole appstudio-pipelines-runner (use SCC),
+// pods fail with PodAdmissionFailed. Logs once per namespace+component.
+func logBuildPipelineSCCDiagnostics(hub *framework.ControllerHub, componentName, namespace string, pr *pipeline.PipelineRun) {
+	if hub == nil || hub.CommonController == nil {
+		return
+	}
+	key := namespace + "/" + componentName
+	if _, loaded := probedBuildPipelineSCC.LoadOrStore(key, true); loaded {
+		return
+	}
+
+	expectedSA := buildPipelineServiceAccountName(componentName)
+	prSA := pipelineRunBuildServiceAccount(pr)
+	klog.Errorf("diagnostic: build-pipeline SCC probe component=%s/%s expectedSA=%q pipelineRunSA=%q pipelineRun=%q",
+		namespace, componentName, expectedSA, prSA, pipelineRunRef(pr))
+
+	saName := expectedSA
+	if prSA != "" {
+		saName = prSA
+	}
+
+	client := hub.CommonController.KubeRest()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	logServiceAccountPresence(ctx, client, namespace, saName)
+	logBuildPipelineRunnerRoleBinding(ctx, client, namespace, saName)
+	logBuildPipelineRunnerClusterRole(ctx, client)
+	logSCCSummary(ctx, hub, appstudioPipelinesSCCName)
+	logSCCSummary(ctx, hub, pipelinesSCCName)
+	logSCCUseAccess(ctx, client, namespace, saName, appstudioPipelinesSCCName)
+}
+
+func buildPipelineServiceAccountName(componentName string) string {
+	return buildPipelineSAPrefix + componentName
+}
+
+func pipelineRunRef(pr *pipeline.PipelineRun) string {
+	if pr == nil {
+		return ""
+	}
+	return pr.Namespace + "/" + pr.Name
+}
+
+// pipelineRunBuildServiceAccount returns the SA Tekton will use for TaskRuns.
+func pipelineRunBuildServiceAccount(pr *pipeline.PipelineRun) string {
+	if pr == nil {
+		return ""
+	}
+	return strings.TrimSpace(pr.Spec.TaskRunTemplate.ServiceAccountName)
+}
+
+func logServiceAccountPresence(ctx context.Context, client crclient.Client, namespace, saName string) {
+	sa := &corev1.ServiceAccount{}
+	err := client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: saName}, sa)
+	if apierrors.IsNotFound(err) {
+		klog.Errorf("diagnostic: ServiceAccount %s/%s: not found", namespace, saName)
+		return
+	}
+	if err != nil {
+		klog.Errorf("diagnostic: ServiceAccount %s/%s: get error: %v", namespace, saName, err)
+		return
+	}
+	klog.Errorf("diagnostic: ServiceAccount %s/%s exists uid=%s", namespace, saName, sa.UID)
+}
+
+func logBuildPipelineRunnerRoleBinding(ctx context.Context, client crclient.Client, namespace, saName string) {
+	rb := &rbacv1.RoleBinding{}
+	err := client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: buildPipelineRunnerRoleBindingName}, rb)
+	if apierrors.IsNotFound(err) {
+		klog.Errorf("diagnostic: RoleBinding %s/%s: not found (build-service should create it for appstudio-pipelines-runner)",
+			namespace, buildPipelineRunnerRoleBindingName)
+		return
+	}
+	if err != nil {
+		klog.Errorf("diagnostic: RoleBinding %s/%s: get error: %v", namespace, buildPipelineRunnerRoleBindingName, err)
+		return
+	}
+
+	subjects := make([]string, 0, len(rb.Subjects))
+	saBound := false
+	for _, s := range rb.Subjects {
+		subjects = append(subjects, fmt.Sprintf("%s:%s/%s", s.Kind, s.Namespace, s.Name))
+		if s.Kind == "ServiceAccount" && s.Name == saName && (s.Namespace == "" || s.Namespace == namespace) {
+			saBound = true
+		}
+	}
+	klog.Errorf("diagnostic: RoleBinding %s/%s roleRef=%s/%s subjects=%v containsSA=%v",
+		namespace, rb.Name, rb.RoleRef.Kind, rb.RoleRef.Name, subjects, saBound)
+}
+
+func logBuildPipelineRunnerClusterRole(ctx context.Context, client crclient.Client) {
+	cr := &rbacv1.ClusterRole{}
+	err := client.Get(ctx, types.NamespacedName{Name: buildPipelineRunnerClusterRoleName}, cr)
+	if apierrors.IsNotFound(err) {
+		klog.Errorf("diagnostic: ClusterRole %s: not found", buildPipelineRunnerClusterRoleName)
+		return
+	}
+	if err != nil {
+		klog.Errorf("diagnostic: ClusterRole %s: get error: %v", buildPipelineRunnerClusterRoleName, err)
+		return
+	}
+
+	var sccRules []string
+	for _, rule := range cr.Rules {
+		for _, res := range rule.Resources {
+			if res == "securitycontextconstraints" || strings.Contains(res, "securitycontextconstraints") {
+				sccRules = append(sccRules, fmt.Sprintf("verbs=%v resourceNames=%v", rule.Verbs, rule.ResourceNames))
+			}
+		}
+	}
+	if len(sccRules) == 0 {
+		klog.Errorf("diagnostic: ClusterRole %s: no securitycontextconstraints rules", buildPipelineRunnerClusterRoleName)
+		return
+	}
+	klog.Errorf("diagnostic: ClusterRole %s sccRules=%v", buildPipelineRunnerClusterRoleName, sccRules)
+}
+
+func logSCCSummary(ctx context.Context, hub *framework.ControllerHub, sccName string) {
+	dyn := hub.CommonController.DynamicClient()
+	if dyn == nil {
+		klog.Errorf("diagnostic: SCC %s: dynamic client unavailable", sccName)
+		return
+	}
+	gvr := schema.GroupVersionResource{
+		Group:    "security.openshift.io",
+		Version:  "v1",
+		Resource: "securitycontextconstraints",
+	}
+	obj, err := dyn.Resource(gvr).Get(ctx, sccName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		klog.Errorf("diagnostic: SCC %s: not found", sccName)
+		return
+	}
+	if err != nil {
+		klog.Errorf("diagnostic: SCC %s: get error: %v", sccName, err)
+		return
+	}
+
+	runAsType, _, _ := unstructured.NestedString(obj.Object, "runAsUser", "type")
+	seccomp, _, _ := unstructured.NestedStringSlice(obj.Object, "seccompProfiles")
+	users, _, _ := unstructured.NestedStringSlice(obj.Object, "users")
+	groups, _, _ := unstructured.NestedStringSlice(obj.Object, "groups")
+	priority, found, _ := unstructured.NestedInt64(obj.Object, "priority")
+	priorityStr := "nil"
+	if found {
+		priorityStr = fmt.Sprintf("%d", priority)
+	}
+	klog.Errorf("diagnostic: SCC %s runAsUser.type=%q seccompProfiles=%v priority=%s users=%v groups=%v",
+		sccName, runAsType, seccomp, priorityStr, users, groups)
+}
+
+func logSCCUseAccess(ctx context.Context, client crclient.Client, namespace, saName, sccName string) {
+	user := "system:serviceaccount:" + namespace + ":" + saName
+	sar := &authv1.SubjectAccessReview{
+		Spec: authv1.SubjectAccessReviewSpec{
+			User: user,
+			ResourceAttributes: &authv1.ResourceAttributes{
+				Verb:     "use",
+				Group:    "security.openshift.io",
+				Resource: "securitycontextconstraints",
+				Name:     sccName,
+			},
+		},
+	}
+	if err := client.Create(ctx, sar); err != nil {
+		klog.Errorf("diagnostic: SubjectAccessReview use scc/%s as %s: create error: %v", sccName, user, err)
+		return
+	}
+	klog.Errorf("diagnostic: SubjectAccessReview use scc/%s as %s: allowed=%v denied=%v reason=%q",
+		sccName, user, sar.Status.Allowed, sar.Status.Denied, sar.Status.Reason)
 }
