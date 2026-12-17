@@ -1,0 +1,14 @@
+---
+# Merge-patch fragment applied onto TektonConfig/config on each spoke.
+apiVersion: operator.tekton.dev/v1alpha1
+kind: TektonConfig
+metadata:
+  name: config
+spec:
+  kueue:
+    disabled: false
+    multi-cluster-disabled: false
+    multi-cluster-role: Spoke
+    fleet-manager: manual
+    config.yaml:
+      queueName: pipelines-queue

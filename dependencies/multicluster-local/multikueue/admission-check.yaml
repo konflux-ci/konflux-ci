@@ -1,0 +1,13 @@
+---
+# Hub AdmissionCheck that points at MultiKueueConfig/multikueue-spokes.
+# Applied as-is (no placeholders) after MultiKueueClusters are registered.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: AdmissionCheck
+metadata:
+  name: multikueue-spokes
+spec:
+  controllerName: kueue.x-k8s.io/multikueue
+  parameters:
+    apiGroup: kueue.x-k8s.io
+    kind: MultiKueueConfig
+    name: multikueue-spokes

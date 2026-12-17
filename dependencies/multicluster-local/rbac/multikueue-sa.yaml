@@ -1,0 +1,60 @@
+---
+# Scoped MultiKueue worker identity on each spoke.
+# The bootstrap script mints a bound token Secret and builds a kubeconfig for the hub.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: multikueue-sa
+  namespace: kueue-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: multikueue-sa-role
+rules:
+  # Required: hub Kueue integrations.frameworks includes batch/job, so MultiKueue
+  # probes jobs.batch before marking MultiKueueCluster Active.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs/status"]
+    verbs: ["get"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["workloads", "workloads/status"]
+    verbs: ["create", "delete", "get", "list", "watch", "update", "patch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "localqueues"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns/status"]
+    verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch", "create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: multikueue-sa-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: multikueue-sa-role
+subjects:
+  - kind: ServiceAccount
+    name: multikueue-sa
+    namespace: kueue-system
+---
+# Bound service-account token used to build the MultiKueue worker kubeconfig.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: multikueue-sa-token
+  namespace: kueue-system
+  annotations:
+    kubernetes.io/service-account.name: multikueue-sa
+type: kubernetes.io/service-account-token

@@ -1,7 +1,7 @@
 ---
 title: "Installing from OLM"
 linkTitle: "Installing from OLM"
-weight: 5
+weight: 6
 description: "Installing the Konflux Operator through the Operator Lifecycle Manager (OLM)."
 ---
 

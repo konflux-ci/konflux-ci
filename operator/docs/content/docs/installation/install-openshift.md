@@ -1,7 +1,7 @@
 ---
 title: "Installing on OpenShift"
 linkTitle: "Installing on OpenShift"
-weight: 2
+weight: 3
 description: "Deploying Konflux on an existing OpenShift cluster using the automated deployment script."
 ---
 

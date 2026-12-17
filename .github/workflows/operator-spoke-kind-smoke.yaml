@@ -1,3 +1,6 @@
+# Temporary: replaced spoke-only Kind smoke with MultiKueue hub+spoke bootstrap
+# for PRs that exercise scripts/deploy-multicluster-local.sh (#10551).
+# May revert to spoke-only readiness later.
 name: Operator Spoke Kind Smoke
 
 on:
@@ -15,7 +18,7 @@ jobs:
     name: Check for relevant changes
     runs-on: ubuntu-26.04-arm
     outputs:
-      operator: ${{ steps.changed-files.outputs.any_changed }}
+      run: ${{ steps.changed-files.outputs.any_changed }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -27,35 +30,54 @@ jobs:
         with:
           files: |
             operator/**
+            scripts/deploy-multicluster-local.sh
+            scripts/deploy-spoke-local.sh
+            scripts/deploy-local.sh
+            scripts/helpers/**
+            scripts/setup-kind-local-cluster.sh
             dependencies/cert-manager/**
+            dependencies/kueue/**
+            dependencies/multicluster-local/**
+            dependencies/tekton-operator/**
+            dependencies/tekton-config/**
             .github/workflows/operator-spoke-kind-smoke.yaml
 
-  spoke-kind-smoke:
-    name: Kind spoke readiness (ARM64)
+  multikueue-kind-smoke:
+    name: Kind MultiKueue hub+spoke (ARM64)
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 30
+    timeout-minutes: 120
     needs: check-changes
-    if: needs.check-changes.outputs.operator == 'true'
+    if: needs.check-changes.outputs.run == 'true'
     env:
       # renovate: datasource=github-releases depName=kubernetes-sigs/kind
       KIND_VERSION: "0.33.0"
       # renovate: datasource=github-releases depName=kubernetes/kubernetes
       KUBECTL_VERSION: "1.37.4"
       KIND_EXPERIMENTAL_PROVIDER: podman
-      CLUSTER_NAME: konflux-spoke-smoke
+      CONTAINER_TOOL: podman
       OPERATOR_IMAGE: localhost/konflux-operator:local
+      OPERATOR_INSTALL_METHOD: build
+      SPOKE_COUNT: "1"
+      SKIP_SECRETS: "true"
+      VERIFY_HUB_SPOKE_API: "1"
+      KIND_MEMORY_GB: "5"
+      GOTOOLCHAIN: auto
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
-      - name: Prepare Podman
+      - name: Prepare Podman and host limits
         run: |
           set -euo pipefail
           # Ubuntu restricts unprivileged user namespaces by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          # Kind's rootless provider requires cgroup v2.
+          # Kind rootless needs cgroup v2.
           podman info --format json | jq -e '.host.cgroupVersion == "v2" and .host.security.rootless == true'
-          printf 'KUBECONFIG=%s/spoke-kubeconfig\n' "${RUNNER_TEMP}" >>"${GITHUB_ENV}"
+          # Multi-cluster Kind: inotify + keyring quotas (pods otherwise stick in ContainerCreating).
+          sudo sysctl -w fs.inotify.max_user_watches=524288
+          sudo sysctl -w fs.inotify.max_user_instances=512
+          sudo sysctl -w kernel.keys.maxkeys=2000
+          sudo sysctl -w kernel.keys.maxbytes=2000000
 
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
@@ -63,58 +85,115 @@ jobs:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum
 
-      - name: Install Kind and kubectl
+      - name: Install Kind, kubectl, and kustomize
         run: |
           set -euo pipefail
           curl -fsSLo "${RUNNER_TEMP}/kind" "https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/kind-linux-arm64"
           curl -fsSLo "${RUNNER_TEMP}/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/arm64/kubectl"
           chmod +x "${RUNNER_TEMP}/kind" "${RUNNER_TEMP}/kubectl"
           sudo mv "${RUNNER_TEMP}/kind" "${RUNNER_TEMP}/kubectl" /usr/local/bin/
+          # deploy-multicluster / deploy-local expect kustomize on PATH.
+          (cd operator && make kustomize)
+          echo "${GITHUB_WORKSPACE}/operator/bin" >>"${GITHUB_PATH}"
 
       - name: Build operator image
         working-directory: operator
         run: make docker-build IMG="${OPERATOR_IMAGE}" CONTAINER_TOOL=podman
 
-      - name: Create Kind cluster and load operator image
+      - name: Deploy MultiKueue Kind environment
         run: |
           set -euo pipefail
-          kind create cluster --name "${CLUSTER_NAME}" --wait 5m
-          # kind load docker-image calls the docker CLI, including with a Podman cluster.
-          podman save --format docker-archive -o "${RUNNER_TEMP}/operator-image.tar" "${OPERATOR_IMAGE}"
-          kind load image-archive "${RUNNER_TEMP}/operator-image.tar" --name "${CLUSTER_NAME}"
+          ./scripts/deploy-multicluster-local.sh
 
-      - name: Install cert-manager
+      - name: Assert MultiKueue Active
         run: |
           set -euo pipefail
-          kubectl apply -k dependencies/cert-manager
-          kubectl wait --for=condition=Available deployment \
-            -l app.kubernetes.io/instance=cert-manager -n cert-manager --timeout=5m
+          HUB_CTX=kind-konflux-hub
+          SPOKE=konflux-spoke-1
+          kubectl --context "${HUB_CTX}" get multikueuecluster,admissioncheck
+          # deploy-multicluster already waits for Active; re-check for a clear CI signal.
+          for i in $(seq 1 60); do
+            mk=$(kubectl --context "${HUB_CTX}" get "multikueuecluster/${SPOKE}" \
+              -o jsonpath='{.status.conditions[?(@.type=="Active")].status}' 2>/dev/null || true)
+            ac=$(kubectl --context "${HUB_CTX}" get admissioncheck/multikueue-spokes \
+              -o jsonpath='{.status.conditions[?(@.type=="Active")].status}' 2>/dev/null || true)
+            if [ "${mk}" = "True" ] && [ "${ac}" = "True" ]; then
+              echo "MultiKueueCluster/${SPOKE} and AdmissionCheck/multikueue-spokes are Active"
+              break
+            fi
+            if [ "${i}" -eq 60 ]; then
+              echo "ERROR: MultiKueue not Active (cluster=${mk}, admissioncheck=${ac})" >&2
+              exit 1
+            fi
+            sleep 5
+          done
+          kubectl --context "kind-${SPOKE}" wait --for=condition=Ready konflux/konflux --timeout=2m
 
-      - name: Deploy operator
-        working-directory: operator
+      - name: Smoke PipelineRun scheduled onto spoke
         run: |
           set -euo pipefail
-          make install
-          make deploy IMG="${OPERATOR_IMAGE}"
-          kubectl wait --for=condition=Available \
-            deployment/konflux-operator-controller-manager -n konflux-operator --timeout=5m
-
-      - name: Deploy spoke and verify readiness
-        run: |
-          set -euo pipefail
-          cat <<'EOF' | kubectl apply -f -
-          apiVersion: konflux.konflux-ci.dev/v1alpha1
-          kind: Konflux
-          metadata:
-            name: konflux
-          spec:
-            installationType: spoke
-          EOF
-          kubectl wait --for=condition=Ready konflux/konflux --timeout=5m
+          HUB_CTX=kind-konflux-hub
+          SPOKE_CTX=kind-konflux-spoke-1
+          NS=multikueue-smoke
+          # Short sleep for CI (local sample defaults to 300s).
+          PR_NAME=$(kubectl --context "${HUB_CTX}" create -f <(
+            sed 's/value: "300"/value: "30"/g' dependencies/multicluster-local/smoke-pipelinerun.yaml
+          ) -o jsonpath='{.metadata.name}')
+          echo "Created PipelineRun ${PR_NAME} on hub"
+          # Wait until the spoke has a TaskRun/pod for this PipelineRun (scheduling proof).
+          found=0
+          for i in $(seq 1 90); do
+            spoke_pods=$(kubectl --context "${SPOKE_CTX}" -n "${NS}" get pods \
+              -l "tekton.dev/pipelineRun=${PR_NAME}" --no-headers 2>/dev/null | wc -l | tr -d ' ')
+            hub_pods=$(kubectl --context "${HUB_CTX}" -n "${NS}" get pods \
+              -l "tekton.dev/pipelineRun=${PR_NAME}" --no-headers 2>/dev/null | wc -l | tr -d ' ')
+            if [ "${spoke_pods}" -ge 1 ]; then
+              echo "Spoke has ${spoke_pods} pod(s) for ${PR_NAME}; hub has ${hub_pods}"
+              found=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "${found}" != "1" ]; then
+            echo "ERROR: No TaskRun pod for ${PR_NAME} on spoke within timeout" >&2
+            kubectl --context "${HUB_CTX}" -n "${NS}" get pipelineruns,workloads,pods -o wide >&2 || true
+            kubectl --context "${SPOKE_CTX}" -n "${NS}" get pipelineruns,pods -o wide >&2 || true
+            exit 1
+          fi
+          if [ "${hub_pods}" -ge 1 ]; then
+            echo "ERROR: Expected no TaskRun pods on hub for MultiKueue-managed PipelineRun" >&2
+            kubectl --context "${HUB_CTX}" -n "${NS}" get pods -o wide >&2 || true
+            exit 1
+          fi
+          # Wait for Succeeded on the hub object (status mirrored from the worker).
+          kubectl --context "${HUB_CTX}" -n "${NS}" wait \
+            --for=condition=Succeeded "pipelinerun/${PR_NAME}" --timeout=10m
+          # Re-check hub after Succeeded so a late hub TaskRun pod cannot slip past.
+          hub_pods=$(kubectl --context "${HUB_CTX}" -n "${NS}" get pods \
+            -l "tekton.dev/pipelineRun=${PR_NAME}" --no-headers 2>/dev/null | wc -l | tr -d ' ')
+          if [ "${hub_pods}" -ge 1 ]; then
+            echo "ERROR: Expected no TaskRun pods on hub for MultiKueue-managed PipelineRun" >&2
+            kubectl --context "${HUB_CTX}" -n "${NS}" get pods -o wide >&2 || true
+            exit 1
+          fi
+          echo "PipelineRun ${PR_NAME} Succeeded (executed on spoke)"
 
       - name: Collect failure diagnostics
         if: failure()
         run: |
-          kubectl get konflux/konflux -o yaml || true
-          kubectl get pods -n konflux-operator -o wide || true
-          kubectl logs deployment/konflux-operator-controller-manager -n konflux-operator --tail=120 || true
+          set +e
+          echo "=== kind clusters ==="
+          kind get clusters
+          for ctx in kind-konflux-hub kind-konflux-spoke-1; do
+            echo "=== ${ctx}: konflux / pods (selected) ==="
+            kubectl --context "${ctx}" get konflux -A -o wide 2>/dev/null
+            kubectl --context "${ctx}" get pods -A 2>/dev/null | head -80
+            echo "=== ${ctx}: multikueue-smoke ==="
+            kubectl --context "${ctx}" -n multikueue-smoke get pipelineruns,taskruns,pods,workloads -o wide 2>/dev/null
+          done
+          echo "=== hub MultiKueue ==="
+          kubectl --context kind-konflux-hub get multikueuecluster,admissioncheck,clusterqueue -A -o wide 2>/dev/null
+          kubectl --context kind-konflux-hub get tektonconfig config -o yaml 2>/dev/null | tail -80
+          kubectl --context kind-konflux-hub -n kueue-system logs deploy/kueue-controller-manager --tail=80 2>/dev/null
+          kubectl --context kind-konflux-spoke-1 get tektonconfig config -o yaml 2>/dev/null | tail -80
+          kubectl --context kind-konflux-hub logs deployment/konflux-operator-controller-manager -n konflux-operator --tail=80 2>/dev/null

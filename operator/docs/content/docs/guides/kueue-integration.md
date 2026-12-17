@@ -410,5 +410,6 @@ and Integration Service event-type labels:
 - [Kueue documentation](https://kueue.sigs.k8s.io/docs/)
 - [tekton-kueue repository](https://github.com/konflux-ci/tekton-kueue)
 - [Kueue MultiKueue](https://kueue.sigs.k8s.io/docs/concepts/multikueue/)
+- [Local MultiKueue (Kind)]({{< relref "../installation/install-multicluster-local" >}}) — Kind hub + spokes bootstrap (`deploy-multicluster-local.sh`)
 - [multi-platform-controller](https://github.com/konflux-ci/multi-platform-controller) — orchestrates remote VMs for multi-architecture builds
 - [MintMaker](https://github.com/konflux-ci/mintmaker) — Konflux dependency update service (Renovate-based)

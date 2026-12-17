@@ -1,0 +1,12 @@
+# Template (not applied directly). Placeholders __SPOKE_NAME__ / __SECRET_NAME__
+# are filled by mc_render in scripts/helpers/ when registering a
+# spoke on the hub (register_spoke_on_hub).
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueCluster
+metadata:
+  name: __SPOKE_NAME__
+spec:
+  clusterSource:
+    kubeConfig:
+      locationType: Secret
+      location: __SECRET_NAME__
