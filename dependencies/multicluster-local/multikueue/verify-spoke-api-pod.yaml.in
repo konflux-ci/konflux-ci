@@ -1,0 +1,24 @@
+# Template Pod for the optional hub→spoke API check (VERIFY_HUB_SPOKE_API=1).
+# Rendered by verify_spoke_api_from_hub (mc_render). Mounts the MultiKueue
+# kubeconfig Secret and probes the spoke /readyz endpoint.
+# Placeholders: __POD_NAME__, __SECRET_NAME__
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __POD_NAME__
+  namespace: kueue-system
+spec:
+  restartPolicy: Never
+  containers:
+    - name: verify
+      # Official kubectl image (bitnami/kubectl tags on Docker Hub were relocated).
+      image: registry.k8s.io/kubectl:v1.31.4
+      command: ["kubectl", "--kubeconfig=/var/run/mk/kubeconfig", "get", "--raw", "/readyz"]
+      volumeMounts:
+        - name: mk
+          mountPath: /var/run/mk
+          readOnly: true
+  volumes:
+    - name: mk
+      secret:
+        secretName: __SECRET_NAME__
