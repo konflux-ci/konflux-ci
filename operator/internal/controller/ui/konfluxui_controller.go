@@ -464,9 +464,10 @@ func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv
 		applyKubeArchiveCAHash(deployment, kubeArchiveCAHash)
 		proxySpec := ui.Spec.GetProxy()
 		deployment.Spec.Replicas = &proxySpec.Replicas
-		// Build oauth2-proxy options based on endpoint URL and OpenShift login state
+		// Build oauth2-proxy options based on endpoint URLs and OpenShift login state
+		dexEndpoint := ui.ResolveDexEndpoint(endpoint)
 		openShiftLoginEnabled := isOpenShiftLoginEnabled(ui, clusterInfo)
-		oauth2ProxyOpts := buildOAuth2ProxyOptions(endpoint, openShiftLoginEnabled, additionalFQDNs)
+		oauth2ProxyOpts := buildOAuth2ProxyOptions(dexEndpoint, endpoint, openShiftLoginEnabled, additionalFQDNs)
 		// The Caddy image uses a non-numeric USER directive ("caddy"), which
 		// prevents Kubernetes from verifying runAsNonRoot on vanilla clusters.
 		// OpenShift SCCs inject a numeric UID automatically so this is only
@@ -751,18 +752,20 @@ func runtimeConfigOverlays(
 // request Host header (lowercased, default HTTPS port omitted). The primary
 // whitelist entry is normalized the same way so it matches that browser host.
 func buildOAuth2ProxyOptions(
-	endpoint *url.URL,
+	dexEndpoint, uiEndpoint *url.URL,
 	openShiftLoginEnabled bool,
 	additionalFQDNs []string,
 ) []customization.ContainerOption {
-	primaryHost := endpoint.Host
+	primaryHost := uiEndpoint.Host
 	if len(additionalFQDNs) > 0 {
-		primaryHost = normalizeFQDNHost(endpoint.Host)
+		primaryHost = normalizeFQDNHost(uiEndpoint.Host)
 	}
 	whitelist := append([]string{primaryHost}, additionalFQDNs...)
 	opts := []customization.ContainerOption{
 		oauth2proxy.WithProvider(),
-		oauth2proxy.WithOIDCURLs(endpoint, len(additionalFQDNs) > 0),
+		oauth2proxy.WithOIDCIssuerURL(dexEndpoint),
+		oauth2proxy.WithLoginURL(uiEndpoint),
+		oauth2proxy.WithRedirectURL(uiEndpoint, len(additionalFQDNs) > 0),
 		oauth2proxy.WithInternalDexURLs(),
 		oauth2proxy.WithCookieConfig(),
 		oauth2proxy.WithAuthSettings(),
@@ -927,12 +930,15 @@ func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *kon
 	// Determine the effective endpoint: use CR spec values if provided, otherwise use the determined endpoint
 	effectiveEndpoint := ui.ResolveDexEndpoint(endpoint)
 
-	// When aliases are set, oauth2-proxy builds callbacks from the browser Host
-	// header on the UI host. Pass that host already normalized so Dex's exact
-	// redirect_uri match succeeds; the issuer stays on effectiveEndpoint.
+	// Keep oauth2-proxy's registered callback on the UI host even when Dex's
+	// issuer is overridden via dex.config.hostname. With aliases, oauth2-proxy
+	// builds callbacks from the normalized browser Host header; without aliases,
+	// it uses endpoint.Host verbatim (preserving case and explicit ports).
 	primaryOAuth2Host := ""
 	if len(additionalFQDNs) > 0 {
 		primaryOAuth2Host = normalizeFQDNHost(endpoint.Host)
+	} else if effectiveEndpoint.Host != endpoint.Host {
+		primaryOAuth2Host = endpoint.Host
 	}
 
 	var dexConfig *dex.Config

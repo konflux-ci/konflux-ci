@@ -107,7 +107,7 @@ func assertNoConflictingEnvVars(g *gomega.WithT, container *corev1.Container) {
 func TestBuildProxyOverlay(t *testing.T) {
 	t.Run("nil spec returns overlay with oauth2-proxy config", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		overlay, err := buildProxyOverlay(nil, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(nil, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(overlay).NotTo(gomega.BeNil())
 
@@ -124,7 +124,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 	t.Run("empty spec returns overlay with oauth2-proxy config", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		spec := &konfluxv1alpha1.ProxyDeploymentSpec{}
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(overlay).NotTo(gomega.BeNil())
 
@@ -140,7 +140,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 
 	t.Run("adds CA bundle volume and mount", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		overlay, err := buildProxyOverlay(nil, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(nil, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(overlay).NotTo(gomega.BeNil())
 
@@ -188,7 +188,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -215,7 +215,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -249,7 +249,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -283,7 +283,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		g.Expect(rpContainer).NotTo(gomega.BeNil(), "reverse-proxy container must exist in proxy deployment")
 		originalImage := rpContainer.Image
 
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -295,7 +295,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 
 	t.Run("invalid proxy hostnames are rejected", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		oauth := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		oauth := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)
 		cases := []*konfluxv1alpha1.ProxyDeploymentSpec{
 			{TektonResults: &konfluxv1alpha1.TektonResultsSpec{Hostname: "results.example/extra"}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
@@ -322,7 +322,7 @@ func TestBuildProxyOverlay(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(overlay.ApplyToDeployment(deployment)).To(gomega.Succeed())
 
@@ -336,7 +336,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 	t.Run("returns default options for empty spec", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 
-		opts := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		opts := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)
 
 		// Apply options to a container to verify
 		c := &corev1.Container{}
@@ -357,7 +357,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 	t.Run("returns all required options", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 
-		opts := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		opts := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)
 
 		// Apply options to a container
 		c := &corev1.Container{}
@@ -396,7 +396,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 	t.Run("includes allow unverified email when OpenShift login enabled", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 
-		opts := buildOAuth2ProxyOptions(testEndpoint, true, nil)
+		opts := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, true, nil)
 
 		// Apply options to a container
 		c := &corev1.Container{}
@@ -417,7 +417,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 	t.Run("does not include allow unverified email when OpenShift login disabled", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 
-		opts := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		opts := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)
 
 		// Apply options to a container
 		c := &corev1.Container{}
@@ -438,7 +438,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 		g := gomega.NewWithT(t)
 
 		primary := &url.URL{Scheme: "https", Host: "primary.example.com"}
-		opts := buildOAuth2ProxyOptions(primary, false, []string{
+		opts := buildOAuth2ProxyOptions(primary, primary, false, []string{
 			"alias-a.example.com",
 			"alias-b.example.com",
 		})
@@ -465,7 +465,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 		g := gomega.NewWithT(t)
 
 		primary := &url.URL{Scheme: "https", Host: "Example.COM:443"}
-		opts := buildOAuth2ProxyOptions(primary, false, []string{"alias.example.com"})
+		opts := buildOAuth2ProxyOptions(primary, primary, false, []string{"alias.example.com"})
 
 		c := &corev1.Container{}
 		for _, opt := range opts {
@@ -489,6 +489,7 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 
 		opts := buildOAuth2ProxyOptions(
 			&url.URL{Scheme: "https", Host: "primary.example.com"},
+			&url.URL{Scheme: "https", Host: "primary.example.com"},
 			true, // openShiftLoginEnabled
 			[]string{"alias.example.com"},
 		)
@@ -509,6 +510,56 @@ func TestBuildOAuth2ProxyOptions(t *testing.T) {
 		g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(gomega.Equal(
 			"primary.example.com,alias.example.com",
 		))
+	})
+
+	t.Run("uses split Dex issuer and UI login/callback endpoints when Dex host differs", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		dexEndpoint := &url.URL{Scheme: "https", Host: "dex-override.example.com"}
+		uiEndpoint := &url.URL{Scheme: "https", Host: "UI.Example.COM:443"}
+		opts := buildOAuth2ProxyOptions(dexEndpoint, uiEndpoint, false, nil)
+
+		c := &corev1.Container{}
+		for _, opt := range opts {
+			opt(c, customization.DeploymentContext{})
+		}
+
+		envMap := make(map[string]string)
+		for _, env := range c.Env {
+			envMap[env.Name] = env.Value
+		}
+
+		g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(gomega.Equal("https://dex-override.example.com/idp/"))
+		g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(gomega.Equal("https://UI.Example.COM:443/idp/auth"))
+		g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(gomega.Equal("https://UI.Example.COM:443/oauth2/callback"))
+		g.Expect(envMap).NotTo(gomega.HaveKey("OAUTH2_PROXY_REVERSE_PROXY"))
+		g.Expect(envMap["OAUTH2_PROXY_REDEEM_URL"]).To(gomega.Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/token"))
+		g.Expect(envMap["OAUTH2_PROXY_OIDC_JWKS_URL"]).To(gomega.Equal("https://dex.konflux-ui.svc.cluster.local:9443/idp/keys"))
+		g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(gomega.Equal("UI.Example.COM:443"))
+	})
+
+	t.Run("uses split Dex issuer with relative callback and UI whitelist when additional FQDNs are set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		dexEndpoint := &url.URL{Scheme: "https", Host: "dex-override.example.com:8443"}
+		uiEndpoint := &url.URL{Scheme: "https", Host: "UI.Example.COM:443"}
+		opts := buildOAuth2ProxyOptions(dexEndpoint, uiEndpoint, false, []string{"alias.example.com"})
+
+		c := &corev1.Container{}
+		for _, opt := range opts {
+			opt(c, customization.DeploymentContext{})
+		}
+
+		envMap := make(map[string]string)
+		for _, env := range c.Env {
+			envMap[env.Name] = env.Value
+		}
+
+		g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(gomega.Equal("https://dex-override.example.com:8443/idp/"))
+		g.Expect(envMap["OAUTH2_PROXY_LOGIN_URL"]).To(gomega.Equal("https://UI.Example.COM:443/idp/auth"))
+		g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(gomega.Equal("/oauth2/callback"))
+		g.Expect(envMap["OAUTH2_PROXY_REVERSE_PROXY"]).To(gomega.Equal("true"))
+		g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(gomega.Equal("ui.example.com,alias.example.com"))
 	})
 }
 
@@ -1450,7 +1501,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -1475,7 +1526,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -1562,7 +1613,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -1588,7 +1639,7 @@ func TestAppendEndpointOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		oauthOpts := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		oauthOpts := buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)
 
 		overlay, err := buildProxyOverlay(withHostname, nil, "", "", false, oauthOpts...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -1705,7 +1756,7 @@ func TestRuntimeConfigOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(nil, rc, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(nil, rc, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -1729,7 +1780,7 @@ func TestRuntimeConfigOverlays(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		overlay, err := buildProxyOverlay(spec, rc, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		overlay, err := buildProxyOverlay(spec, rc, "", "", false, buildOAuth2ProxyOptions(testEndpoint, testEndpoint, false, nil)...)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
