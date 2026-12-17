@@ -662,19 +662,21 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 }
 
 // proxyBackendHostnamePattern matches a DNS name with an optional trailing
-// dot and an optional numeric port. Empty is valid so Tekton Results can
-// clear an override and use DNS discovery. Keep this aligned with the
-// kubebuilder Pattern on the proxy hostname fields and with
-// proxy_hostname_pattern in generate-proxy-config.sh.
+// dot and an optional numeric port. Every dot-separated label is 1-63
+// characters, starts and ends with an alphanumeric character and may contain
+// hyphens in between, so consecutive dots are rejected. The port is 1-65535.
+// Empty is valid so Tekton Results can clear an override and use DNS
+// discovery. Keep this aligned with the kubebuilder Pattern on the proxy
+// hostname fields and with proxy_hostname_pattern in generate-proxy-config.sh.
 var proxyBackendHostnamePattern = regexp.MustCompile(
-	`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`,
+	`^$|^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$`,
 )
 
 func validateProxyHostname(hostname string) error {
 	if proxyBackendHostnamePattern.MatchString(hostname) {
 		return nil
 	}
-	return fmt.Errorf("invalid proxy hostname: must be a DNS name with an optional numeric port")
+	return fmt.Errorf("invalid proxy hostname: must be a DNS name of labels up to 63 characters with an optional port from 1 to 65535")
 }
 
 // appendEndpointOverlays adds init container env vars and pod volumes for each
