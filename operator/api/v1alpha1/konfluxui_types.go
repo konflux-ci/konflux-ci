@@ -139,15 +139,6 @@ type TektonResultsSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
-	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
-	// The operator synchronizes changes and rolls out the proxy when the CA changes.
-	// Results serves a certificate issued outside the Konflux PKI, so on a cluster
-	// without the OpenShift service CA this is the only trust anchor the proxy has.
-	// When omitted the proxy falls back to the service CA, and where that is absent
-	// it does not verify the Results certificate at all while still sending an
-	// impersonation-capable token. Set this on clusters without the service CA.
-	// +optional
-	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
 }
 
 // ProxyEndpointsSpec configures optional backend endpoints proxied by the UI reverse proxy.

@@ -123,16 +123,6 @@ const (
 	kubeArchiveCAHashAnnotation = "konflux.konflux-ci.dev/kubearchive-ca-hash"
 	kubeArchiveCAPathEnv        = "KUBEARCHIVE_CA_PATH"
 	kubeArchiveCAPath           = "/mnt/kubearchive-ca/ca-bundle.crt"
-
-	// Tekton Results public CA ConfigMap and proxy configuration.
-	tektonResultsCAConfigMapName  = "tekton-results-ca-bundle"
-	tektonResultsCAHashAnnotation = "konflux.konflux-ci.dev/tekton-results-ca-hash"
-	tektonResultsCAPathEnv        = "TEKTON_RESULTS_CA_PATH"
-	tektonResultsCAPath           = "/mnt/tekton-results-ca/ca-bundle.crt"
-
-	// configMapKind is the Kind the published CA bundles are applied with, and
-	// the Kind orphan cleanup lists them under.
-	configMapKind = "ConfigMap"
 )
 
 // UICleanupGVKs defines which resource types should be cleaned up when they are
@@ -148,7 +138,7 @@ var UICleanupGVKs = append([]schema.GroupVersionKind{
 	// Secret is optional - only created for OpenShift OAuth when configureLoginWithOpenShift is true
 	{Group: "", Version: "v1", Kind: "Secret"},
 	// The KubeArchive CA ConfigMap is only created when a source Secret is configured.
-	{Group: "", Version: "v1", Kind: configMapKind},
+	{Group: "", Version: "v1", Kind: "ConfigMap"},
 }, kubernetes.ComponentMetricsOrphanCleanupGVKs...)
 
 // UIClusterScopedAllowList restricts which cluster-scoped resources can be deleted
@@ -270,18 +260,13 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Publish the public CA before applying the Deployment. Source errors must
 	// preserve the last working bundle and proxy configuration.
-	kubeArchiveCAHash, err := r.reconcileRouteCA(ctx, tc, ui, kubeArchiveRouteCA)
+	kubeArchiveCAHash, err := r.reconcileKubeArchiveCA(ctx, tc, ui)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile KubeArchive CA bundle")
 	}
 
-	tektonResultsCAHash, err := r.reconcileRouteCA(ctx, tc, ui, tektonResultsRouteCA)
-	if err != nil {
-		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Tekton Results CA bundle")
-	}
-
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, tektonResultsCAHash, endpoint, additionalFQDNs); err != nil {
+	if err := r.applyManifests(ctx, tc, ui, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, endpoint, additionalFQDNs); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -407,10 +392,9 @@ func (r *KonfluxUIReconciler) ensureNamespaceExists(ctx context.Context, tc *tra
 // dexConfigMapName is the name of the Dex ConfigMap to use (empty if not configured).
 // segmentSecretName is the name of the content-hashed Segment Secret (empty if not configured).
 // kubeArchiveCAHash rolls the proxy when the published KubeArchive CA changes.
-// tektonResultsCAHash does the same for the published Tekton Results CA.
 // endpoint is the base URL used to configure oauth2-proxy.
 // additionalFQDNs are normalized alias hosts (already de-duplicated against the primary host).
-func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, tektonResultsCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
+func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
 	log := logf.FromContext(ctx)
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.UI)
@@ -449,9 +433,6 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 			if err := applyUIDeploymentCustomizations(deployment, ui, r.ClusterInfo, dexConfigMapName, segmentSecretName, kubeArchiveCAHash, endpoint, additionalFQDNs); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
 			}
-			// Applied after the overlay so the init container exists and keeps
-			// the env var it was given.
-			applyRouteCA(deployment, tektonResultsRouteCA, tektonResultsCAHash)
 		}
 
 		// Apply customizations for services
@@ -480,7 +461,7 @@ func (r *KonfluxUIReconciler) applyManifests(ctx context.Context, tc *tracking.C
 func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv1alpha1.KonfluxUI, clusterInfo *clusterinfo.Info, dexConfigMapName, segmentSecretName string, kubeArchiveCAHash string, endpoint *url.URL, additionalFQDNs []string) error {
 	switch deployment.Name {
 	case proxyDeploymentName:
-		applyRouteCA(deployment, kubeArchiveRouteCA, kubeArchiveCAHash)
+		applyKubeArchiveCAHash(deployment, kubeArchiveCAHash)
 		proxySpec := ui.Spec.GetProxy()
 		deployment.Spec.Replicas = &proxySpec.Replicas
 		// Build oauth2-proxy options based on endpoint URL and OpenShift login state
@@ -1059,6 +1040,15 @@ func (r *KonfluxUIReconciler) reconcileSegmentSecret(ctx context.Context, tc *tr
 	return secret.Name, nil
 }
 
+// mapKubeArchiveCAConfigMapToUI reconciles changes to the published public CA.
+func (r *KonfluxUIReconciler) mapKubeArchiveCAConfigMapToUI(_ context.Context, obj client.Object) []ctrl.Request {
+	_, ok := obj.(*corev1.ConfigMap)
+	if !ok || obj.GetNamespace() != uiNamespace || obj.GetName() != kubeArchiveCAConfigMapName {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
+}
+
 // mapSegmentBridgeToUI maps KonfluxSegmentBridge events to KonfluxUI reconcile requests
 // so that changes to the Segment configuration trigger a UI reconcile.
 func (r *KonfluxUIReconciler) mapSegmentBridgeToUI(_ context.Context, _ client.Object) []ctrl.Request {
@@ -1105,16 +1095,10 @@ func (r *KonfluxUIReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&certmanagerv1.Certificate{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&certmanagerv1.Issuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Watches(&corev1.ConfigMap{},
-			handler.EnqueueRequestsFromMapFunc(r.mapCAConfigMapToUI(kubeArchiveRouteCA)),
+			handler.EnqueueRequestsFromMapFunc(r.mapKubeArchiveCAConfigMapToUI),
 			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		Watches(&corev1.Secret{},
-			handler.EnqueueRequestsFromMapFunc(r.mapCASecretToUI(kubeArchiveRouteCA)),
-			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
-		Watches(&corev1.ConfigMap{},
-			handler.EnqueueRequestsFromMapFunc(r.mapCAConfigMapToUI(tektonResultsRouteCA)),
-			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
-		Watches(&corev1.Secret{},
-			handler.EnqueueRequestsFromMapFunc(r.mapCASecretToUI(tektonResultsRouteCA)),
+			handler.EnqueueRequestsFromMapFunc(r.mapKubeArchiveCASecretToUI),
 			builder.WithPredicates(crpredicate.ResourceVersionChangedPredicate{})).
 		// Watch KonfluxSegmentBridge CR so Segment config changes trigger a UI reconcile
 		Watches(&konfluxv1alpha1.KonfluxSegmentBridge{},
