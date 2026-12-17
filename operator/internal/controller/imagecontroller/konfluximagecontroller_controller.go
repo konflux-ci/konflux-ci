@@ -232,6 +232,11 @@ func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, t
 		return fmt.Errorf("failed to get parsed manifests for ImageController: %w", err)
 	}
 
+	quayCAHash, err := r.lookupQuayCAHash(ctx, owner.Spec.QuayCABundle)
+	if err != nil {
+		return fmt.Errorf("lookup quay CA hash: %w", err)
+	}
+
 	for _, obj := range objects {
 		// Deferred ServiceMonitor apply: skip operand SM until ReconcilePrometheusScrapeToken
 		// applies it after prometheus-scrape-token is readable.
@@ -253,7 +258,7 @@ func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, t
 		}
 
 		if deployment, ok := obj.(*appsv1.Deployment); ok {
-			if err := applyImageControllerDeploymentCustomizations(deployment, owner.Spec.KonfluxImageControllerConfigSpec); err != nil {
+			if err := applyImageControllerDeploymentCustomizationsWithHash(deployment, owner.Spec.KonfluxImageControllerConfigSpec, quayCAHash); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
 			}
 		}
@@ -287,6 +292,12 @@ func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, t
 
 // applyImageControllerDeploymentCustomizations applies user-defined customizations to ImageController deployments.
 func applyImageControllerDeploymentCustomizations(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxImageControllerConfigSpec) error {
+	return applyImageControllerDeploymentCustomizationsWithHash(deployment, spec, "")
+}
+
+// applyImageControllerDeploymentCustomizationsWithHash applies user-defined customizations and
+// stamps quayCAHash on the controller-manager pod template so CA ConfigMap rotations roll pods.
+func applyImageControllerDeploymentCustomizationsWithHash(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxImageControllerConfigSpec, quayCAHash string) error {
 	switch deployment.Name {
 	case controllerManagerDeploymentName:
 		if spec.ImageControllerManager != nil {
@@ -299,8 +310,51 @@ func applyImageControllerDeploymentCustomizations(deployment *appsv1.Deployment,
 		if err := overlay.ApplyToDeployment(deployment); err != nil {
 			return err
 		}
+		if quayCAHash == "" {
+			delete(deployment.Spec.Template.Annotations, common.TrustedCAHashAnnotation)
+		} else {
+			if deployment.Spec.Template.Annotations == nil {
+				deployment.Spec.Template.Annotations = map[string]string{}
+			}
+			deployment.Spec.Template.Annotations[common.TrustedCAHashAnnotation] = quayCAHash
+		}
 	}
 	return nil
+}
+
+var imageControllerQuayCATarget = common.TrustedCATarget{
+	Namespace:      imageControllerNamespace,
+	DeploymentName: controllerManagerDeploymentName,
+	ContainerName:  managerContainerName,
+	CRName:         CRName,
+}
+
+// lookupQuayCAHash returns the content hash for spec.QuayCABundle when configured,
+// falling back to the live Deployment annotation if the ConfigMap or key is missing.
+func (r *KonfluxImageControllerReconciler) lookupQuayCAHash(ctx context.Context, quayCA *konfluxv1alpha1.QuayCABundleSpec) (string, error) {
+	if quayCA == nil {
+		return "", nil
+	}
+	return common.TrustedCAHashForApply(ctx, r.Client, nil, &konfluxv1alpha1.TrustedCAConfigMap{
+		Name: quayCA.ConfigMapName,
+		Key:  quayCA.Key,
+	}, imageControllerQuayCATarget)
+}
+
+// quayCASpecLookup returns the QuayCABundle spec mapped to TrustedCAConfigMap from the
+// singleton KonfluxImageController CR.
+func (r *KonfluxImageControllerReconciler) quayCASpecLookup(ctx context.Context, crName string) (*konfluxv1alpha1.TrustedCAConfigMap, error) {
+	ic := &konfluxv1alpha1.KonfluxImageController{}
+	if err := r.Get(ctx, types.NamespacedName{Name: crName}, ic); err != nil {
+		return nil, err
+	}
+	if ic.Spec.QuayCABundle == nil {
+		return nil, nil
+	}
+	return &konfluxv1alpha1.TrustedCAConfigMap{
+		Name: ic.Spec.QuayCABundle.ConfigMapName,
+		Key:  ic.Spec.QuayCABundle.Key,
+	}, nil
 }
 
 // buildImageControllerManagerOverlay builds the pod overlay for the controller-manager deployment.
@@ -377,6 +431,12 @@ func (r *KonfluxImageControllerReconciler) SetupWithManager(mgr ctrl.Manager) er
 		Owns(&batchv1.CronJob{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
+		// User-owned quayCABundle ConfigMap is not CR-owned; watch it so content
+		// changes stamp a new pod-template hash and roll the Deployment.
+		Watches(
+			&corev1.ConfigMap{},
+			handler.EnqueueRequestsFromMapFunc(common.NewTrustedCAConfigMapMapper(imageControllerQuayCATarget, r.quayCASpecLookup)),
+		).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Namespace{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&rbacv1.Role{}).
