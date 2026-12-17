@@ -32,8 +32,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 )
@@ -1038,6 +1040,59 @@ var _ = Describe("KonfluxImageController Controller", func() {
 				for _, e := range managerContainer.Env {
 					g.Expect(e.Name).NotTo(Equal(quayAdditionalCAEnvVar), "QUAY_ADDITIONAL_CA should not be present after removal")
 				}
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("should stamp CA hash annotation and roll deployment when QuayCABundle ConfigMap rotates", func() {
+			const (
+				cmName      = "custom-quay-ca"
+				cmKey       = "ca.crt"
+				originalPEM = "-----BEGIN CERTIFICATE-----\noriginal\n-----END CERTIFICATE-----\n"
+				rotatedPEM  = "-----BEGIN CERTIFICATE-----\nrotated\n-----END CERTIFICATE-----\n"
+			)
+
+			caCM := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      cmName,
+					Namespace: imageControllerNamespace,
+				},
+				Data: map[string]string{cmKey: originalPEM},
+			}
+			Expect(k8sClient.Create(ctx, caCM)).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, caCM)
+			})
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, imageController)).To(Succeed())
+			imageController.Spec.QuayCABundle = &konfluxv1alpha1.QuayCABundleSpec{
+				ConfigMapName: cmName,
+				Key:           cmKey,
+			}
+			Expect(k8sClient.Update(ctx, imageController)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				dep := getDeployment(g)
+				g.Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue(
+					common.TrustedCAHashAnnotation, contenthash.String(originalPEM)))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: cmName, Namespace: imageControllerNamespace}, caCM)).To(Succeed())
+			caCM.Data[cmKey] = rotatedPEM
+			Expect(k8sClient.Update(ctx, caCM)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				dep := getDeployment(g)
+				g.Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue(
+					common.TrustedCAHashAnnotation, contenthash.String(rotatedPEM)))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, imageController)).To(Succeed())
+			imageController.Spec.QuayCABundle = nil
+			Expect(k8sClient.Update(ctx, imageController)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				dep := getDeployment(g)
+				g.Expect(dep.Spec.Template.Annotations).NotTo(HaveKey(common.TrustedCAHashAnnotation))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
