@@ -181,6 +181,17 @@ func (r *KonfluxCertManagerReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return errHandler.HandleStatusUpdateError(ctx, err)
 	}
 
+	// Override Ready to False when CA bundle distribution is enabled but could not be applied.
+	// BundleDistributionDisabled keeps Ready True.
+	if bundleCondition.Status == metav1.ConditionFalse && bundleCondition.Reason == condition.ReasonBundleNotDistributed {
+		condition.SetCondition(certManager, metav1.Condition{
+			Type:    condition.TypeReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  condition.ReasonBundleNotDistributed,
+			Message: bundleCondition.Message,
+		})
+	}
+
 	// Update status
 	if err := r.Status().Update(ctx, certManager); err != nil {
 		log.Error(err, "Failed to update status")
