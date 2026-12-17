@@ -8,6 +8,7 @@ import (
 
 	"github.com/onsi/gomega"
 	tektonutils "github.com/konflux-ci/release-service/tekton/utils"
+	pipeline "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 )
 
 func TestIsCollectDataGitHubAPIFlake(t *testing.T) {
@@ -135,4 +136,22 @@ func TestProbeGitHubCommitAPI(t *testing.T) {
 
 	probeGitHubCommitAPI(server.URL, "test", "")
 	probeGitHubCommitAPI(server.URL, "test-authenticated", "test-token")
+}
+
+func TestBuildPipelineServiceAccountName(t *testing.T) {
+	g := gomega.NewWithT(t)
+	g.Expect(buildPipelineServiceAccountName("konflux-ci-upstream-nexy")).
+		To(gomega.Equal("build-pipeline-konflux-ci-upstream-nexy"))
+}
+
+func TestPipelineRunBuildServiceAccount(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	g.Expect(pipelineRunBuildServiceAccount(nil)).To(gomega.BeEmpty())
+
+	pr := &pipeline.PipelineRun{}
+	g.Expect(pipelineRunBuildServiceAccount(pr)).To(gomega.BeEmpty())
+
+	pr.Spec.TaskRunTemplate.ServiceAccountName = "build-pipeline-component"
+	g.Expect(pipelineRunBuildServiceAccount(pr)).To(gomega.Equal("build-pipeline-component"))
 }
