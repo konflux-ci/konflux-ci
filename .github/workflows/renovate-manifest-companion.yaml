@@ -59,11 +59,13 @@ jobs:
       - name: Verify PR diff allowlist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           mapfile -t files < <(
-            gh pr diff "${{ github.event.pull_request.number }}" \
-              --repo "${{ github.repository }}" \
+            gh pr diff "${PR_NUMBER}" \
+              --repo "${REPOSITORY}" \
               --name-only | awk 'NF' | sort -u
           )
           disallowed=()
