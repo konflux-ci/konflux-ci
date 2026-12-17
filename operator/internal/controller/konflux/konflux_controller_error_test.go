@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/onsi/gomega"
+	prometheustestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/operatormetrics"
 )
 
 // newTestScheme creates a minimal scheme for unit tests.
@@ -265,4 +267,52 @@ func TestReconcile_StatusGetErrors(t *testing.T) {
 			g.Expect(err.Error()).To(gomega.ContainSubstring("simulated get error"))
 		})
 	}
+}
+
+// TestReconcile_KonfluxUpMetricSkippedOnStatusUpdateError verifies that when the
+// final r.Status().Update call fails, the deferred SetKonfluxUp call does not
+// overwrite the konflux_up gauge with unpersisted in-memory readiness.
+func TestReconcile_KonfluxUpMetricSkippedOnStatusUpdateError(t *testing.T) {
+	g := gomega.NewWithT(t)
+	s := newTestScheme()
+
+	konflux := &konfluxv1alpha1.Konflux{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: CRName,
+			UID:  types.UID("test-uid"),
+		},
+		Spec: standardSpec(),
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(s).
+		WithObjects(konflux).
+		WithStatusSubresource(&konfluxv1alpha1.Konflux{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if subResourceName == "status" {
+					return fmt.Errorf("simulated status update error")
+				}
+				return c.Status().Update(ctx, obj, opts...)
+			},
+		}).Build()
+
+	r := &KonfluxReconciler{
+		Client:      cl,
+		Scheme:      s,
+		ClusterInfo: createTestClusterInfo(),
+	}
+
+	t.Cleanup(func() {
+		operatormetrics.SetKonfluxUp(false)
+	})
+	operatormetrics.SetKonfluxUp(true)
+	g.Expect(prometheustestutil.ToFloat64(operatormetrics.KonfluxUpGauge())).To(gomega.Equal(float64(1)))
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Name: CRName},
+	})
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("simulated status update error"))
+	g.Expect(prometheustestutil.ToFloat64(operatormetrics.KonfluxUpGauge())).To(gomega.Equal(float64(1)))
 }
