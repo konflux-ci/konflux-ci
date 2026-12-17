@@ -1,7 +1,7 @@
 ---
 title: "Installing from Release"
 linkTitle: "Installing from Release"
-weight: 4
+weight: 5
 description: "Step-by-step guide for installing Konflux from a pre-built release bundle."
 ---
 

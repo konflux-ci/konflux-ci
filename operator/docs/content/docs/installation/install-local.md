@@ -227,6 +227,7 @@ The GitHub App must have the following permissions: `checks:write`, `contents:wr
 
 ## What's next
 
+- [Local MultiKueue (Kind)]({{< relref "install-multicluster-local" >}}) - Kind hub + N spokes with MultiKueue for PipelineRun scheduling
 - [Onboard a new Application]({{< relref "onboard" >}}) - onboard an application, run builds, tests, and releases
 - [GitHub Application Secrets]({{< relref "github-secrets" >}}) - full GitHub App and webhook proxy reference
 - [Registry Configuration]({{< relref "registry-configuration" >}}) - configure an external container registry for build and release pipelines

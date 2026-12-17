@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - multikueue-smoke-pipelinerun.yaml
+
+configurations:
+  - image-config.yaml
+
+images:
+  - name: registry.access.redhat.com/ubi10/ubi-minimal
+    newTag: latest@sha256:e4afdd8e55559329964e4935c83bfe0dafe65dd3ece550c4e5f531127b6c31ae

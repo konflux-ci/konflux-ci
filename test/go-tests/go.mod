@@ -2,6 +2,41 @@ module github.com/konflux-ci/konflux-ci/test/go-tests
 
 go 1.27.3
 
+replace (
+	github.com/antlr/antlr4 => github.com/antlr/antlr4 v0.0.0-20211106181442-e4c1a74c66bd
+	github.com/apcera/gssapi => github.com/openshift/gssapi v0.0.0-20260819120910-d6b72669a11e
+	github.com/docker/distribution => github.com/docker/distribution v2.8.3+incompatible
+	github.com/docker/distribution/reference => github.com/distribution/reference v0.6.0
+	github.com/docker/docker => github.com/docker/docker v28.5.2+incompatible
+	github.com/konflux-ci/konflux-ci/operator => ../../operator
+	k8s.io/api => k8s.io/api v0.37.4
+	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.37.4
+	k8s.io/apimachinery => k8s.io/apimachinery v0.37.4
+	k8s.io/apiserver => k8s.io/apiserver v0.37.4
+	k8s.io/cli-runtime => k8s.io/cli-runtime v0.37.4
+	k8s.io/client-go => k8s.io/client-go v0.37.4
+	k8s.io/cloud-provider => k8s.io/cloud-provider v0.37.4
+	k8s.io/cluster-bootstrap => k8s.io/cluster-bootstrap v0.37.4
+	k8s.io/code-generator => k8s.io/code-generator v0.37.4
+	k8s.io/component-base => k8s.io/component-base v0.37.4
+	k8s.io/component-helpers => k8s.io/component-helpers v0.37.4
+	k8s.io/controller-manager => k8s.io/controller-manager v0.37.4
+	k8s.io/cri-api => k8s.io/cri-api v0.37.4
+	k8s.io/csi-translation-lib => k8s.io/csi-translation-lib v0.37.4
+	k8s.io/kube-aggregator => k8s.io/kube-aggregator v0.37.4
+	k8s.io/kube-controller-manager => k8s.io/kube-controller-manager v0.37.4
+	k8s.io/kube-proxy => k8s.io/kube-proxy v0.37.4
+	k8s.io/kube-scheduler => k8s.io/kube-scheduler v0.37.4
+	k8s.io/kubectl => k8s.io/kubectl v0.37.4
+	k8s.io/kubelet => k8s.io/kubelet v0.37.4
+	k8s.io/metrics => k8s.io/metrics v0.37.4
+	k8s.io/mount-utils => k8s.io/mount-utils v0.37.4
+	k8s.io/pod-security-admission => k8s.io/pod-security-admission v0.37.4
+	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.37.4
+	sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.3
+	vbom.ml/util => github.com/fvbommel/util v0.0.3
+)
+
 require (
 	github.com/coder/websocket v1.8.17
 	github.com/codeready-toolchain/api v0.0.0-20261209080720-f53af52b6da4
@@ -36,42 +71,9 @@ require (
 	knative.dev/pkg v0.0.0-20261130212613-b55b570322fe
 	oras.land/oras-go/v2 v2.7.1
 	sigs.k8s.io/controller-runtime v0.25.3
+	// Grouped with kubernetes/kueue manifests via renovate.json packageRules groupName "kueue".
+	sigs.k8s.io/kueue v0.19.14
 	sigs.k8s.io/yaml v1.6.0
-)
-
-replace (
-	github.com/antlr/antlr4 => github.com/antlr/antlr4 v0.0.0-20211106181442-e4c1a74c66bd
-	github.com/apcera/gssapi => github.com/openshift/gssapi v0.0.0-20260819120910-d6b72669a11e
-	github.com/docker/distribution => github.com/docker/distribution v2.8.3+incompatible
-	github.com/docker/distribution/reference => github.com/distribution/reference v0.6.0
-	github.com/docker/docker => github.com/docker/docker v28.5.2+incompatible
-	github.com/konflux-ci/konflux-ci/operator => ../../operator
-	k8s.io/api => k8s.io/api v0.37.4
-	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.37.4
-	k8s.io/apimachinery => k8s.io/apimachinery v0.37.4
-	k8s.io/apiserver => k8s.io/apiserver v0.37.4
-	k8s.io/cli-runtime => k8s.io/cli-runtime v0.37.4
-	k8s.io/client-go => k8s.io/client-go v0.37.4
-	k8s.io/cloud-provider => k8s.io/cloud-provider v0.37.4
-	k8s.io/cluster-bootstrap => k8s.io/cluster-bootstrap v0.37.4
-	k8s.io/code-generator => k8s.io/code-generator v0.37.4
-	k8s.io/component-base => k8s.io/component-base v0.37.4
-	k8s.io/component-helpers => k8s.io/component-helpers v0.37.4
-	k8s.io/controller-manager => k8s.io/controller-manager v0.37.4
-	k8s.io/cri-api => k8s.io/cri-api v0.37.4
-	k8s.io/csi-translation-lib => k8s.io/csi-translation-lib v0.37.4
-	k8s.io/kube-aggregator => k8s.io/kube-aggregator v0.37.4
-	k8s.io/kube-controller-manager => k8s.io/kube-controller-manager v0.37.4
-	k8s.io/kube-proxy => k8s.io/kube-proxy v0.37.4
-	k8s.io/kube-scheduler => k8s.io/kube-scheduler v0.37.4
-	k8s.io/kubectl => k8s.io/kubectl v0.37.4
-	k8s.io/kubelet => k8s.io/kubelet v0.37.4
-	k8s.io/metrics => k8s.io/metrics v0.37.4
-	k8s.io/mount-utils => k8s.io/mount-utils v0.37.4
-	k8s.io/pod-security-admission => k8s.io/pod-security-admission v0.37.4
-	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.37.4
-	sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.3
-	vbom.ml/util => github.com/fvbommel/util v0.0.3
 )
 
 require (

@@ -1,0 +1,188 @@
+name: Operator MultiKueue Kind Smoke
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  check-changes:
+    name: Check for relevant changes
+    runs-on: ubuntu-slim
+    outputs:
+      run: ${{ steps.changed-files.outputs.any_changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+      - name: Check for changes
+        uses: tj-actions/changed-files@24d32ffd492484c1d75e0c0b894501ddb9d30d62  # v47
+        id: changed-files
+        with:
+          files: |
+            operator/**
+            kind-config.yaml
+            scripts/deploy-multicluster-local.sh
+            scripts/deploy-spoke-local.sh
+            scripts/deploy-local.sh
+            scripts/helpers/**
+            scripts/setup-kind-local-cluster.sh
+            dependencies/cert-manager/**
+            dependencies/kueue/**
+            dependencies/multicluster-local/**
+            dependencies/tekton-operator/**
+            dependencies/tekton-config/**
+            test/go-tests/multikueuekind/**
+            test/go-tests/go.mod
+            test/go-tests/go.sum
+            .github/workflows/operator-multikueue-kind-smoke.yaml
+
+  multikueue-kind-smoke:
+    name: Kind MultiKueue hub+spoke (ARM64)
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 60
+    needs: check-changes
+    if: needs.check-changes.outputs.run == 'true'
+    env:
+      # renovate: datasource=github-releases depName=kubernetes-sigs/kind
+      KIND_VERSION: "0.33.0"
+      # renovate: datasource=github-releases depName=kubernetes/kubernetes
+      KUBECTL_VERSION: "1.38.0"
+      KIND_EXPERIMENTAL_PROVIDER: podman
+      CONTAINER_TOOL: podman
+      OPERATOR_IMAGE: localhost/konflux-operator:local
+      OPERATOR_INSTALL_METHOD: build
+      SPOKE_COUNT: "1"
+      SKIP_SECRETS: "true"
+      VERIFY_HUB_SPOKE_API: "1"
+      KIND_MEMORY_GB: "5"
+      GOTOOLCHAIN: auto
+      # Merged kubeconfig path is set in steps via $RUNNER_TEMP (runner context
+      # is not available in job-level env). Deploy writes private per-cluster
+      # files under WORK_DIR (CWE-59); smoke/diagnostics use the merged file.
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
+      - name: Prepare Podman and host limits
+        run: |
+          set -euo pipefail
+          # Ubuntu restricts unprivileged user namespaces by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Kind rootless needs cgroup v2.
+          podman info --format json | jq -e '.host.cgroupVersion == "v2" and .host.security.rootless == true'
+          # Multi-cluster Kind: inotify + keyring quotas (pods otherwise stick in ContainerCreating).
+          sudo sysctl -w fs.inotify.max_user_watches=524288
+          sudo sysctl -w fs.inotify.max_user_instances=512
+          sudo sysctl -w kernel.keys.maxkeys=2000
+          sudo sysctl -w kernel.keys.maxbytes=2000000
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: |
+            operator/go.sum
+            test/go-tests/go.sum
+
+      - name: Install Kind, kubectl, and kustomize
+        run: |
+          set -euo pipefail
+          curl -fsSLo "${RUNNER_TEMP}/kind" "https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/kind-linux-arm64"
+          curl -fsSLo "${RUNNER_TEMP}/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/arm64/kubectl"
+          chmod +x "${RUNNER_TEMP}/kind" "${RUNNER_TEMP}/kubectl"
+          sudo mv "${RUNNER_TEMP}/kind" "${RUNNER_TEMP}/kubectl" /usr/local/bin/
+          # deploy-multicluster / deploy-local expect kustomize on PATH.
+          (cd operator && make kustomize)
+          echo "${GITHUB_WORKSPACE}/operator/bin" >>"${GITHUB_PATH}"
+
+      - name: Build operator image
+        working-directory: operator
+        run: make docker-build IMG="${OPERATOR_IMAGE}" CONTAINER_TOOL=podman
+
+      - name: Deploy MultiKueue Kind environment
+        run: |
+          set -euo pipefail
+          ./scripts/deploy-multicluster-local.sh
+          # Publish merged hub+spoke contexts for later steps (CWE-59 private
+          # per-cluster kubeconfigs from deploy are not in ~/.kube/config).
+          # shellcheck source=scripts/helpers/multicluster-common.sh
+          . scripts/helpers/multicluster-common.sh
+          # shellcheck source=scripts/helpers/multicluster-wiring.sh
+          . scripts/helpers/multicluster-wiring.sh
+          clusters=(konflux-hub)
+          i=1
+          while [ "${i}" -le "${SPOKE_COUNT}" ]; do
+            clusters+=("konflux-spoke-${i}")
+            i=$((i + 1))
+          done
+          MULTIKUEUE_KUBECONFIG="${RUNNER_TEMP}/multikueue-kind.kubeconfig"
+          write_merged_kind_kubeconfig "${MULTIKUEUE_KUBECONFIG}" "${clusters[@]}"
+          echo "KUBECONFIG=${MULTIKUEUE_KUBECONFIG}" >>"${GITHUB_ENV}"
+
+      - name: Run MultiKueue Kind smoke tests
+        working-directory: test/go-tests
+        env:
+          MULTIKUEUE_SLEEP_SECONDS: "30"
+          # KUBECONFIG inherited from GITHUB_ENV (merged file from deploy step).
+        run: |
+          set -euo pipefail
+          go test ./multikueuekind/ -v -timeout 45m --ginkgo.v
+
+      - name: Collect failure diagnostics
+        if: failure()
+        run: |
+          set +e
+          # Rebuild from whatever Kind clusters exist after a partial deploy
+          # (same CWE-59 private-kubeconfig rationale as the deploy step).
+          # shellcheck source=scripts/helpers/multicluster-common.sh
+          . scripts/helpers/multicluster-common.sh
+          # shellcheck source=scripts/helpers/multicluster-wiring.sh
+          . scripts/helpers/multicluster-wiring.sh
+          clusters=()
+          while IFS= read -r c; do
+            case "${c}" in
+              konflux-hub|konflux-spoke-*) clusters+=("${c}") ;;
+            esac
+          done < <(kind get clusters 2>/dev/null || true)
+          MULTIKUEUE_KUBECONFIG="${KUBECONFIG:-${RUNNER_TEMP}/multikueue-kind.kubeconfig}"
+          if [ "${#clusters[@]}" -gt 0 ]; then
+            write_merged_kind_kubeconfig "${MULTIKUEUE_KUBECONFIG}" "${clusters[@]}"
+            export KUBECONFIG="${MULTIKUEUE_KUBECONFIG}"
+          fi
+          echo "=== kind clusters ==="
+          kind get clusters
+          contexts=()
+          for c in "${clusters[@]+"${clusters[@]}"}"; do
+            contexts+=("kind-${c}")
+          done
+          if [ "${#contexts[@]}" -eq 0 ]; then
+            contexts=(kind-konflux-hub)
+            i=1
+            while [ "${i}" -le "${SPOKE_COUNT}" ]; do
+              contexts+=("kind-konflux-spoke-${i}")
+              i=$((i + 1))
+            done
+          fi
+          for ctx in "${contexts[@]}"; do
+            echo "=== ${ctx}: konflux / pods (selected) ==="
+            kubectl --context "${ctx}" get konflux -A -o wide 2>/dev/null
+            kubectl --context "${ctx}" get pods -A 2>/dev/null | head -80
+            echo "=== ${ctx}: multikueue-smoke ==="
+            kubectl --context "${ctx}" -n multikueue-smoke get pipelineruns,taskruns,pods,workloads -o wide 2>/dev/null
+          done
+          echo "=== hub MultiKueue ==="
+          kubectl --context kind-konflux-hub get multikueuecluster,admissioncheck,clusterqueue -A -o wide 2>/dev/null
+          kubectl --context kind-konflux-hub get tektonconfig config -o yaml 2>/dev/null | tail -80
+          kubectl --context kind-konflux-hub -n kueue-system logs deploy/kueue-controller-manager --tail=80 2>/dev/null
+          for ctx in "${contexts[@]}"; do
+            [ "${ctx}" = kind-konflux-hub ] && continue
+            kubectl --context "${ctx}" get tektonconfig config -o yaml 2>/dev/null | tail -40
+          done
+          kubectl --context kind-konflux-hub logs deployment/konflux-operator-controller-manager -n konflux-operator --tail=80 2>/dev/null

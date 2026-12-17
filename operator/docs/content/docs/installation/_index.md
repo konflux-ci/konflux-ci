@@ -11,6 +11,7 @@ the right guide for your situation:
 | My situation | Guide |
 |---|---|
 | Quick local development | [Local Deployment (Kind)]({{< relref "install-local" >}}) |
+| Local MultiKueue hub + spokes (Kind) | [Local MultiKueue (Kind)]({{< relref "install-multicluster-local" >}}) |
 | Existing OpenShift cluster | [Installing on OpenShift]({{< relref "install-openshift" >}}) |
 | Any Kubernetes cluster, building the operator from source | [Building and Installing from Source]({{< relref "install-from-source" >}}) |
 | Any Kubernetes cluster, release bundle | [Installing from Release]({{< relref "install-release" >}}) |
