@@ -27,7 +27,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 )
@@ -531,7 +533,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 		}
 
 		deployment := getImageControllerDeployment(t)
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, managerContainerName)
@@ -563,7 +565,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 			},
 		}
 
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(deployment.Spec.Template.Spec.Containers[0].Env).To(gomega.BeEmpty())
 	})
@@ -573,7 +575,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 		spec := konfluxv1alpha1.KonfluxImageControllerConfigSpec{}
 
 		deployment := getImageControllerDeployment(t)
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, managerContainerName)
@@ -590,7 +592,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 		}
 
 		deployment := getImageControllerDeployment(t)
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -606,7 +608,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 		}
 
 		deployment := getImageControllerDeployment(t)
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -621,7 +623,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 
 		deployment := getImageControllerDeployment(t)
 		originalReplicas := deployment.Spec.Replicas
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).To(gomega.Equal(originalReplicas))
@@ -643,7 +645,7 @@ func TestApplyImageControllerDeploymentCustomizations(t *testing.T) {
 		}
 
 		deployment := getImageControllerDeployment(t)
-		err := applyImageControllerDeploymentCustomizations(deployment, spec)
+		err := applyImageControllerDeploymentCustomizations(deployment, spec, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -953,5 +955,32 @@ func TestApplyCronJobCustomizations_MissingContainer(t *testing.T) {
 		g.Expect(err).To(gomega.HaveOccurred())
 		g.Expect(err.Error()).To(gomega.ContainSubstring("container"))
 		g.Expect(err.Error()).To(gomega.ContainSubstring(imagePrunerContainerName))
+	})
+}
+
+func TestApplyImageControllerDeploymentCustomizationsQuayCAHash(t *testing.T) {
+	t.Run("stamps CA hash annotation when hash is non-empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		deployment := getImageControllerDeployment(t)
+		hash := contenthash.String("pem-content")
+
+		err := applyImageControllerDeploymentCustomizations(
+			deployment, konfluxv1alpha1.KonfluxImageControllerConfigSpec{}, hash)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(deployment.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(common.TrustedCAHashAnnotation, hash))
+	})
+
+	t.Run("omits CA hash annotation when hash is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		deployment := getImageControllerDeployment(t)
+		if deployment.Spec.Template.Annotations == nil {
+			deployment.Spec.Template.Annotations = map[string]string{}
+		}
+		deployment.Spec.Template.Annotations[common.TrustedCAHashAnnotation] = "stale-hash"
+
+		err := applyImageControllerDeploymentCustomizations(
+			deployment, konfluxv1alpha1.KonfluxImageControllerConfigSpec{}, "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(deployment.Spec.Template.Annotations).NotTo(gomega.HaveKey(common.TrustedCAHashAnnotation))
 	})
 }
