@@ -88,6 +88,22 @@ var tektonResultsRouteCA = routeCA{
 	},
 }
 
+var kiteRouteCA = routeCA{
+	field:          "kite",
+	name:           "Kite",
+	configMapName:  kiteCAConfigMapName,
+	hashAnnotation: kiteCAHashAnnotation,
+	pathEnv:        kiteCAPathEnv,
+	path:           kiteCAPath,
+	secretRef: func(ui *konfluxv1alpha1.KonfluxUI) *konfluxv1alpha1.CABundleSecretReference {
+		proxy := ui.Spec.GetProxy()
+		if proxy.Endpoints == nil || proxy.Endpoints.Kite == nil || !proxy.Endpoints.Kite.Enabled {
+			return nil
+		}
+		return proxy.Endpoints.Kite.CABundleSecretRef
+	},
+}
+
 // reconcileRouteCA publishes only the selected public CA certificates in the UI
 // namespace. Errors leave the last applied bundle and Deployment intact.
 func (r *KonfluxUIReconciler) reconcileRouteCA(
