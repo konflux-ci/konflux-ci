@@ -35,35 +35,58 @@
     },
     {
       "description": "Use Jetstack Helm repo for cert-manager and trust-manager charts",
-      "matchDatasources": ["helm"],
-      "matchPackageNames": ["cert-manager", "trust-manager"],
-      "registryUrls": ["https://charts.jetstack.io"]
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "cert-manager",
+        "trust-manager"
+      ],
+      "registryUrls": [
+        "https://charts.jetstack.io"
+      ]
     },
     {
       "description": "Use Sigstore Helm repo for scaffold chart",
-      "matchDatasources": ["helm"],
-      "matchPackageNames": ["scaffold"],
-      "registryUrls": ["https://sigstore.github.io/helm-charts"]
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "scaffold"
+      ],
+      "registryUrls": [
+        "https://sigstore.github.io/helm-charts"
+      ]
     },
     {
       "description": "Sigstore scaffold chart is an optional integration",
-      "matchDatasources": ["helm"],
-      "matchPackageNames": ["scaffold"],
+      "matchDatasources": [
+        "helm"
+      ],
+      "matchPackageNames": [
+        "scaffold"
+      ],
       "additionalBranchPrefix": "integrations/"
     },
     {
       "description": "Propagate operator go.mod updates to test/go-tests via local replace",
-      "matchManagers": ["gomod"],
+      "matchManagers": [
+        "gomod"
+      ],
       "matchFileNames": [
         "operator/**"
       ],
-      "postUpdateOptions": ["gomodTidyAll"]
+      "postUpdateOptions": [
+        "gomodTidyAll"
+      ]
     }
   ],
   "gomod": {
     "packageRules": [
       {
-        "matchDepTypes": ["indirect"],
+        "matchDepTypes": [
+          "indirect"
+        ],
         "enabled": false
       }
     ]
@@ -77,7 +100,9 @@
       "tasks/**",
       "pipelines/**"
     ],
-    "schedule": ["* * * * *"]
+    "schedule": [
+      "* * * * *"
+    ]
   },
   "customDatasources": {
     "envtest": {
@@ -95,7 +120,7 @@
         "/(^|/)kustomization\\.(yaml|yml)$/"
       ],
       "matchStrings": [
-        "- (?<packageName>https:\/\/github\\.com\/[^/]+\/[^/]+)\/.*\\?ref=(?<currentDigest>[a-f0-9]{40})"
+        "- (?<packageName>https://github\\.com/[^/]+/[^/]+)/.*\\?ref=(?<currentDigest>[a-f0-9]{40})"
       ],
       "datasourceTemplate": "git-refs",
       "currentValueTemplate": "main"
@@ -107,7 +132,7 @@
         "/(^|/)kustomization\\.(yaml|yml)$/"
       ],
       "matchStrings": [
-        "- (?<packageName>https:\/\/github\\.com\/[^/]+\/[^/]+)\/.*\\?ref=[a-f0-9]{40}",
+        "- (?<packageName>https://github\\.com/[^/]+/[^/]+)/.*\\?ref=[a-f0-9]{40}",
         "newTag:\\s+(?<currentDigest>[a-f0-9]{40})"
       ],
       "datasourceTemplate": "git-refs",
@@ -131,7 +156,7 @@
         "/operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml/"
       ],
       "matchStrings": [
-        "- verify_ec_task_git_url=(?<packageName>https:\/\/github\\.com\/conforma\/cli)\\.git",
+        "- verify_ec_task_git_url=(?<packageName>https://github\\.com/conforma/cli)\\.git",
         "- verify_ec_task_git_revision=(?<currentDigest>[a-f0-9]{40})"
       ],
       "datasourceTemplate": "git-refs",
@@ -235,7 +260,9 @@
       "managerFilePatterns": [
         "/^operator/\\.golangci-lint-version$/"
       ],
-      "matchStrings": ["^(?<currentValue>v?\\d+\\.\\d+\\.\\d+)\\s*$"],
+      "matchStrings": [
+        "^(?<currentValue>v?\\d+\\.\\d+\\.\\d+)\\s*$"
+      ],
       "autoReplaceStringTemplate": "v{{{newValue}}}",
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "golangci/golangci-lint",
@@ -268,6 +295,20 @@
       ],
       "datasourceTemplate": "docker",
       "currentValueTemplate": "latest"
+    },
+    {
+      "description": "Track testrepo commit SHAs in e2e constants",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/test/go-tests/pkg/constants/constants\\.go$/"
+      ],
+      "matchStrings": [
+        "// renovate: datasource=git-refs depName=(?<packageName>https:\\/\\/github\\.com\\/[^\\s]+)",
+        "DefaultIntegrationS\\w*RepoRevision\\s+string\\s*=\\s*\"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "currentValueTemplate": "main"
     },
     {
       "description": "Track kube-linter version in shell scripts",
