@@ -76,28 +76,10 @@ EOF
     echo "  To clear the cache: rm -rf ${cache_dir}"
 }
 
-# Increase inotify limits on Linux (only if current values are lower than required)
-if [[ "$(uname)" == "Linux" ]]; then
-    WATCHES_REQUIRED=524288
-    INSTANCES_REQUIRED=512
-    WATCHES_CURRENT=$(cat /proc/sys/fs/inotify/max_user_watches 2>/dev/null || echo 0)
-    INSTANCES_CURRENT=$(cat /proc/sys/fs/inotify/max_user_instances 2>/dev/null || echo 0)
-    if [[ "$WATCHES_CURRENT" -lt "$WATCHES_REQUIRED" ]] || [[ "$INSTANCES_CURRENT" -lt "$INSTANCES_REQUIRED" ]]; then
-        echo "Increasing inotify limits for Kind cluster..."
-        echo "  Current:  max_user_watches=${WATCHES_CURRENT}, max_user_instances=${INSTANCES_CURRENT}"
-        echo "  Required: max_user_watches=${WATCHES_REQUIRED}, max_user_instances=${INSTANCES_REQUIRED}"
-        echo ""
-        echo "You may be prompted for your password. If you prefer, cancel and run"
-        echo "these commands yourself, then rerun this script:"
-        echo "  sudo sysctl fs.inotify.max_user_watches=${WATCHES_REQUIRED}"
-        echo "  sudo sysctl fs.inotify.max_user_instances=${INSTANCES_REQUIRED}"
-        echo ""
-        sudo sysctl fs.inotify.max_user_watches="${WATCHES_REQUIRED}"
-        sudo sysctl fs.inotify.max_user_instances="${INSTANCES_REQUIRED}"
-    else
-        echo "inotify limits already sufficient (watches=${WATCHES_CURRENT}, instances=${INSTANCES_CURRENT})."
-    fi
-fi
+# shellcheck source-path=SCRIPTDIR
+# shellcheck disable=SC1091 source=helpers/ensure-linux-inotify-limits.sh
+. "${SCRIPT_DIR}/helpers/ensure-linux-inotify-limits.sh"
+ensure_linux_inotify_limits
 
 # Podman machine setup and validation on macOS
 ORIGINAL_PODMAN_DEFAULT=""
@@ -277,16 +259,17 @@ kind create cluster --name "${KIND_CLUSTER}" --config "${KIND_CONFIG}"
 sleep 2
 
 # Optionally increase the Podman PID limit if the feature is enabled and Podman is the active runtime.
+CONTROL_PLANE_CONTAINER="${KIND_CLUSTER}-control-plane"
 if [[ "${INCREASE_PODMAN_PIDS_LIMIT}" -eq 1 ]] && \
    command -v podman &> /dev/null && \
-   [ -n "$(podman ps -q --filter 'name=^konflux-control-plane$')" ]; then
+   [ -n "$(podman ps -q --filter "name=^${CONTROL_PLANE_CONTAINER}$")" ]; then
     echo "Increasing Podman PID limit for better Tekton performance..."
-    podman update --pids-limit 8192 konflux-control-plane
+    podman update --pids-limit 8192 "${CONTROL_PLANE_CONTAINER}"
 else
     echo "Skipping Podman PID limit increase."
 fi
 
-echo "✓ Kind cluster 'konflux' created successfully"
+echo "✓ Kind cluster '${KIND_CLUSTER}' created successfully"
 echo ""
 echo "Next steps:"
 echo "  1. Deploy dependencies: ./scripts/deploy-deps.sh"

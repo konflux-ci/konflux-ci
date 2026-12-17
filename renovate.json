@@ -34,6 +34,15 @@
       "description": "Group core Tekton components for coordinated updates. Note: tektoncd/results is managed by the operator and its version is determined by the operator version."
     },
     {
+      "groupName": "kueue",
+      "description": "Keep dependencies/kueue manifests (kubernetes-sigs/kueue) and test/go-tests sigs.k8s.io/kueue on the same release",
+      "matchPackageNames": [
+        "kubernetes-sigs/kueue",
+        "sigs.k8s.io/kueue"
+      ]
+    },
+
+    {
       "description": "Use Jetstack Helm repo for cert-manager and trust-manager charts",
       "matchDatasources": ["helm"],
       "matchPackageNames": ["cert-manager", "trust-manager"],
@@ -285,6 +294,19 @@
       ],
       "datasourceTemplate": "docker",
       "currentValueTemplate": "latest"
+    },
+    {
+      "description": "Track MultiKueue hub→spoke verify pod kubectl image tag+digest",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/dependencies/multicluster-local/multikueue/verify-spoke-api-pod\\.yaml\\.in$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=docker depName=(?<depName>[^\\s]+)",
+        "image:\\s+[^:\\s]+:(?<currentValue>v?[0-9][^@\\s]*)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
     },
     {
       "description": "Track kube-linter version in shell scripts",
