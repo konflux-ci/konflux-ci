@@ -41,27 +41,27 @@ data:
     -n <namespace> -u <admin-user>\n\nCreate a new Konflux tenant namespace with all
     required resources.\n\nRequired arguments:\n  -n, --namespace    Name of the tenant
     namespace to create\n  -u, --admin-user   Name of the admin user (e.g., user1@konflux.dev)\n\nExample:\n
-    \ $(basename \"$0\") -n my-tenant -u user1@konflux.dev\nEOF\n    exit 1\n}\n\n#
-    Parse arguments\nwhile [[ $# -gt 0 ]]; do\n    case $1 in\n        -n|--namespace)\n
-    \           NAMESPACE=\"$2\"\n            shift 2\n            ;;\n        -u|--admin-user)\n
-    \           ADMIN_USER=\"$2\"\n            shift 2\n            ;;\n        -h|--help)\n
-    \           usage\n            ;;\n        *)\n            echo \"Unknown option:
-    $1\"\n            usage\n            ;;\n    esac\ndone\n\n# Validate required
-    arguments\nif [[ -z \"${NAMESPACE}\" ]]; then\n    echo \"Error: Namespace is
-    required\"\n    usage\nfi\n\nif [[ -z \"${ADMIN_USER}\" ]]; then\n    echo \"Error:
-    Admin user is required\"\n    usage\nfi\n\necho \"\U0001F3D7️  Creating Konflux
-    tenant namespace: ${NAMESPACE}\"\n\n# Create the namespace with tenant label\necho
-    \"\U0001F4E6 Creating namespace...\"\nkubectl apply -f - <<EOF\napiVersion: v1\nkind:
-    Namespace\nmetadata:\n  name: ${NAMESPACE}\n  labels:\n    konflux-ci.dev/type:
-    tenant\nEOF\n\n# Create RoleBinding for admin user\necho \"\U0001F451 Creating
-    RoleBinding for admin user: ${ADMIN_USER}...\"\nkubectl apply -f - <<EOF\napiVersion:
-    rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: ${ADMIN_USER%%@*}-konflux-admin\n
-    \ namespace: ${NAMESPACE}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind:
-    ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n- kind: User\n  name:
-    ${ADMIN_USER}\n  apiGroup: rbac.authorization.k8s.io\nEOF\n\necho \"✅ Tenant namespace
-    '${NAMESPACE}' created successfully!\"\necho \"\"\necho \"Resources created:\"\necho
-    \"  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type: tenant)\"\necho
-    \"  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\n"
+    \ $(basename \"$0\") -n my-tenant -u user1@konflux.dev\nEOF\n}\n\n# Parse arguments\nwhile
+    [[ $# -gt 0 ]]; do\n    case $1 in\n        -n|--namespace)\n            NAMESPACE=\"$2\"\n
+    \           shift 2\n            ;;\n        -u|--admin-user)\n            ADMIN_USER=\"$2\"\n
+    \           shift 2\n            ;;\n        -h|--help)\n            usage\n            exit
+    0\n            ;;\n        *)\n            echo \"Unknown option: $1\" >&2\n            usage
+    >&2\n            exit 1\n            ;;\n    esac\ndone\n\n# Validate required
+    arguments\nif [[ -z \"${NAMESPACE:-}\" ]]; then\n    echo \"Error: Namespace is
+    required\" >&2\n    usage >&2\n    exit 1\nfi\n\nif [[ -z \"${ADMIN_USER:-}\"
+    ]]; then\n    echo \"Error: Admin user is required\" >&2\n    usage >&2\n    exit
+    1\nfi\n\necho \"\U0001F3D7️  Creating Konflux tenant namespace: ${NAMESPACE}\"\n\n#
+    Create the namespace with tenant label\necho \"\U0001F4E6 Creating namespace...\"\nkubectl
+    apply -f - <<EOF\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: ${NAMESPACE}\n
+    \ labels:\n    konflux-ci.dev/type: tenant\nEOF\n\n# Create RoleBinding for admin
+    user\necho \"\U0001F451 Creating RoleBinding for admin user: ${ADMIN_USER}...\"\nkubectl
+    apply -f - <<EOF\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n
+    \ name: ${ADMIN_USER%%@*}-konflux-admin\n  namespace: ${NAMESPACE}\nroleRef:\n
+    \ apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n-
+    kind: User\n  name: ${ADMIN_USER}\n  apiGroup: rbac.authorization.k8s.io\nEOF\n\necho
+    \"✅ Tenant namespace '${NAMESPACE}' created successfully!\"\necho \"\"\necho \"Resources
+    created:\"\necho \"  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type:
+    tenant)\"\necho \"  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\n"
 kind: ConfigMap
 metadata:
   name: create-tenant
@@ -105,8 +105,8 @@ data:
     its components)\n  $(basename \"$0\") -a my-app\n\n  # Specify a custom managed
     namespace\n  $(basename \"$0\") -m my-managed-ns\n\n  # Explicitly specify components\n
     \ $(basename \"$0\") -c component-a -c component-b\n\n  # Full customization\n
-    \ $(basename \"$0\") -t my-tenant -m my-managed -a my-app -c comp1 -c comp2\nEOF\n
-    \   exit 1\n}\n\n# Wait for an ImageRepository to reach \"ready\" state\nwait_for_imagerepository()
+    \ $(basename \"$0\") -t my-tenant -m my-managed -a my-app -c comp1 -c comp2\nEOF\n}\n\n#
+    Wait for an ImageRepository to reach \"ready\" state\nwait_for_imagerepository()
     {\n    local name=\"$1\"\n    local elapsed=0\n    while [[ $elapsed -lt $WAIT_TIMEOUT
     ]]; do\n        local state\n        state=$(kubectl get imagerepository \"${name}\"
     -n \"${MANAGED_NS}\" \\\n            -o jsonpath='{.status.state}' 2>/dev/null
@@ -123,7 +123,7 @@ data:
     be set explicitly, at create time, to a non-serviceaccount identity.\n# Must be
     a valid Kubernetes label value (no '@'; use '.' for email-like values).\nRELEASE_AUTHOR=\"konflux-ci.noreply\"\n#
     renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog
-    currentValue=development\nCATALOG_REVISION=\"7b6851cc3dba8bc6833af3c4f30bbdf295451fcb\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
+    currentValue=development\nCATALOG_REVISION=\"f649bac41abfe2c9452822e37e18fc19fa442afe\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
     [[ $# -gt 0 ]]; do\n    case $1 in\n        -t|--tenant-namespace)\n            TENANT_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -m|--managed-namespace)\n            MANAGED_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -a|--application)\n            APPLICATION=\"$2\"\n
@@ -135,21 +135,21 @@ data:
     \           shift 2\n            ;;\n        -A|--release-author)\n            RELEASE_AUTHOR=\"$2\"\n
     \           shift 2\n            ;;\n        -R|--catalog-revision)\n            CATALOG_REVISION=\"$2\"\n
     \           shift 2\n            ;;\n        -I|--image-name-prefix)\n            IMAGE_NAME_PREFIX=\"$2\"\n
-    \           shift 2\n            ;;\n        -h|--help)\n            usage\n            ;;\n
-    \       *)\n            echo \"Unknown option: $1\"\n            usage\n            ;;\n
-    \   esac\ndone\n\n# Validate RELEASE_AUTHOR before creating anything: a value
-    kubectl apply rejects at\n# step 13 (e.g. containing '@') would otherwise fail
-    after step 12 has already\n# created the ReleasePlanAdmission, under set -eu,
-    reproducing the exact\n# dangling-ReleasePlanAdmission state this flag exists
-    to avoid.\nif [[ -z \"${RELEASE_AUTHOR}\" ]] || ! [[ \"${RELEASE_AUTHOR}\" =~
-    ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$ ]]; then\n    echo \"Error: --release-author
-    value '${RELEASE_AUTHOR}' is not a valid Kubernetes label value.\" >&2\n    echo
-    \"  Must be non-empty, <=63 chars, start/end alphanumeric, and contain only\"
-    >&2\n    echo \"  alphanumerics, '-', '_', '.' ('@' is not allowed in label values).\"
-    >&2\n    exit 1\nfi\n\n# Parse PRODUCT_NAME default value based on APPLICATION
-    value (after args parsing)\nPRODUCT_NAME=${PRODUCT_NAME:-$APPLICATION}\n\n# Generate
-    a unique image name prefix to avoid credential collisions between\n# concurrent
-    CI runs that share the same Quay organization.\nif [[ -z \"${IMAGE_NAME_PREFIX}\"
+    \           shift 2\n            ;;\n        -h|--help)\n            usage\n            exit
+    0\n            ;;\n        *)\n            echo \"Unknown option: $1\" >&2\n            usage
+    >&2\n            exit 1\n            ;;\n    esac\ndone\n\n# Validate RELEASE_AUTHOR
+    before creating anything: a value kubectl apply rejects at\n# step 13 (e.g. containing
+    '@') would otherwise fail after step 12 has already\n# created the ReleasePlanAdmission,
+    under set -eu, reproducing the exact\n# dangling-ReleasePlanAdmission state this
+    flag exists to avoid.\nif [[ -z \"${RELEASE_AUTHOR}\" ]] || ! [[ \"${RELEASE_AUTHOR}\"
+    =~ ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$ ]]; then\n    echo \"Error:
+    --release-author value '${RELEASE_AUTHOR}' is not a valid Kubernetes label value.\"
+    >&2\n    echo \"  Must be non-empty, <=63 chars, start/end alphanumeric, and contain
+    only\" >&2\n    echo \"  alphanumerics, '-', '_', '.' ('@' is not allowed in label
+    values).\" >&2\n    exit 1\nfi\n\n# Parse PRODUCT_NAME default value based on
+    APPLICATION value (after args parsing)\nPRODUCT_NAME=${PRODUCT_NAME:-$APPLICATION}\n\n#
+    Generate a unique image name prefix to avoid credential collisions between\n#
+    concurrent CI runs that share the same Quay organization.\nif [[ -z \"${IMAGE_NAME_PREFIX}\"
     ]]; then\n    RANDOM_SUFFIX=$(od -An -tx1 -N3 /dev/urandom | tr -d ' ')\n    IMAGE_NAME_PREFIX=\"${MANAGED_NS}-${RANDOM_SUFFIX}\"\nfi\n\n#
     OpenShift registers config.openshift.io API resources. Without -o name, kubectl
     still exits 0\n# when the group is absent (header-only table); -o name yields

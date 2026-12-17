@@ -10,13 +10,13 @@ data:
     - name: fbc-builder
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-fbc-builder@sha256:12f16a4a48281dc68c6762473108259520468aeee810ef1573df9f047f407d05
     - name: docker-build
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:e4dd9d53f948411c4289eccc7aea0c65a7e850bf4734b30a09fa5a60ba5445d6
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:493bddd5ae461567e24c207a053749ccc5f48f5db710db59ec4edc49766acbae
     - name: docker-build-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:78322e3896b5783d10a54fa2396a9777fed3d460be66d6526e269e7e984a11cf
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:70c58b70f10470d59eb361e0bdf1fc7e0a857bd2468973ebfdaa21bcb689e73b
     - name: tekton-bundle-builder
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:da47e647186cdbf90ff417156c707347e5de192cd96f6d43273b57cf7a713c0d
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:3431c669d3f411f18e9f4ac6f343ab7034bef0c94f9728ec27d4bae25d4db574
     - name: tekton-bundle-builder-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:76acd06dea83377f5f7dd2991284950a739f88c13919c8e1d2f269ad1c21b4be
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:aaa65492e61d5bc4e190858b0e35a24411463b27edbd09877bff9cf0b21d7755
     - name: docker-build-oci-ta-min
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:ceaeeccfa80c92ce2405031a70a74a1eed1d3431914f3020bc5439ab0249d7df
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:76e7b6ad65dc35c0810325b12e29147f0b702c125f4d182747155b495b636768
       description: minimal version of the docker-build-oci-ta pipeline, which requires less compute resources. In addition, it doesn't contain tasks which require user provided secrets.

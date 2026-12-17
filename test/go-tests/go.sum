@@ -273,8 +273,8 @@ github.com/nbio/st v0.0.0-20140626010706-e9e8d9816f32 h1:W6apQkHrMkS0Muv8G/TipAy
 github.com/nbio/st v0.0.0-20140626010706-e9e8d9816f32/go.mod h1:9wM+0iRr9ahx58uYLpLIr5fm8diHn0JbqRycJi6w0Ms=
 github.com/oklog/ulid/v2 v2.1.2 h1:IEclFb9JNvzYA6MW2SCxbLzcHTVsfqm3PrqGQJH5zec=
 github.com/oklog/ulid/v2 v2.1.2/go.mod h1:rcEKHmBBKfef9DhnvX7y1HZBYxjXb0cP5ExxNsTT1QQ=
-github.com/onsi/ginkgo/v2 v2.36.0 h1:l8YMuxq4X1Pm4ePlMPUJEtctUbTiy+nsmqhAXMGDulY=
-github.com/onsi/ginkgo/v2 v2.36.0/go.mod h1:kkLpw3y0uKVZHejGixkC77HvXTQt25F6RaUIKHQym4I=
+github.com/onsi/ginkgo/v2 v2.37.0 h1:BvjLVnxfyeQIBZDHuKXMpbW/rJWfegBxsGkw7n04mTA=
+github.com/onsi/ginkgo/v2 v2.37.0/go.mod h1:kkLpw3y0uKVZHejGixkC77HvXTQt25F6RaUIKHQym4I=
 github.com/onsi/gomega v1.45.0 h1:xpeWdsohlUzRxFUutPre5uxBMq/Nf/P4WjkD652KCsc=
 github.com/onsi/gomega v1.45.0/go.mod h1:vBqSWf+GIMFRzr/kB1YAXm/6xEIPEBSUaxo2FuZUFRo=
 github.com/opencontainers/go-digest v1.0.0 h1:apOUWs51W5PlhuyGyz9FCeeBIOUDA/6nW8Oi/yOhh5U=
@@ -283,10 +283,10 @@ github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJw
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
 github.com/openshift-pipelines/pipelines-as-code v0.55.0 h1:6+Cq03lXu7aohg5FE8GtlLT9vYpLgoyH6uEu07li3H8=
 github.com/openshift-pipelines/pipelines-as-code v0.55.0/go.mod h1:a4JZ4P7B+L4R+RIvsH6BhaDrieT2IBEn7UMN7K8uL4w=
-github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b h1:1ejj1Rn8Vyr0W4HpEJ3MRgSdkjYaP/C9KpUggTs/ZdI=
-github.com/openshift/api v0.0.0-20261212112708-0310bd2fdb3b/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
-github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549 h1:URLn1O9pHgjBE/rHtQ/UYaXgnbt6kPOOFxvUH/+98h8=
-github.com/openshift/client-go v0.0.0-20261214180137-7b67c2ff1549/go.mod h1:ST6NDh6La6MOBr3gck77Wm6uO9RdkBgclGOGROUYMBQ=
+github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e h1:KvO1O/2tkiDuU+vKSQcXCUZa/CzeFZxyCN3obEHuzyw=
+github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
+github.com/openshift/client-go v0.0.0-20261216162715-8f0f78473d9b h1:hrNyZ9N9e6yIm5nj6wu77ixF2lI+PliLYba0Ysk8WhQ=
+github.com/openshift/client-go v0.0.0-20261216162715-8f0f78473d9b/go.mod h1:oZ4vg0p7fFL+eTTGBrWaOynvdeSSfVpjOJchg/J1zyE=
 github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4 h1:3iSOj7xqW9MH/i0pL8XSY5zEm5ZnB4Eq0bKSx9g/NFk=
 github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4/go.mod h1:s1G3few/8gleyuHGzLx5A/kT3ZDqY19Ll5aPJnn54d4=
 github.com/operator-framework/operator-lib v0.19.0 h1:az6ogYj21rtU0SF9uYctRLyKp2dtlqTsmpfehFy6Ce8=
