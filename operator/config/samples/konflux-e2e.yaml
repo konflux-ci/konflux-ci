@@ -22,6 +22,14 @@ spec:
           httpsPort: 30011
       proxy:
         replicas: 1
+        # Kind has no OpenShift service CA. ensure-tekton-results-tls.sh issues Results
+        # TLS from konflux-issuer; trust that CA so the proxy verifies Results
+        # instead of tls_insecure_skip_verify.
+        tektonResults:
+          caBundleSecretRef:
+            namespace: cert-manager
+            name: konflux-ca-secret
+            key: ca.crt
         endpoints:
           kite:
             enabled: true

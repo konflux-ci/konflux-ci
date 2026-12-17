@@ -296,6 +296,8 @@ deploy_upstream_tekton() {
     echo "  🔐 Setting up Tekton Chains RBAC..." >&2
     kubectl apply -k "${script_path}/dependencies/tekton-chains-rbac"
     wait_for_chains_signing_secret tekton-pipelines
+    # Results TLS from konflux-issuer runs after Konflux Ready (issuer is
+    # operator-managed; see scripts/ensure-tekton-results-tls.sh).
 }
 
 deploy_cert_manager() {

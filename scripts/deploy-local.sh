@@ -464,11 +464,21 @@ if [ "${INSTALL_METHOD}" != "none" ]; then
         exit 1
     fi
     echo "✓ Konflux is ready"
+
+    # Kind: replace operator-minted Results leaf now that konflux-issuer exists.
+    # OpenShift is a no-op inside the script (service CA).
+    echo ""
+    echo "========================================="
+    echo "Step 7b: Tekton Results TLS (konflux-issuer)"
+    echo "========================================="
+    bash "${SCRIPT_DIR}/ensure-tekton-results-tls.sh" "${REPO_ROOT}"
 else
     echo ""
     echo "========================================="
     echo "Step 7: Skipped (operator not installed)"
     echo "========================================="
+    echo "After make run + apply CR, issue Results TLS with:"
+    echo "  bash scripts/ensure-tekton-results-tls.sh"
 fi
 
 # Final status
