@@ -227,11 +227,12 @@ func (r *KonfluxIntegrationServiceReconciler) Reconcile(ctx context.Context, req
 				return tc.ApplyOwned(applyCtx, secret)
 			},
 			ApplyServiceMonitor: func(applyCtx context.Context) error {
-				objects, storeErr := r.ObjectStore.GetForComponent(manifests.Integration)
+				sm, ok, storeErr := common.OperandServiceMonitorFromStore(
+					r.ObjectStore, manifests.Integration, integrationServiceNamespace, "integration-service",
+				)
 				if storeErr != nil {
 					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 				}
-				sm, ok := common.OperandServiceMonitorFromObjects(objects, integrationServiceNamespace, "integration-service")
 				if !ok {
 					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
 						integrationServiceNamespace, "integration-service")
