@@ -20,42 +20,27 @@ import (
 	"errors"
 	"testing"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 )
 
-func TestOperandServiceMonitorFromObjects(t *testing.T) {
+func TestOperandServiceMonitorFromStore(t *testing.T) {
 	t.Parallel()
 
-	sm := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
-	sm.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "monitoring.coreos.com",
-		Version: "v1",
-		Kind:    "ServiceMonitor",
-	})
-	sm.SetNamespace(testBuildServiceNamespace)
-	sm.SetName(testBuildServiceNamespace)
-
-	other := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{}}}
-	other.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   "monitoring.coreos.com",
-		Version: "v1",
-		Kind:    "ServiceMonitor",
-	})
-	other.SetNamespace("image-controller")
-	other.SetName("image-controller")
-
-	objects := []client.Object{
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "noop"}},
-		sm,
-		other,
+	store, err := manifests.NewObjectStore(runtime.NewScheme())
+	if err != nil {
+		t.Fatalf("NewObjectStore() error = %v", err)
 	}
 
-	got, ok := OperandServiceMonitorFromObjects(objects, testBuildServiceNamespace, testBuildServiceNamespace)
+	got, ok, err := OperandServiceMonitorFromStore(
+		store, manifests.BuildService, testBuildServiceNamespace, testBuildServiceNamespace,
+	)
+	if err != nil {
+		t.Fatalf("OperandServiceMonitorFromStore() error = %v", err)
+	}
 	if !ok {
 		t.Fatal("expected to find build-service ServiceMonitor")
 	}
@@ -63,8 +48,18 @@ func TestOperandServiceMonitorFromObjects(t *testing.T) {
 		t.Fatalf("unexpected SM: %s/%s", got.GetNamespace(), got.GetName())
 	}
 
-	if _, ok := OperandServiceMonitorFromObjects(objects, testBuildServiceNamespace, "missing"); ok {
+	if _, ok, err := OperandServiceMonitorFromStore(
+		store, manifests.BuildService, testBuildServiceNamespace, "missing",
+	); err != nil {
+		t.Fatalf("OperandServiceMonitorFromStore() for missing ServiceMonitor error = %v", err)
+	} else if ok {
 		t.Fatal("expected missing ServiceMonitor to not be found")
+	}
+
+	if _, _, err := OperandServiceMonitorFromStore(
+		store, manifests.Component("unknown"), testBuildServiceNamespace, testBuildServiceNamespace,
+	); err == nil {
+		t.Fatal("expected unknown component to return an error")
 	}
 }
 
