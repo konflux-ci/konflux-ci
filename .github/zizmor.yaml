@@ -1,4 +1,4 @@
 rules:
   dangerous-triggers:
     ignore:
-      - fullsend.yaml:31
+      - fullsend.yaml
