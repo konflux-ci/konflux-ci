@@ -287,8 +287,8 @@ github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e h1:KvO1O/2tkiDuU+vKS
 github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e/go.mod h1:2oI3aXQFDjjl7l4xA9ZPSkB+l+lyfWLg7P2sWg9yEvM=
 github.com/openshift/client-go v0.0.0-20261216162715-8f0f78473d9b h1:hrNyZ9N9e6yIm5nj6wu77ixF2lI+PliLYba0Ysk8WhQ=
 github.com/openshift/client-go v0.0.0-20261216162715-8f0f78473d9b/go.mod h1:oZ4vg0p7fFL+eTTGBrWaOynvdeSSfVpjOJchg/J1zyE=
-github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4 h1:3iSOj7xqW9MH/i0pL8XSY5zEm5ZnB4Eq0bKSx9g/NFk=
-github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4/go.mod h1:s1G3few/8gleyuHGzLx5A/kT3ZDqY19Ll5aPJnn54d4=
+github.com/openshift/library-go v0.0.0-20261215151322-682ad786df1e h1:mnSJDEPdtXJRlfRxnwRHLDppvLruazw1M13lKiraBeI=
+github.com/openshift/library-go v0.0.0-20261215151322-682ad786df1e/go.mod h1:s1G3few/8gleyuHGzLx5A/kT3ZDqY19Ll5aPJnn54d4=
 github.com/operator-framework/operator-lib v0.19.0 h1:az6ogYj21rtU0SF9uYctRLyKp2dtlqTsmpfehFy6Ce8=
 github.com/operator-framework/operator-lib v0.19.0/go.mod h1:KxycAjFnHt0DBtHmH3Jm7yHcY5sdrshPKTqM/HKAQ08=
 github.com/pandatix/go-abnf v0.5.5 h1:EXex5KkRQx4Dm6GnpAcQnIMBs9KiK0uf8p/wq+4t9PM=
