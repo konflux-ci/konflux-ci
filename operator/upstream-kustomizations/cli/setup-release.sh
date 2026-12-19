@@ -96,7 +96,7 @@ RELEASE_NAME="local-release"
 # Must be a valid Kubernetes label value (no '@'; use '.' for email-like values).
 RELEASE_AUTHOR="konflux-ci.noreply"
 # renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog currentValue=development
-CATALOG_REVISION="f649bac41abfe2c9452822e37e18fc19fa442afe"
+CATALOG_REVISION="c84ecf27e01506b6e3bbf34d8328fed580f27b4b"
 IMAGE_NAME_PREFIX=""
 COMPONENTS=()
 
