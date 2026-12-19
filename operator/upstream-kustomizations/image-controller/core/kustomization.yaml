@@ -1,12 +1,12 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/konflux-ci/image-controller/config/default?ref=ddd0b0930c3780f8cd621472d78c853be8fd2047
+- https://github.com/konflux-ci/image-controller/config/default?ref=92d05c182f0219b3c5232c399da58a4b7be9fd1e
 
 images:
 - name: quay.io/konflux-ci/image-controller
   newName: quay.io/konflux-ci/image-controller
-  newTag: ddd0b0930c3780f8cd621472d78c853be8fd2047
+  newTag: 92d05c182f0219b3c5232c399da58a4b7be9fd1e
 
 namespace: image-controller
 
