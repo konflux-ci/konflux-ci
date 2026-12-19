@@ -12,7 +12,7 @@ data:
     - name: docker-build
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:5166bc00df73c7dcfac8484ed7901a29e87e4689f50c10765764a28e48ec3f4e
     - name: docker-build-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:70c58b70f10470d59eb361e0bdf1fc7e0a857bd2468973ebfdaa21bcb689e73b
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:838aa1ba891e35968c5c63cf43e95783787e07532dab60b3690e5995e3967cd2
     - name: tekton-bundle-builder
       bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:3431c669d3f411f18e9f4ac6f343ab7034bef0c94f9728ec27d4bae25d4db574
     - name: tekton-bundle-builder-oci-ta
