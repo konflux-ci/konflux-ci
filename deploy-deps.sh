@@ -2,6 +2,9 @@
 
 script_path="$(dirname -- "${BASH_SOURCE[0]}")"
 
+RETRY_COUNT="${RETRY_COUNT:-3}"
+RETRY_SLEEP="${RETRY_SLEEP:-3}"
+
 # Track deployment progress for failure reporting
 COMPLETED_STEPS=()
 CURRENT_STEP=""
@@ -503,7 +506,7 @@ deploy_openshift_certmanager() {
 
 deploy_upstream_certmanager() {
     kubectl apply -k "${script_path}/dependencies/cert-manager"
-    sleep 5
+    sleep 5  # Allow cert-manager Deployments to be created before kubectl wait
     retry "Cert manager did not become available within the allocated time" \
           kubectl wait --for=condition=Available --timeout=120s deployment -l app.kubernetes.io/instance=cert-manager -n cert-manager
 }
@@ -529,7 +532,7 @@ deploy_trust_manager() {
         return 0
     fi
     kubectl apply -k "${script_path}/dependencies/trust-manager"
-    sleep 5
+    sleep 5  # Allow trust-manager Pods to be created before kubectl wait
     retry "Trust manager did not become available within the allocated time" \
           kubectl wait --for=condition=Ready --timeout=60s -l app.kubernetes.io/instance=trust-manager -n cert-manager pod
 }
@@ -713,16 +716,17 @@ init_quay_admin() {
 
 retry() {
     local msg="$1"
+    local i
     shift
-    for i in {1..3}; do
+    for ((i = 1; i <= RETRY_COUNT; i++)); do
         local ret=0
         "$@" || ret="$?"
         if [[ "$ret" -eq 0 ]]; then
             return 0
         fi
-        if [[ "$i" -lt 3 ]]; then
-            echo "🔄 Retrying command (attempt $((i+1))/3)..." >&2
-            sleep 3
+        if [[ "$i" -lt "${RETRY_COUNT}" ]]; then
+            echo "🔄 Retrying command (attempt $((i+1))/${RETRY_COUNT})..." >&2
+            sleep "${RETRY_SLEEP}"
         fi
     done
 
