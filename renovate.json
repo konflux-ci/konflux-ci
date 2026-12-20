@@ -58,6 +58,16 @@
         "operator/**"
       ],
       "postUpdateOptions": ["gomodTidyAll"]
+    },
+    {
+      "description": "OpenShift Pipelines OLM CSV: separate patch vs minor/major; human-approve all (no automerge)",
+      "matchDatasources": ["custom.redhat-operator-catalog"],
+      "matchFileNames": [
+        "dependencies/openshift-pipelines-subscription/subscription.yaml"
+      ],
+      "separateMinorPatch": true,
+      "autoApprove": false,
+      "automerge": false
     }
   ],
   "gomod": {
@@ -85,6 +95,13 @@
       "format": "yaml",
       "transformTemplates": [
         "{\"releases\": $keys(releases).{\"version\": $substring($, 1)} }"
+      ]
+    },
+    "redhat-operator-catalog": {
+      "description": "Maps Red Hat Catalog operator-bundles API JSON into Renovate releases. Used because MintMaker/Renovate have no OLM datasource; github tags/releases on openshift-pipelines/operator lag OperatorHub. Registry URL (package/channel/ocp_version) is set on the custom manager. Pattern from rh-ecosystem-edge/enclave (KFLUXSPRT-8654). Transform reads only the response data array (no pagination); the catalog defaults to page_size=100 — if a filtered query's total exceeds that, later versions will be invisible to Renovate until the URL pages or raises page_size.",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": data.{ \"version\": version, \"releaseTimestamp\": creation_date } }"
       ]
     }
   },
@@ -458,6 +475,21 @@
       ],
       "datasourceTemplate": "helm",
       "depNameTemplate": "scaffold"
+    },
+    {
+      "description": "OpenShift Pipelines OLM pin: lookup CSV versions via custom.redhat-operator-catalog (latest channel + ocp 4.20 so minors like 1.25 are visible — not a single pipelines-N.M stream); rewrite channel as pipelines-<major>.<minor> with startingCSV. Humans merge (see packageRules). Filter is package + channel_name==latest + ocp_version==4.20; as of 2026-12 that set is ~53 bundles (fits default page_size=100). If MintMaker stops seeing new CSVs, check catalog total vs page_size (see customDatasources.redhat-operator-catalog).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/dependencies/openshift-pipelines-subscription/subscription\\.yaml$/"
+      ],
+      "matchStrings": [
+        "channel: pipelines-\\d+\\.\\d+\\n\\s*startingCSV: openshift-pipelines-operator-rh\\.v(?<currentValue>[\\d.]+)"
+      ],
+      "autoReplaceStringTemplate": "channel: pipelines-{{{newMajor}}}.{{{newMinor}}}\n  startingCSV: openshift-pipelines-operator-rh.v{{{newValue}}}",
+      "packageNameTemplate": "openshift-pipelines-operator-rh",
+      "datasourceTemplate": "custom.redhat-operator-catalog",
+      "versioningTemplate": "semver",
+      "registryUrlTemplate": "https://catalog.redhat.com/api/containers/v1/operators/bundles?filter=package=={{packageName}};channel_name==latest;ocp_version==4.20"
     }
   ]
 }
