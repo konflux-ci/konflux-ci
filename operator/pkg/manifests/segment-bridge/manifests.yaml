@@ -11,6 +11,12 @@ metadata:
   name: segment-bridge
   namespace: segment-bridge
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: segment-bridge-sumo
+  namespace: segment-bridge
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -98,6 +104,20 @@ rules:
   - list
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: segment-bridge-sumo
+rules:
+- apiGroups:
+  - config.openshift.io
+  resourceNames:
+  - version
+  resources:
+  - clusterversions
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   labels:
@@ -126,6 +146,19 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: segment-bridge
+  namespace: segment-bridge
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: segment-bridge-sumo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: segment-bridge-sumo
+subjects:
+- kind: ServiceAccount
+  name: segment-bridge-sumo
   namespace: segment-bridge
 ---
 apiVersion: v1
@@ -163,7 +196,7 @@ spec:
             - secretRef:
                 name: segment-bridge-config
                 optional: true
-            image: quay.io/konflux-ci/segment-bridge:56ee92d2ccd5929a35ec083dc57e01ce8ed67dc7
+            image: quay.io/konflux-ci/segment-bridge:5859d1ff16009d6192ac777dcd1941a880198431
             imagePullPolicy: IfNotPresent
             name: segment-bridge
             resources:
@@ -202,3 +235,64 @@ spec:
               optional: true
             name: tekton-results-service-ca
   schedule: 0 * * * *
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: segment-bridge-sumo
+  namespace: segment-bridge
+spec:
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          containers:
+          - command:
+            - /usr/local/bin/sumo-main-job.sh
+            env:
+            - name: SEGMENT_WRITE_KEY
+              valueFrom:
+                secretKeyRef:
+                  key: SEGMENT_WRITE_KEY
+                  name: segment-bridge-config
+                  optional: true
+            - name: SEGMENT_BATCH_API
+              valueFrom:
+                secretKeyRef:
+                  key: SEGMENT_BATCH_API
+                  name: segment-bridge-config
+                  optional: true
+            envFrom:
+            - secretRef:
+                name: segment-bridge-sumo-config
+            image: quay.io/konflux-ci/segment-bridge:5859d1ff16009d6192ac777dcd1941a880198431
+            name: sumo
+            resources:
+              limits:
+                cpu: 200m
+                memory: 256Mi
+              requests:
+                cpu: 50m
+                memory: 64Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: segment-bridge-sumo
+          volumes:
+          - emptyDir: {}
+            name: tmp
+  schedule: 0 */4 * * *
+  timeZone: Etc/UTC

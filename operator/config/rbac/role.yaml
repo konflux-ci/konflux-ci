@@ -428,6 +428,7 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - segment-bridge
+  - segment-bridge-sumo
   resources:
   - clusterrolebindings
   verbs:
@@ -612,6 +613,7 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - segment-bridge
+  - segment-bridge-sumo
   resources:
   - clusterroles
   verbs:

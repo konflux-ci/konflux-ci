@@ -100,6 +100,39 @@ resource and deploys the following into the `segment-bridge` namespace:
 Disabling telemetry (setting `enabled: false`) causes the operator to clean
 up all of these resources automatically.
 
+### Sumo Logic collection
+
+Sumo collection is disabled by default. The operator can deploy and suspend the
+upstream Segment Bridge collector:
+
+```yaml
+spec:
+  telemetry:
+    enabled: true
+    spec:
+      sumo:
+        enabled: true
+        suspend: true
+```
+
+Provision `segment-bridge-sumo-config` in the `segment-bridge` namespace with
+`SUMO_ACCESS_ID`, `SUMO_ACCESS_KEY`, and `SUMO_AUDIT_INDEX`. Segment credentials
+are read from the existing `segment-bridge-config` Secret through the explicit
+`SEGMENT_WRITE_KEY` and `SEGMENT_BATCH_API` key references; Tekton settings are
+not inherited. Runtime settings, cluster discovery, validation, and the schedule
+are maintained by
+[Segment Bridge](https://github.com/konflux-ci/segment-bridge#sumo-cli-login-counts).
+
+Sumo uses its dedicated `segment-bridge-sumo` ServiceAccount and a role limited
+to reading `ClusterVersion/version`. Konflux Info's existing public-info grant
+also permits ConfigMap fallback, so the optional upstream grant is not needed.
+
+The example suspends collection while configuring it. Set `suspend: false` to
+enable scheduled runs. Suspension leaves active Jobs running.
+
+Omit `sumo` or set `enabled: false` to remove the owned Sumo CronJob and its RBAC
+while retaining hourly collection and external credential Secrets.
+
 ### Segment endpoint
 
 By default, events are sent to Segment's public API at
@@ -238,9 +271,11 @@ information (PII):
 - **User and namespace names are hashed.** A one-way hash of the name is
   combined with a **cluster identifier** to produce an opaque, per-cluster
   unique ID. The original names are never sent to Segment.
-- **Cluster identifier** is published by the operator in the `konflux-public-info`
-  ConfigMap. When no cluster-wide ID is available, the `kube-system` namespace
-  UID is used as a fallback.
+- **Cluster identifier** for hourly telemetry comes from `konflux-public-info`,
+  with the `kube-system` namespace UID as fallback. Sumo prefers OpenShift's
+  `ClusterVersion.spec.clusterID`, then public-info if access is granted; it
+  never falls back to a namespace UID. Explicit `CLUSTER_ID` values take
+  precedence. The jobs' hashes match only when they resolve the same raw ID.
 - **No credentials or secrets** are included in telemetry events.
 - **No source code, image contents, or build logs** are transmitted.
 
