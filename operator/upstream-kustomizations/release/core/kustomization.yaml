@@ -2,6 +2,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - https://github.com/konflux-ci/release-service/config/default?ref=074c2b073b8882ffebf0b944419b8f06be6c5fed
+  - konflux-release-pipelines-scc.yaml
   - release-pipeline-resources-clusterrole.yaml
   - release-service-config-rbac.yaml
   - release-service-config.yaml
@@ -76,3 +77,9 @@ patches:
     target:
       kind: Deployment
       name: release-service-controller-manager
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: ClusterRole
+      name: release-service-manager-role
+    path: manager-role-bind-release-pipeline-patch.yaml

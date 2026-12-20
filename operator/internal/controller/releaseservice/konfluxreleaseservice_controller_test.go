@@ -24,6 +24,7 @@ import (
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	securityv1 "github.com/openshift/api/security/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -35,10 +36,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/version"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -57,6 +60,7 @@ const (
 	validatingWebhookName         = "release-service-validating-webhook-configuration"
 	mutatingWebhookName           = "release-service-mutating-webhook-configuration"
 	releaseServiceConfigName      = "release-service-config"
+	releasePipelinesSCCName       = "konflux-release-pipelines-scc"
 )
 
 func newReleaseServiceConfig() *unstructured.Unstructured {
@@ -1749,3 +1753,110 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 		})
 	})
 })
+
+var _ = Describe("KonfluxReleaseService OpenShift SecurityContextConstraints", func() {
+	startManagerWithClusterInfo := func(clusterInfo *clusterinfo.Info) {
+		mgrCtx, mgrCancel := context.WithCancel(testEnv.Ctx)
+		mgr := testutil.NewTestManager(testEnv)
+		Expect((&KonfluxReleaseServiceReconciler{
+			Client:      mgr.GetClient(),
+			Scheme:      mgr.GetScheme(),
+			ObjectStore: objectStore,
+			ClusterInfo: clusterInfo,
+		}).SetupWithManager(mgr)).To(Succeed())
+		waitForStop := testutil.StartManagerWithContext(mgrCtx, mgr)
+		DeferCleanup(func() {
+			mgrCancel()
+			waitForStop()
+		})
+	}
+
+	newReleaseServiceCR := func() *konfluxv1alpha1.KonfluxReleaseService {
+		return &konfluxv1alpha1.KonfluxReleaseService{
+			ObjectMeta: metav1.ObjectMeta{Name: CRName},
+		}
+	}
+
+	sccExists := func() bool {
+		scc := &securityv1.SecurityContextConstraints{}
+		return k8sClient.Get(ctx, types.NamespacedName{Name: releasePipelinesSCCName}, scc) == nil
+	}
+
+	waitForControllerManager := func() {
+		Eventually(func(g Gomega) {
+			dep := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      releaseControllerManagerDeploymentName,
+				Namespace: releaseServiceNamespace,
+			}, dep)).To(Succeed())
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+	}
+
+	It("Should create SCC when running on OpenShift", func() {
+		openShiftClusterInfo, err := clusterinfo.DetectWithClient(&releaseServiceMockDiscoveryClient{
+			resources: map[string]*metav1.APIResourceList{
+				"config.openshift.io/v1": {
+					APIResources: []metav1.APIResource{{Kind: "ClusterVersion"}},
+				},
+			},
+			serverVersion: &version.Info{GitVersion: "v1.29.0"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		startManagerWithClusterInfo(openShiftClusterInfo)
+		releaseRes := newReleaseServiceCR()
+		Expect(k8sClient.Create(ctx, releaseRes)).To(Succeed())
+		testutil.DeferCleanupParentAndChildren(k8sClient, releaseRes, append(
+			rsClusterScopedChildren(),
+			&securityv1.SecurityContextConstraints{ObjectMeta: metav1.ObjectMeta{Name: releasePipelinesSCCName}},
+		)...)
+
+		By("verifying the SCC was created")
+		Eventually(sccExists).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(BeTrue())
+	})
+
+	It("Should NOT create SCC when NOT running on OpenShift", func() {
+		defaultClusterInfo, err := clusterinfo.DetectWithClient(&releaseServiceMockDiscoveryClient{
+			resources:     map[string]*metav1.APIResourceList{},
+			serverVersion: &version.Info{GitVersion: "v1.29.0"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		startManagerWithClusterInfo(defaultClusterInfo)
+		releaseRes := newReleaseServiceCR()
+		Expect(k8sClient.Create(ctx, releaseRes)).To(Succeed())
+		testutil.DeferCleanupParentAndChildren(k8sClient, releaseRes, rsClusterScopedChildren()...)
+
+		By("waiting for manifests to apply, then verifying no SCC was created")
+		waitForControllerManager()
+		Expect(sccExists()).To(BeFalse())
+	})
+
+	It("Should NOT create SCC when ClusterInfo is nil", func() {
+		startManagerWithClusterInfo(nil)
+		releaseRes := newReleaseServiceCR()
+		Expect(k8sClient.Create(ctx, releaseRes)).To(Succeed())
+		testutil.DeferCleanupParentAndChildren(k8sClient, releaseRes, rsClusterScopedChildren()...)
+
+		By("waiting for manifests to apply, then verifying no SCC was created")
+		waitForControllerManager()
+		Expect(sccExists()).To(BeFalse())
+	})
+})
+
+// releaseServiceMockDiscoveryClient implements clusterinfo.DiscoveryClient for testing.
+type releaseServiceMockDiscoveryClient struct {
+	resources     map[string]*metav1.APIResourceList
+	serverVersion *version.Info
+}
+
+func (m *releaseServiceMockDiscoveryClient) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	if r, ok := m.resources[groupVersion]; ok {
+		return r, nil
+	}
+	return nil, errors.NewNotFound(schema.GroupResource{Group: groupVersion}, "")
+}
+
+func (m *releaseServiceMockDiscoveryClient) ServerVersion() (*version.Info, error) {
+	return m.serverVersion, nil
+}

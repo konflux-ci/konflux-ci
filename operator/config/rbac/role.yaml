@@ -721,6 +721,16 @@ rules:
   - get
   - patch
 - apiGroups:
+  - security.openshift.io
+  resourceNames:
+  - konflux-release-pipelines-scc
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
   - trust.cert-manager.io
   resources:
   - bundles

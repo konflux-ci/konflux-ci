@@ -143,5 +143,11 @@ func expectPipelineCoreRulesG(g Gomega, rules []rbacv1.PolicyRule) {
 			Resources: []string{"releases/status"},
 			Verbs:     []string{"get", "patch"},
 		},
+		rbacv1.PolicyRule{
+			APIGroups:     []string{"security.openshift.io"},
+			Resources:     []string{"securitycontextconstraints"},
+			ResourceNames: []string{"konflux-release-pipelines-scc"},
+			Verbs:         []string{"use"},
+		},
 	))
 }

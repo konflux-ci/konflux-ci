@@ -584,8 +584,10 @@ allowPrivilegeEscalation: false
 allowPrivilegedContainer: false
 allowedCapabilities:
 - SETFCAP
+- SYS_CHROOT
 apiVersion: security.openshift.io/v1
-defaultAddCapabilities: null
+defaultAddCapabilities:
+- SYS_CHROOT
 fsGroup:
   type: MustRunAs
 groups:
@@ -605,6 +607,9 @@ runAsUser:
   type: RunAsAny
 seLinuxContext:
   type: MustRunAs
+seccompProfiles:
+- localhost/profiles/unshare.json
+- runtime/default
 supplementalGroups:
   type: RunAsAny
 users: []
