@@ -56,12 +56,12 @@ data:
     \ labels:\n    konflux-ci.dev/type: tenant\nEOF\n\n# Create RoleBinding for admin
     user\necho \"\U0001F451 Creating RoleBinding for admin user: ${ADMIN_USER}...\"\nkubectl
     apply -f - <<EOF\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n
-    \ name: ${ADMIN_USER%%@*}-konflux-admin\n  namespace: ${NAMESPACE}\nroleRef:\n
-    \ apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n-
+    \ name: ${ADMIN_USER}-konflux-admin\n  namespace: ${NAMESPACE}\nroleRef:\n  apiGroup:
+    rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n-
     kind: User\n  name: ${ADMIN_USER}\n  apiGroup: rbac.authorization.k8s.io\nEOF\n\necho
     \"✅ Tenant namespace '${NAMESPACE}' created successfully!\"\necho \"\"\necho \"Resources
     created:\"\necho \"  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type:
-    tenant)\"\necho \"  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\n"
+    tenant)\"\necho \"  - RoleBinding: ${ADMIN_USER}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\n"
 kind: ConfigMap
 metadata:
   name: create-tenant

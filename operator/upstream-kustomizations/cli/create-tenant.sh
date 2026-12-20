@@ -72,7 +72,7 @@ kubectl apply -f - <<EOF
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: ${ADMIN_USER%%@*}-konflux-admin
+  name: ${ADMIN_USER}-konflux-admin
   namespace: ${NAMESPACE}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -88,4 +88,4 @@ echo "✅ Tenant namespace '${NAMESPACE}' created successfully!"
 echo ""
 echo "Resources created:"
 echo "  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type: tenant)"
-echo "  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions"
+echo "  - RoleBinding: ${ADMIN_USER}-konflux-admin -> ClusterRole/konflux-admin-user-actions"
