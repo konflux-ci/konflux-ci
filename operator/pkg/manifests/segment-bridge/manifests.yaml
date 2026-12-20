@@ -163,7 +163,7 @@ spec:
             - secretRef:
                 name: segment-bridge-config
                 optional: true
-            image: quay.io/konflux-ci/segment-bridge:56ee92d2ccd5929a35ec083dc57e01ce8ed67dc7
+            image: quay.io/konflux-ci/segment-bridge:4fdb2f5918a2debbc7c1290c17af57736f0e4d1f
             imagePullPolicy: IfNotPresent
             name: segment-bridge
             resources:
@@ -202,3 +202,54 @@ spec:
               optional: true
             name: tekton-results-service-ca
   schedule: 0 * * * *
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: segment-bridge-sumo
+  namespace: segment-bridge
+spec:
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        spec:
+          containers:
+          - command:
+            - /usr/local/bin/sumo-main-job.sh
+            envFrom:
+            - secretRef:
+                name: segment-bridge-config
+                optional: true
+            - secretRef:
+                name: segment-bridge-sumo-config
+            image: quay.io/konflux-ci/segment-bridge:4fdb2f5918a2debbc7c1290c17af57736f0e4d1f
+            name: sumo
+            resources:
+              limits:
+                cpu: 200m
+                memory: 256Mi
+              requests:
+                cpu: 50m
+                memory: 64Mi
+            securityContext:
+              allowPrivilegeEscalation: false
+              capabilities:
+                drop:
+                - ALL
+              readOnlyRootFilesystem: true
+            volumeMounts:
+            - mountPath: /tmp
+              name: tmp
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          serviceAccountName: segment-bridge
+          volumes:
+          - emptyDir: {}
+            name: tmp
+  schedule: 0 */4 * * *
+  timeZone: Etc/UTC

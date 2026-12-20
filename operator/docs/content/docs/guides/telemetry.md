@@ -100,6 +100,33 @@ resource and deploys the following into the `segment-bridge` namespace:
 Disabling telemetry (setting `enabled: false`) causes the operator to clean
 up all of these resources automatically.
 
+### Sumo Logic collection
+
+Sumo collection is disabled by default. The operator can deploy and suspend the
+upstream Segment Bridge collector:
+
+```yaml
+spec:
+  telemetry:
+    enabled: true
+    spec:
+      sumo:
+        enabled: true
+        suspend: true
+```
+
+Provision `segment-bridge-sumo-config` in the `segment-bridge` namespace with
+`SUMO_ACCESS_ID`, `SUMO_ACCESS_KEY`, and `SUMO_AUDIT_INDEX`. Segment credentials
+come from the existing `segment-bridge-config` Secret. Runtime settings,
+cluster discovery, validation, and the schedule are maintained by
+[Segment Bridge](https://github.com/konflux-ci/segment-bridge#sumo-cli-login-counts).
+
+The example suspends collection while configuring it. Set `suspend: false` to
+enable scheduled runs. Suspension leaves active Jobs running.
+
+Omit `sumo` or set `enabled: false` to remove the owned Sumo CronJob while
+retaining hourly collection and external credential Secrets.
+
 ### Segment endpoint
 
 By default, events are sent to Segment's public API at
@@ -240,7 +267,10 @@ information (PII):
   unique ID. The original names are never sent to Segment.
 - **Cluster identifier** is published by the operator in the `konflux-public-info`
   ConfigMap. When no cluster-wide ID is available, the `kube-system` namespace
-  UID is used as a fallback.
+  UID is used as a fallback for hourly telemetry when the public-info value is
+  unavailable. On OpenShift, the operator publishes
+  `ClusterVersion.spec.clusterID`; the Sumo collector resolves and validates
+  that cluster identity at runtime for its event hashes.
 - **No credentials or secrets** are included in telemetry events.
 - **No source code, image contents, or build logs** are transmitted.
 

@@ -3384,6 +3384,21 @@ spec:
                         - key
                         type: object
                         x-kubernetes-map-type: atomic
+                      sumo:
+                        description: |-
+                          Sumo configures the optional Sumo Logic telemetry collection CronJob.
+                          Omit this field or set enabled to false to remove the Sumo CronJob.
+                        properties:
+                          enabled:
+                            description: Enabled deploys the Sumo CronJob. Defaults
+                              to false.
+                            type: boolean
+                          suspend:
+                            description: |-
+                              Suspend pauses scheduled runs while retaining the Sumo CronJob.
+                              Defaults to false. Only takes effect when enabled is true.
+                            type: boolean
+                        type: object
                       tektonLimit:
                         description: |-
                           TektonLimit sets the maximum number of PipelineRun records fetched per CronJob run.
