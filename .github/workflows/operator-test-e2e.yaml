@@ -73,24 +73,29 @@ jobs:
     steps:
       - name: Set checkout ref
         id: set-ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          case "${{ github.event_name }}" in
-            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' $GITHUB_EVENT_PATH) ;;
-            merge_group)        ref=$(jq -r '.merge_group.head_sha' $GITHUB_EVENT_PATH) ;;
-            *)                  ref=$(jq -r '.pull_request.head.sha' $GITHUB_EVENT_PATH) ;;
+          case "${EVENT_NAME}" in
+            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)        ref=$(jq -r '.merge_group.head_sha' "$GITHUB_EVENT_PATH") ;;
+            *)                  ref=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH") ;;
           esac
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-          echo "Trigger: ${{ github.event_name }} → checkout ref: $ref"
-          echo "e2e-diag event=${{ github.event_name }} run_id=${{ github.run_id }} ref=$ref"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Trigger: ${EVENT_NAME} → checkout ref: ${ref}"
+          echo "e2e-diag event=${EVENT_NAME} run_id=${RUN_ID} ref=${ref}"
       - name: Create check run (comment-triggered)
         if: github.event_name == 'repository_dispatch'
         id: create-check
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+        env:
+          HEAD_SHA: ${{ steps.set-ref.outputs.ref }}
         with:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const head_sha = '${{ steps.set-ref.outputs.ref }}';
+            const head_sha = process.env.HEAD_SHA;
             const names = ['Run Operator E2E Tests (AMD64)', 'Run Operator E2E Tests (ARM64)'];
 
             const logCheck = (label, c) => {
@@ -273,8 +278,14 @@ jobs:
             job_name: "Run Operator E2E Tests (ARM64)"
     steps:
       - name: Log job identity
+        env:
+          JOB_ID: ${{ github.job }}
+          JOB_NAME: ${{ matrix.job_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          echo "e2e-diag github.job=${{ github.job }} matrix.job_name=${{ matrix.job_name }} event=${{ github.event_name }} run_id=${{ github.run_id }} arch=${{ matrix.arch }}"
+          echo "e2e-diag github.job=${JOB_ID} matrix.job_name=${JOB_NAME} event=${EVENT_NAME} run_id=${RUN_ID} arch=${ARCH}"
       - name: Skip test - no operator changes
         run: |
           echo "No operator-related changes detected. Skipping tests."
@@ -337,15 +348,21 @@ jobs:
       - name: Set checkout ref
         id: set-ref
         working-directory: ${{ github.workspace }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          JOB_ID: ${{ github.job }}
+          JOB_NAME: ${{ matrix.job_name }}
+          RUN_ID: ${{ github.run_id }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          case "${{ github.event_name }}" in
-            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' $GITHUB_EVENT_PATH) ;;
-            merge_group)        ref=$(jq -r '.merge_group.head_sha' $GITHUB_EVENT_PATH) ;;
-            *)                  ref=$(jq -r '.pull_request.head.sha' $GITHUB_EVENT_PATH) ;;
+          case "${EVENT_NAME}" in
+            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)        ref=$(jq -r '.merge_group.head_sha' "$GITHUB_EVENT_PATH") ;;
+            *)                  ref=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH") ;;
           esac
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-          echo "Trigger: ${{ github.event_name }} → checkout ref: $ref"
-          echo "e2e-diag github.job=${{ github.job }} matrix.job_name=${{ matrix.job_name }} event=${{ github.event_name }} run_id=${{ github.run_id }} arch=${{ matrix.arch }} ref=$ref"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Trigger: ${EVENT_NAME} → checkout ref: ${ref}"
+          echo "e2e-diag github.job=${JOB_ID} matrix.job_name=${JOB_NAME} event=${EVENT_NAME} run_id=${RUN_ID} arch=${ARCH} ref=${ref}"
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
@@ -369,14 +386,18 @@ jobs:
           cache-dependency-path: operator/go.sum
 
       - name: Install kind (${{ matrix.arch }})
+        env:
+          KIND_BINARY: ${{ matrix.kind_binary }}
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/${{ matrix.kind_binary }}
+          curl -Lo ./kind "https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/${KIND_BINARY}"
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
 
       - name: Install kubectl (${{ matrix.arch }})
+        env:
+          KUBECTL_ARCH: ${{ matrix.kubectl_arch }}
         run: |
-          curl -LO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${{ matrix.kubectl_arch }}/kubectl"
+          curl -LO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${KUBECTL_ARCH}/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
 
@@ -447,10 +468,11 @@ jobs:
           E2E_DEPLOY_TEST_RESOURCES: "true"
           # Needs a live UI reconciler (GHA keeps the operator up; Tekton Kind does not).
           KONFLUX_PROXY_TEST_KUBEARCHIVE_CA: "true"
+          ARCH: ${{ matrix.arch }}
         run: |
           ./test/e2e/run-e2e.sh \
             -ginkgo.github-output \
-            -ginkgo.junit-report=${{ github.workspace }}/junit-conformance-${{ matrix.arch }}.xml
+            -ginkgo.junit-report="${GITHUB_WORKSPACE}/junit-conformance-${ARCH}.xml"
 
       - name: Generate error logs
         if: ${{ !cancelled() }}
@@ -463,9 +485,11 @@ jobs:
       - name: Collect JUnit report
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p logs/junit
-          cp junit-conformance-${{ matrix.arch }}.xml logs/junit/ 2>/dev/null || true
+          cp "junit-conformance-${ARCH}.xml" logs/junit/ 2>/dev/null || true
 
       - name: Archive logs
         if: ${{ !cancelled() }}
