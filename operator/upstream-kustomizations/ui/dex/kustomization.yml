@@ -6,7 +6,7 @@ resources:
 images:
   - name: quay.io/konflux-ci/dex
     newName: quay.io/konflux-ci/dex
-    digest: sha256:d54882ad8cc8178dd76f44f167ac1e04fc76bd195d4b94cff2a2145b177ddd88
+    digest: sha256:f3e78bc2354ba2556afc29ca81c87255f5036d7a6dd3be4660c8783cb7146e9d
 
 configMapGenerator:
 - files:
