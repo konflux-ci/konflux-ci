@@ -136,6 +136,20 @@ func TestNewDexConfig(t *testing.T) {
 		}))
 	})
 
+	t.Run("preserves primary oauth2-proxy host without additional FQDNs when issuer differs", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex-override.example.com"}
+		params := &DexParams{}
+
+		config := NewDexConfig(endpoint, params, "UI.Example.COM:443", nil)
+
+		g.Expect(config.Issuer).To(gomega.Equal("https://dex-override.example.com/idp/"))
+		g.Expect(config.StaticClients[0].RedirectURIs).To(gomega.Equal([]string{
+			"https://UI.Example.COM:443/oauth2/callback",
+		}))
+	})
+
 	t.Run("configures public CLI client", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 
