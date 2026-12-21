@@ -602,7 +602,7 @@ spec:
             secretKeyRef:
               key: client-secret
               name: oauth2-proxy-client-secret
-        image: quay.io/konflux-ci/dex@sha256:d54882ad8cc8178dd76f44f167ac1e04fc76bd195d4b94cff2a2145b177ddd88
+        image: quay.io/konflux-ci/dex@sha256:f3e78bc2354ba2556afc29ca81c87255f5036d7a6dd3be4660c8783cb7146e9d
         livenessProbe:
           failureThreshold: 24
           httpGet:
