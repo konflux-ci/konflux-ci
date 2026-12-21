@@ -18,12 +18,12 @@ require (
 	github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825
 	github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96
 	github.com/onsi/ginkgo/v2 v2.37.0
-	github.com/onsi/gomega v1.45.0
+	github.com/onsi/gomega v1.46.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/openshift-pipelines/pipelines-as-code v0.55.0
 	github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e
 	github.com/openshift/client-go v0.0.0-20261216162715-8f0f78473d9b
-	github.com/openshift/library-go v0.0.0-20261204193326-b4b59726a7c4
+	github.com/openshift/library-go v0.0.0-20261215151322-682ad786df1e
 	github.com/redhat-appstudio/jvm-build-service v0.0.0-20250301023318-b47170d413c5
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/pipeline v1.19.0
@@ -196,7 +196,7 @@ require (
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 	golang.org/x/exp v0.0.0-20261206190424-7640f1e0f9bf // indirect
 	golang.org/x/mod v0.43.0 // indirect
