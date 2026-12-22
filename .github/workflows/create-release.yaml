@@ -53,6 +53,8 @@ jobs:
           PAYLOAD_GIT_REF: ${{ github.event.client_payload.git_ref }}
           EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
+          # extract-payload.sh writes the step outputs to $GITHUB_OUTPUT itself.
+          # Its stdout is captured only for the log below.
           result=$(.github/scripts/extract-payload.sh \
             "${EVENT_NAME}" \
             "${INPUT_VERSION}" \
@@ -61,10 +63,6 @@ jobs:
             "${PAYLOAD_VERSION}" \
             "${PAYLOAD_IMAGE_TAG}" \
             "${PAYLOAD_GIT_REF}")
-          echo "${result}" | grep "^version=" >> "$GITHUB_OUTPUT"
-          echo "${result}" | grep "^image_tag=" >> "$GITHUB_OUTPUT"
-          echo "${result}" | grep "^git_ref=" >> "$GITHUB_OUTPUT"
-          echo "${result}" | grep "^source=" >> "$GITHUB_OUTPUT"
           echo ""
           echo "=== Extracted Payload ==="
           echo "${result}"
@@ -95,6 +93,13 @@ jobs:
           # Ensure version starts with 'v' prefix
           if [[ ! "${VERSION}" =~ ^v ]]; then
             VERSION="v${VERSION}"
+          fi
+          # $GITHUB_OUTPUT is newline-delimited key=value records, so reject
+          # newlines and other control characters before writing the version.
+          LC_ALL=C
+          if [[ "${VERSION}" =~ [[:cntrl:]] ]]; then
+            printf 'Error: version must be a single line without control characters: %q\n' "${VERSION}" >&2
+            exit 1
           fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Using version: ${VERSION}"
