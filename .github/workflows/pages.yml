@@ -12,15 +12,10 @@ on:
       - 'operator/config/samples/**'
       - 'operator/Makefile'
       - '.github/workflows/pages.yml'
+  # No paths filter here: build-docs has to report a status on every PR.
   pull_request:
-    paths:
-      - 'operator/docs/**'
-      - 'operator/hack/genref/**'
-      - 'operator/hack/generate-llms-txt.sh'
-      - 'operator/api/**'
-      - 'operator/config/samples/**'
-      - 'operator/Makefile'
-      - '.github/workflows/pages.yml'
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 env:
@@ -32,35 +27,65 @@ env:
 permissions:
   contents: read
 
+# Pushes to main share one group so that only one deployment runs at a time.
+# Other events are grouped by ref, so PRs don't replace each other's queued runs.
 concurrency:
-  group: "pages"
+  group: ${{ github.event_name == 'push' && 'pages' || format('pages-{0}', github.ref) }}
   cancel-in-progress: false
 
 jobs:
-  # Build and verify documentation on PRs
+  # Build and verify documentation on PRs and in the merge queue
   build-docs:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          fetch-depth: 0
+
+      # Checked in this job and not in a separate one, because a skipped job counts
+      # as passed for a required check. Keep the list in sync with the push paths.
+      - name: Check for changes
+        uses: tj-actions/changed-files@24d32ffd492484c1d75e0c0b894501ddb9d30d62  # v47
+        id: changed-files
+        with:
+          # Together with any_modified (any_changed ignores deletions), this makes
+          # deleted and moved docs trigger a build too.
+          output_renamed_files_as_deleted_and_added: true
+          files: |
+            operator/docs/**
+            operator/hack/genref/**
+            operator/hack/generate-llms-txt.sh
+            operator/api/**
+            operator/config/samples/**
+            operator/Makefile
+            .github/workflows/pages.yml
+
+      - name: Skip build - no documentation changes
+        if: steps.changed-files.outputs.any_modified != 'true'
+        run: echo "No documentation-related changes detected. Skipping the docs build."
 
       - name: Set up Go
+        if: steps.changed-files.outputs.any_modified == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
         with:
           go-version-file: operator/go.mod
 
       - name: Set up Node.js
+        if: steps.changed-files.outputs.any_modified == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
           node-version: '26'
 
       - name: Install npm dependencies
+        if: steps.changed-files.outputs.any_modified == 'true'
         working-directory: ./operator/docs
         run: npm ci
 
       - name: Install Hugo
+        if: steps.changed-files.outputs.any_modified == 'true'
         run: |
           curl -fsSL -o "$RUNNER_TEMP/hugo.tar.gz" "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
           tar -xzf "$RUNNER_TEMP/hugo.tar.gz" -C "$RUNNER_TEMP" hugo
@@ -68,6 +93,7 @@ jobs:
           hugo version
 
       - name: Install Dart Sass
+        if: steps.changed-files.outputs.any_modified == 'true'
         run: |
           curl -fsSL -o "$RUNNER_TEMP/dart-sass.tar.gz" "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
           tar -xzf "$RUNNER_TEMP/dart-sass.tar.gz" -C "$RUNNER_TEMP"
@@ -76,11 +102,13 @@ jobs:
           /usr/local/dart-sass/sass --version
 
       - name: Generate API Reference
+        if: steps.changed-files.outputs.any_modified == 'true'
         working-directory: ./operator
         run: |
           make generate-docs
 
       - name: Build with Hugo
+        if: steps.changed-files.outputs.any_modified == 'true'
         working-directory: ./operator/docs
         env:
           GITHUB_OWNER: ${{ github.repository_owner }}
@@ -90,6 +118,7 @@ jobs:
           hugo --minify
 
       - name: Check build output
+        if: steps.changed-files.outputs.any_modified == 'true'
         run: |
           if [ ! -d "./operator/docs/public" ]; then
             echo "Error: Hugo build failed - public directory not found"
