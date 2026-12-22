@@ -887,6 +887,137 @@ func TestClient_ApplyOwned(t *testing.T) {
 	g.Expect(fetched.Data["key"]).To(Equal("value"))
 }
 
+func TestClient_MarkForOrphanCleanup(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	owner := createTestOwner(g, fakeClient)
+
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+
+	// Create a ConfigMap without ownership labels
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "mark-for-cleanup-cm",
+			Namespace: testNamespace,
+			Labels: map[string]string{
+				"custom-marker": "true",
+			},
+		},
+	}
+	err := fakeClient.Create(ctx, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Mark it for orphan cleanup
+	err = tc.MarkForOrphanCleanup(ctx, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Verify the resource has ownership labels set
+	var fetched corev1.ConfigMap
+	err = fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "mark-for-cleanup-cm"}, &fetched)
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(fetched.Labels).To(HaveKeyWithValue(testOwnerLabel, testOwnerValue))
+	g.Expect(fetched.Labels).To(HaveKeyWithValue(testComponentLabel, testComponent))
+	// Custom label should still be present
+	g.Expect(fetched.Labels).To(HaveKeyWithValue("custom-marker", "true"))
+
+	// Verify owner reference was set
+	g.Expect(fetched.OwnerReferences).To(HaveLen(1))
+	g.Expect(fetched.OwnerReferences[0].Name).To(Equal(testOwnerValue))
+	g.Expect(fetched.OwnerReferences[0].UID).To(Equal(owner.UID))
+
+	// Verify the resource is NOT tracked (key behavior)
+	g.Expect(tc.IsTracked(configMapGVK, testNamespace, "mark-for-cleanup-cm")).To(BeFalse())
+}
+
+func TestClient_MarkForOrphanCleanup_CleanupOrphansDeletesIt(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	owner := createTestOwner(g, fakeClient)
+
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+
+	// Create a ConfigMap and mark it for cleanup
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cleanup-target",
+			Namespace: testNamespace,
+		},
+	}
+	err := fakeClient.Create(ctx, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = tc.MarkForOrphanCleanup(ctx, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Also apply a tracked ConfigMap so it survives cleanup
+	tracked := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "tracked-cm",
+			Namespace: testNamespace,
+		},
+	}
+	err = tc.ApplyOwned(ctx, tracked)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Run CleanupOrphans
+	err = tc.CleanupOrphans(ctx, testOwnerLabel, testOwnerValue, []schema.GroupVersionKind{configMapGVK})
+	g.Expect(err).NotTo(HaveOccurred())
+
+	// Verify marked ConfigMap was deleted
+	var deleted corev1.ConfigMap
+	err = fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "cleanup-target"}, &deleted)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue(),
+		"expected NotFound - marked ConfigMap should be deleted by CleanupOrphans")
+
+	// Verify tracked ConfigMap still exists
+	var kept corev1.ConfigMap
+	err = fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "tracked-cm"}, &kept)
+	g.Expect(err).NotTo(HaveOccurred())
+}
+
+func TestClient_MarkForOrphanCleanup_ErrorWithoutOwnershipConfig(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	// Create client WITHOUT ownership config
+	tc := NewClient(fakeClient)
+
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "some-cm",
+			Namespace: testNamespace,
+		},
+	}
+	err := fakeClient.Create(ctx, cm)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	err = tc.MarkForOrphanCleanup(ctx, cm)
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(err.Error()).To(ContainSubstring("ownership config"))
+}
+
 func TestClient_ApplyOwned_ErrorWithoutOwnershipConfig(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
