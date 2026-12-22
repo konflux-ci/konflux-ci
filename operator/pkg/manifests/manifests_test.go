@@ -1,15 +1,20 @@
 package manifests
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 )
 
 func TestAllComponents(t *testing.T) {
@@ -250,6 +255,65 @@ func TestGetCRDNamesForComponent(t *testing.T) {
 			if !tt.wantEmpty && len(names) == 0 {
 				t.Errorf("GetCRDNamesForComponent(%s) expected non-empty names", tt.component)
 			}
+
+			objects, err := store.GetForComponent(tt.component)
+			if err != nil {
+				t.Fatalf("GetForComponent(%s) error = %v", tt.component, err)
+			}
+			var wantNames []string
+			for _, obj := range objects {
+				if kubernetes.IsCustomResourceDefinition(obj) {
+					wantNames = append(wantNames, obj.GetName())
+				}
+			}
+			if !reflect.DeepEqual(names, wantNames) {
+				t.Errorf("GetCRDNamesForComponent(%s) = %v, want %v", tt.component, names, wantNames)
+			}
 		})
+	}
+}
+
+func TestGetByGVK(t *testing.T) {
+	store, err := NewObjectStore(testScheme(t))
+	if err != nil {
+		t.Fatalf("NewObjectStore() error = %v", err)
+	}
+
+	gvk := appsv1.SchemeGroupVersion.WithKind("Deployment")
+	objects, err := store.GetByGVK(BuildService, gvk)
+	if err != nil {
+		t.Fatalf("GetByGVK(BuildService, %v) error = %v", gvk, err)
+	}
+	if len(objects) == 0 {
+		t.Fatal("GetByGVK(BuildService, Deployment) returned no objects")
+	}
+	for _, obj := range objects {
+		if got := obj.GetObjectKind().GroupVersionKind(); got != gvk {
+			t.Errorf("GetByGVK(BuildService, %v) returned object with GVK %v", gvk, got)
+		}
+	}
+
+	originalName := objects[0].GetName()
+	objects[0].SetName("mutated")
+	again, err := store.GetByGVK(BuildService, gvk)
+	if err != nil {
+		t.Fatalf("GetByGVK(BuildService, %v) after mutation error = %v", gvk, err)
+	}
+	if got := again[0].GetName(); got != originalName {
+		t.Errorf("stored object name changed to %q after mutating returned copy, want %q", got, originalName)
+	}
+
+	noMatches, err := store.GetByGVK(BuildService, schema.GroupVersionKind{
+		Group: "missing.example.com", Version: "v1", Kind: "Missing",
+	})
+	if err != nil {
+		t.Fatalf("GetByGVK(BuildService, missing GVK) error = %v", err)
+	}
+	if noMatches == nil || len(noMatches) != 0 {
+		t.Errorf("GetByGVK(BuildService, missing GVK) = %v, want empty slice", noMatches)
+	}
+
+	if _, err := store.GetByGVK(Component("unknown"), gvk); err == nil {
+		t.Error("GetByGVK(unknown component) expected an error")
 	}
 }

@@ -364,15 +364,12 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *KonfluxUIReconciler) applyOperandServiceMonitor(ctx context.Context, tc *tracking.Client) error {
-	objects, storeErr := r.ObjectStore.GetForComponent(manifests.UI)
+	sm, ok, storeErr := common.OperandServiceMonitorFromStore(
+		r.ObjectStore, manifests.UI, uiNamespace, uiServiceMonitorName,
+	)
 	if storeErr != nil {
 		return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
 	}
-	return applyServiceMonitorFromObjects(ctx, tc, objects)
-}
-
-func applyServiceMonitorFromObjects(ctx context.Context, tc *tracking.Client, objects []client.Object) error {
-	sm, ok := common.OperandServiceMonitorFromObjects(objects, uiNamespace, uiServiceMonitorName)
 	if !ok {
 		return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
 			uiNamespace, uiServiceMonitorName)
