@@ -379,5 +379,5 @@ Present findings as:
 
 If logs contain `go.mod requires go >=` or `running go 1.X` with a lower toolchain,
 switch to [go-toolchain-upgrade](../go-toolchain-upgrade/SKILL.md) — the fix is usually
-bumping Prow `build_root` / runner images in openshift/release or rebuilding
-`e2e-test-runner`, not only changing this repo.
+bumping Prow `build_root` / `from: src` images in openshift/release, not only changing
+this repo.
