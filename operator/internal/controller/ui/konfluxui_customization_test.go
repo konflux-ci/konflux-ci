@@ -17,6 +17,8 @@ limitations under the License.
 package ui
 
 import (
+	"context"
+	"errors"
 	"net/url"
 	"testing"
 
@@ -25,12 +27,18 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/dex"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
@@ -569,14 +577,14 @@ func TestNormalizeFQDNHost(t *testing.T) {
 func TestBuildDexOverlay(t *testing.T) {
 	t.Run("nil spec returns overlay with configmap update", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		overlay := buildDexOverlay(nil, "dex-config-abc123")
+		overlay := buildDexOverlay(nil, "dex-config-abc123", "")
 		g.Expect(overlay).NotTo(gomega.BeNil())
 	})
 
 	t.Run("empty spec returns overlay with configmap update", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		spec := &konfluxv1alpha1.DexDeploymentSpec{}
-		overlay := buildDexOverlay(spec, "dex-config-abc123")
+		overlay := buildDexOverlay(spec, "dex-config-abc123", "")
 		g.Expect(overlay).NotTo(gomega.BeNil())
 	})
 
@@ -598,7 +606,7 @@ func TestBuildDexOverlay(t *testing.T) {
 		}
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		overlay := buildDexOverlay(spec, "dex-config-abc123")
+		overlay := buildDexOverlay(spec, "dex-config-abc123", "")
 		err := overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -628,7 +636,7 @@ func TestBuildDexOverlay(t *testing.T) {
 		originalImage := dexContainer.Image
 		originalArgs := dexContainer.Args
 
-		overlay := buildDexOverlay(spec, "dex-config-abc123")
+		overlay := buildDexOverlay(spec, "dex-config-abc123", "")
 		err := overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -642,7 +650,7 @@ func TestBuildDexOverlay(t *testing.T) {
 		g := gomega.NewWithT(t)
 		deployment := getUIDeployment(t, dexDeploymentName)
 
-		overlay := buildDexOverlay(nil, "dex-newconfig-xyz789")
+		overlay := buildDexOverlay(nil, "dex-newconfig-xyz789", "")
 		err := overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
@@ -651,6 +659,33 @@ func TestBuildDexOverlay(t *testing.T) {
 		g.Expect(dexVolume).NotTo(gomega.BeNil(), "dex volume must exist")
 		g.Expect(dexVolume.ConfigMap).NotTo(gomega.BeNil())
 		g.Expect(dexVolume.ConfigMap.Name).To(gomega.Equal("dex-newconfig-xyz789"))
+	})
+
+	t.Run("stamps dex-secret-content-hash annotation when hash is provided", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		deployment := getUIDeployment(t, dexDeploymentName)
+
+		const testHash = "a1b2c3d4e5"
+		overlay := buildDexOverlay(nil, "dex-config-abc123", testHash)
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(deployment.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(dexSecretHashAnnotation, testHash))
+	})
+
+	t.Run("removes dex-secret-content-hash annotation when hash is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		deployment := getUIDeployment(t, dexDeploymentName)
+		if deployment.Spec.Template.Annotations == nil {
+			deployment.Spec.Template.Annotations = make(map[string]string)
+		}
+		deployment.Spec.Template.Annotations[dexSecretHashAnnotation] = "stale-hash"
+
+		overlay := buildDexOverlay(nil, "dex-config-abc123", "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(deployment.Spec.Template.Annotations).NotTo(gomega.HaveKey(dexSecretHashAnnotation))
 	})
 }
 
@@ -766,7 +801,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -791,7 +826,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		dexContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, dexContainerName)
@@ -828,7 +863,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 			},
 		}
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic and container should be unchanged
@@ -844,7 +879,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -861,7 +896,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -874,7 +909,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
@@ -892,7 +927,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -910,7 +945,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -928,7 +963,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).NotTo(gomega.BeNil())
@@ -945,7 +980,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
 		originalReplicas := deployment.Spec.Replicas
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		g.Expect(deployment.Spec.Replicas).To(gomega.Equal(originalReplicas))
@@ -969,7 +1004,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		})
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Check replicas
@@ -987,7 +1022,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 
 		deployment := getUIDeployment(t, dexDeploymentName)
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, "dex-custom-config-abc", "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, "dex-custom-config-abc", "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Find the dex volume and verify ConfigMap name was updated
@@ -1003,7 +1038,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 
 		deployment := getUIDeployment(t, proxyDeploymentName)
 		hashedSecretName := "segment-bridge-config-abc1234567"
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, hashedSecretName, "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, hashedSecretName, "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Find the segment-bridge-config volume and verify Secret name was updated
@@ -1025,7 +1060,7 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		g.Expect(origVol.Secret).NotTo(gomega.BeNil())
 		originalSecretName := origVol.Secret.SecretName
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Volume should retain its original secret name
@@ -1033,6 +1068,18 @@ func TestApplyUIDeploymentCustomizations(t *testing.T) {
 		g.Expect(segmentVolume).NotTo(gomega.BeNil(), "segment-bridge-config volume must exist")
 		g.Expect(segmentVolume.Secret).NotTo(gomega.BeNil())
 		g.Expect(segmentVolume.Secret.SecretName).To(gomega.Equal(originalSecretName))
+	})
+
+	t.Run("applies dex secret hash annotation to dex deployment", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
+
+		deployment := getUIDeployment(t, dexDeploymentName)
+		const testHash = "dex-secret-hash-123"
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", testHash, "", testEndpoint, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(deployment.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(dexSecretHashAnnotation, testHash))
 	})
 }
 
@@ -1065,7 +1112,7 @@ func TestApplyUIDeploymentCustomizations_ResourceMerging(t *testing.T) {
 			},
 		})
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1101,7 +1148,7 @@ func TestApplyUIDeploymentCustomizations_ResourceMerging(t *testing.T) {
 			},
 		})
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1201,7 +1248,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, newDefaultInfo(t), testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, newDefaultInfo(t), testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1216,7 +1263,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, nil, testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1231,7 +1278,7 @@ func TestProxyDeploymentRunAsUser(t *testing.T) {
 		ui := buildUIFromSpec(konfluxv1alpha1.KonfluxUISpec{})
 		deployment := getUIDeployment(t, proxyDeploymentName)
 
-		err := applyUIDeploymentCustomizations(deployment, ui, newOpenShiftInfo(t), testConfigMapName, "", "", testEndpoint, nil)
+		err := applyUIDeploymentCustomizations(deployment, ui, newOpenShiftInfo(t), testConfigMapName, "", "", "", testEndpoint, nil)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		rpContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
@@ -1741,6 +1788,305 @@ func TestRuntimeConfigOverlays(t *testing.T) {
 		envMap := envToMap(initContainer.Env)
 		g.Expect(envMap).To(gomega.HaveKeyWithValue("RUNTIME_CHAT_BOT_ENABLED", "true"))
 		g.Expect(envMap).To(gomega.HaveKeyWithValue("KITE_ENABLED", "true"))
+	})
+}
+
+func TestDexReferencedSecretKeys(t *testing.T) {
+	t.Run("nil spec returns base CLIENT_SECRET pointing to oauth2-proxy-client-secret", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		refs := dexReferencedSecretKeys(nil)
+		g.Expect(refs).To(gomega.Equal([]dexSecretKeyRef{
+			{Name: oauth2ProxyClientSecretName, Key: "client-secret"},
+		}))
+	})
+
+	t.Run("appends custom user env vars with secretKeyRef", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := &konfluxv1alpha1.DexDeploymentSpec{
+			Dex: &konfluxv1alpha1.ContainerSpec{
+				Env: []corev1.EnvVar{
+					{
+						Name: "GITHUB_CLIENT_SECRET",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "github-client"},
+								Key:                  "clientSecret",
+							},
+						},
+					},
+					{
+						Name:  "PLAIN_ENV",
+						Value: "plain-val",
+					},
+				},
+			},
+		}
+
+		refs := dexReferencedSecretKeys(spec)
+		g.Expect(refs).To(gomega.ConsistOf(
+			dexSecretKeyRef{Name: oauth2ProxyClientSecretName, Key: "client-secret"},
+			dexSecretKeyRef{Name: "github-client", Key: "clientSecret"},
+		))
+	})
+
+	t.Run("overrides CLIENT_SECRET when user provides matching env var name", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := &konfluxv1alpha1.DexDeploymentSpec{
+			Dex: &konfluxv1alpha1.ContainerSpec{
+				Env: []corev1.EnvVar{
+					{
+						Name: "CLIENT_SECRET",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "custom-oauth2-secret"},
+								Key:                  "my-key",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		refs := dexReferencedSecretKeys(spec)
+		g.Expect(refs).To(gomega.Equal([]dexSecretKeyRef{
+			{Name: "custom-oauth2-secret", Key: "my-key"},
+		}))
+	})
+
+	t.Run("deduplicates identical secret key references", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := &konfluxv1alpha1.DexDeploymentSpec{
+			Dex: &konfluxv1alpha1.ContainerSpec{
+				Env: []corev1.EnvVar{
+					{
+						Name: "VAR_A",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "shared-secret"},
+								Key:                  "key1",
+							},
+						},
+					},
+					{
+						Name: "VAR_B",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "shared-secret"},
+								Key:                  "key1",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		refs := dexReferencedSecretKeys(spec)
+		g.Expect(refs).To(gomega.ConsistOf(
+			dexSecretKeyRef{Name: oauth2ProxyClientSecretName, Key: "client-secret"},
+			dexSecretKeyRef{Name: "shared-secret", Key: "key1"},
+		))
+	})
+
+	t.Run("ignores empty secret name or key and allows overriding CLIENT_SECRET to plain value", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := &konfluxv1alpha1.DexDeploymentSpec{
+			Dex: &konfluxv1alpha1.ContainerSpec{
+				Env: []corev1.EnvVar{
+					{Name: "CLIENT_SECRET", Value: "plain-secret"},
+					{
+						Name: "EMPTY_NAME",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: ""},
+								Key:                  "k",
+							},
+						},
+					},
+					{
+						Name: "EMPTY_KEY",
+						ValueFrom: &corev1.EnvVarSource{
+							SecretKeyRef: &corev1.SecretKeySelector{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "s"},
+								Key:                  "",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		g.Expect(dexReferencedSecretKeys(spec)).To(gomega.BeEmpty())
+	})
+}
+
+func TestDexSecretHashForApply(t *testing.T) {
+	newScheme := func(t *testing.T) *runtime.Scheme {
+		t.Helper()
+		s := runtime.NewScheme()
+		g := gomega.NewWithT(t)
+		g.Expect(corev1.AddToScheme(s)).To(gomega.Succeed())
+		g.Expect(konfluxv1alpha1.AddToScheme(s)).To(gomega.Succeed())
+		return s
+	}
+
+	t.Run("returns empty hash when no secret refs exist", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &konfluxv1alpha1.KonfluxUI{
+			Spec: konfluxv1alpha1.KonfluxUISpec{
+				Dex: &konfluxv1alpha1.DexDeploymentSpec{
+					Dex: &konfluxv1alpha1.ContainerSpec{
+						Env: []corev1.EnvVar{{Name: "CLIENT_SECRET", Value: "literal"}},
+					},
+				},
+			},
+		}
+		r := &KonfluxUIReconciler{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+		hash, err := r.dexSecretHashForApply(context.Background(), ui, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
+	t.Run("uses carried oauth2-proxy-client-secret data without reading cluster", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &konfluxv1alpha1.KonfluxUI{}
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+						return errors.New("unexpected Get call")
+					},
+				}).Build(),
+		}
+		hash, err := r.dexSecretHashForApply(context.Background(), ui, map[string][]byte{
+			"client-secret": []byte("carried-val"),
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.Equal(contenthash.Map(map[string]string{
+			oauth2ProxyClientSecretName + "/client-secret": "carried-val",
+		})))
+	})
+
+	t.Run("falls back to Get and reads StringData when Data key is absent", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: oauth2ProxyClientSecretName, Namespace: uiNamespace},
+			StringData: map[string]string{"client-secret": "string-val"},
+		}
+		ui := &konfluxv1alpha1.KonfluxUI{}
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(secret).Build(),
+		}
+		hash, err := r.dexSecretHashForApply(context.Background(), ui, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.Equal(contenthash.Map(map[string]string{
+			oauth2ProxyClientSecretName + "/client-secret": "string-val",
+		})))
+	})
+
+	t.Run("returns empty hash when referenced secrets are missing", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &konfluxv1alpha1.KonfluxUI{}
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build(),
+		}
+		hash, err := r.dexSecretHashForApply(context.Background(), ui, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns error on non-NotFound Get failure", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		getErr := errors.New("boom")
+		ui := &konfluxv1alpha1.KonfluxUI{}
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+						return getErr
+					},
+				}).Build(),
+		}
+		hash, err := r.dexSecretHashForApply(context.Background(), ui, nil)
+		g.Expect(errors.Is(err, getErr)).To(gomega.BeTrue())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+}
+
+func TestMapDexSecretToUI(t *testing.T) {
+	newScheme := func(t *testing.T) *runtime.Scheme {
+		t.Helper()
+		s := runtime.NewScheme()
+		g := gomega.NewWithT(t)
+		g.Expect(corev1.AddToScheme(s)).To(gomega.Succeed())
+		g.Expect(konfluxv1alpha1.AddToScheme(s)).To(gomega.Succeed())
+		return s
+	}
+
+	wantReq := []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
+
+	t.Run("ignores secrets outside ui namespace", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		r := &KonfluxUIReconciler{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: oauth2ProxyClientSecretName, Namespace: "other-ns"}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), sec)).To(gomega.BeNil())
+	})
+
+	t.Run("enqueues oauth2-proxy-client-secret directly", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		r := &KonfluxUIReconciler{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: oauth2ProxyClientSecretName, Namespace: uiNamespace}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), sec)).To(gomega.Equal(wantReq))
+	})
+
+	t.Run("returns nil when KonfluxUI CR is not found", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		r := &KonfluxUIReconciler{Client: fake.NewClientBuilder().WithScheme(newScheme(t)).Build()}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "connector-secret", Namespace: uiNamespace}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), sec)).To(gomega.BeNil())
+	})
+
+	t.Run("enqueues on transient Get error so event is not dropped", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+						return errors.New("transient error")
+					},
+				}).Build(),
+		}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "connector-secret", Namespace: uiNamespace}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), sec)).To(gomega.Equal(wantReq))
+	})
+
+	t.Run("enqueues when secret is referenced by spec.dex.dex.env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &konfluxv1alpha1.KonfluxUI{
+			ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			Spec: konfluxv1alpha1.KonfluxUISpec{
+				Dex: &konfluxv1alpha1.DexDeploymentSpec{
+					Dex: &konfluxv1alpha1.ContainerSpec{
+						Env: []corev1.EnvVar{{
+							Name: "GITHUB_SECRET",
+							ValueFrom: &corev1.EnvVarSource{
+								SecretKeyRef: &corev1.SecretKeySelector{
+									LocalObjectReference: corev1.LocalObjectReference{Name: "connector-secret"},
+									Key:                  "clientSecret",
+								},
+							},
+						}},
+					},
+				},
+			},
+		}
+		r := &KonfluxUIReconciler{
+			Client: fake.NewClientBuilder().WithScheme(newScheme(t)).WithObjects(ui).Build(),
+		}
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "connector-secret", Namespace: uiNamespace}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), sec)).To(gomega.Equal(wantReq))
+
+		other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other-secret", Namespace: uiNamespace}}
+		g.Expect(r.mapDexSecretToUI(context.Background(), other)).To(gomega.BeNil())
 	})
 }
 
