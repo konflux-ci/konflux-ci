@@ -7,7 +7,7 @@ require (
 	github.com/go-logr/logr v1.4.4
 	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.46.0
-	github.com/openshift/api v0.0.0-20261215204011-22fdc63c3a3e
+	github.com/openshift/api v0.0.0-20261218162120-4e7beddeee61
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0
