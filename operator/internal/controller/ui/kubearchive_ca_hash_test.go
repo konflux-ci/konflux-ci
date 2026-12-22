@@ -232,7 +232,7 @@ func TestKubeArchiveCADeploymentCustomization(t *testing.T) {
 			g := NewWithT(t)
 			deployment := getUIDeployment(t, tt.deploymentName)
 			ui := &konfluxv1alpha1.KonfluxUI{}
-			g.Expect(applyUIDeploymentCustomizations(deployment, ui, nil, "", "", tt.hash, testEndpoint, nil)).To(Succeed())
+			g.Expect(applyUIDeploymentCustomizations(deployment, ui, nil, "", "", "", tt.hash, testEndpoint, nil)).To(Succeed())
 			if tt.deploymentName == proxyDeploymentName {
 				expectProxyKubeArchiveCA(g, deployment, tt.hash)
 			} else {
