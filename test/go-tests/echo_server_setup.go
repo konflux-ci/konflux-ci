@@ -14,7 +14,7 @@ import (
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -29,9 +29,9 @@ const (
 	// renovate: datasource=docker depName=registry.access.redhat.com/ubi10/go-toolset
 	echoServerImage = "registry.access.redhat.com/ubi10/go-toolset@sha256:8c20dd970c1cfe82482b4ff29519a322a43739ef06d533ea5ceb11a6eb2b9cbe"
 
-	echoConfigMapName         = "echo-server-src"
-	defaultEchoDeployTimeout  = 300 * time.Second
-	echoDeployInterval        = 2 * time.Second
+	echoConfigMapName        = "echo-server-src"
+	defaultEchoDeployTimeout = 300 * time.Second
+	echoDeployInterval       = 2 * time.Second
 
 	watsonTestAPIKey    = "test-api-key"
 	watsonSecretName    = "watson-config"
@@ -39,9 +39,11 @@ const (
 
 	proxyNamespace = "konflux-ui"
 
-	// servingCertVolumeName is the volume name for OpenShift service-serving certs.
-	// On OpenShift the service-ca-operator populates the Secret; on Kind the
-	// optional Secret is absent and the echo server falls back to self-signed.
+	// servingCertVolumeName is the TLS volume name for echo pods.
+	// Kind + endpoint caBundleSecretRef → konflux-ca-secret: required konflux-issuer leaf.
+	// Otherwise on OpenShift the service-ca-operator fills the Secret via the
+	// serving-cert annotation; on Kind without that ref the mount stays optional
+	// and echo self-signs if the Secret is absent.
 	servingCertVolumeName = "serving-cert"
 	servingCertMountPath  = "/tls"
 
@@ -148,6 +150,31 @@ func resolveEndpoints(k *konfluxv1alpha1.Konflux) *konfluxv1alpha1.ProxyEndpoint
 	return k.Spec.KonfluxUI.Spec.GetProxy().Endpoints
 }
 
+// endpointSelectsKonfluxCA reports whether the live CR asks the proxy to trust
+// cert-manager/konflux-ca-secret for this endpoint (konflux-issuer leaves).
+func endpointSelectsKonfluxCA(ep *konfluxv1alpha1.ProxyEndpointsSpec, endpointName string) bool {
+	if ep == nil {
+		return false
+	}
+	var ref *konfluxv1alpha1.CABundleSecretReference
+	switch endpointName {
+	case "kite":
+		if ep.Kite != nil {
+			ref = ep.Kite.CABundleSecretRef
+		}
+	case "kubearchive":
+		if ep.KubeArchive != nil {
+			ref = ep.KubeArchive.CABundleSecretRef
+		}
+	default:
+		return false
+	}
+	return ref != nil &&
+		ref.Namespace == e2eSampleCABundleNamespace &&
+		ref.Name == e2eSampleCABundleName &&
+		ref.Key == e2eSampleCABundleKey
+}
+
 func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1.ProxyEndpointsSpec) {
 	src := readEchoServerSource()
 
@@ -168,7 +195,7 @@ func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1
 			By(fmt.Sprintf("Using real %s service at %s/%s", inst.endpointName, inst.Namespace, inst.DeploymentName))
 			continue
 		}
-		Expect(errors.IsNotFound(err)).To(BeTrue(),
+		Expect(apierrors.IsNotFound(err)).To(BeTrue(),
 			"unexpected error checking for real %s deployment: %v", inst.endpointName, err)
 
 		*inst.mode = modeEcho
@@ -176,6 +203,15 @@ func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1
 
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: inst.Namespace}}
 		Expect(cl.Create(ctx, ns)).To(Or(Succeed(), MatchError(ContainSubstring("already exists"))))
+
+		// Kind only: when this endpoint's caBundleSecretRef is konflux-ca-secret,
+		// issue a matching konflux-issuer leaf (required mount). Unset ref →
+		// proxy skip-verifies and echo may self-sign. OpenShift without a
+		// dedicated CA uses the serving-cert annotation path below instead.
+		useKonfluxIssuerTLS := !clusterIsOpenShift() && endpointSelectsKonfluxCA(ep, inst.endpointName)
+		if useKonfluxIssuerTLS {
+			ensureEchoKonfluxIssuerTLS(ctx, cl, inst)
+		}
 
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
@@ -188,6 +224,9 @@ func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1
 
 		portEnv := fmt.Sprintf("%d", inst.ContainerPort)
 		tlsSecretName := inst.ServiceName + "-tls"
+		// Kind + konflux-issuer: require the Secret so a missing leaf fails
+		// scheduling instead of silent self-signed fallback.
+		tlsSecretOptional := ptr.To(!useKonfluxIssuerTLS)
 
 		deploy := &appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{
@@ -260,7 +299,7 @@ func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1
 								VolumeSource: corev1.VolumeSource{
 									Secret: &corev1.SecretVolumeSource{
 										SecretName: tlsSecretName,
-										Optional:   ptr.To(true),
+										Optional:   tlsSecretOptional,
 									},
 								},
 							},
@@ -271,13 +310,16 @@ func setupEndpoints(ctx context.Context, cl crclient.Client, ep *konfluxv1alpha1
 		}
 		Expect(cl.Create(ctx, deploy)).To(Or(Succeed(), MatchError(ContainSubstring("already exists"))))
 
+		svcAnnotations := map[string]string{}
+		if !useKonfluxIssuerTLS {
+			// OpenShift (and Watson on Kind): service-CA annotation or self-signed fallback.
+			svcAnnotations[openShiftServingCertAnnotation] = tlsSecretName
+		}
 		svc := &corev1.Service{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      inst.ServiceName,
-				Namespace: inst.Namespace,
-				Annotations: map[string]string{
-					openShiftServingCertAnnotation: tlsSecretName,
-				},
+				Name:        inst.ServiceName,
+				Namespace:   inst.Namespace,
+				Annotations: svcAnnotations,
 			},
 			Spec: corev1.ServiceSpec{
 				Selector: map[string]string{"app": inst.DeploymentName},

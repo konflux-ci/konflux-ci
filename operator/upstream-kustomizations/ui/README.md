@@ -328,11 +328,11 @@ route resolves its own anchor, in this order:
 - **`caBundleSecretRef` set**: the operator publishes that bundle and the route
   verifies against it. The init container fails if the published file is
   missing or empty, so a configured anchor is never silently skipped.
-- **OpenShift**: uses the service CA from `openshift-service-ca.crt` ConfigMap
-  (auto-injected by the service-ca-operator).
+- **No dedicated CA, service CA present** (typical OpenShift): uses the service
+  CA from the `openshift-service-ca.crt` ConfigMap.
 - **Neither**: falls back to `tls_insecure_skip_verify` and logs a warning. To
-  verify instead, set `caBundleSecretRef` for the route, or deploy cert-manager
-  and configure it to issue certificates the proxy trusts.
+  verify instead, set `caBundleSecretRef` for the route (and ensure the backend
+  leaf chains to that CA).
 
 KubeArchive can use a dedicated public CA from a Secret in another namespace.
 Configure the source on the Konflux CR (or under `spec.proxy` on a KonfluxUI CR):

@@ -1,6 +1,7 @@
 // echo-server is a minimal HTTPS server that echoes request metadata as JSON.
-// When TLS_CERT_FILE and TLS_KEY_FILE point to existing files (e.g. from an
-// OpenShift service-serving cert Secret), those are used. Otherwise a
+// When TLS_CERT_FILE and TLS_KEY_FILE point to existing files, those are used:
+// OpenShift service-serving certs, or Kind konflux-issuer leaves created by
+// test/go-tests/echo_konflux_tls.go for Kite/KubeArchive. Otherwise a
 // self-signed certificate is generated at startup.
 //
 // Environment variables:

@@ -358,23 +358,6 @@ func assertAdditionalFQDNOperatorConfig(g Gomega, ctx context.Context, aliasHost
 	assertDeploymentRolledOut(g, proxyDep)
 }
 
-// assertDeploymentRolledOut requires the Deployment controller to have observed the
-// current generation and for all replicas to be updated and available.
-func assertDeploymentRolledOut(g Gomega, dep *appsv1.Deployment) {
-	replicas := int32(1)
-	if dep.Spec.Replicas != nil {
-		replicas = *dep.Spec.Replicas
-	}
-	g.Expect(dep.Status.ObservedGeneration).To(BeNumerically(">=", dep.Generation),
-		"%s/%s observedGeneration", dep.Namespace, dep.Name)
-	g.Expect(dep.Status.UpdatedReplicas).To(Equal(replicas),
-		"%s/%s updatedReplicas", dep.Namespace, dep.Name)
-	g.Expect(dep.Status.AvailableReplicas).To(Equal(replicas),
-		"%s/%s availableReplicas", dep.Namespace, dep.Name)
-	g.Expect(dep.Status.UnavailableReplicas).To(BeZero(),
-		"%s/%s unavailableReplicas", dep.Namespace, dep.Name)
-}
-
 func truncateForErr(body []byte) string {
 	const max = 512
 	s := string(body)
