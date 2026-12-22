@@ -8,7 +8,7 @@ resources:
 # Transform all namespaces to openshift-pipelines
 namespace: openshift-pipelines
 
-patchesJson6902:
+patches:
   # Fix RoleBinding subjects to reference SA in openshift-pipelines (not tekton-pipelines)
   - target:
       group: rbac.authorization.k8s.io
