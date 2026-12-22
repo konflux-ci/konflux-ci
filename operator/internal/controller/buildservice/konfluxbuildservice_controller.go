@@ -21,24 +21,34 @@ import (
 	"encoding/json"
 	"fmt"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	securityv1 "github.com/openshift/api/security/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/hashedconfigmap"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
@@ -57,14 +67,20 @@ const (
 	// Container names
 	buildManagerContainerName = "manager"
 
-	// PAC_WEBHOOK_URL is used by the build-service both for triggering pipelines
-	// (internal PaC endpoint) and as the default webhook URL for git repositories.
-	// It is only set on non-OpenShift when no webhookURLs are configured, so that
-	// Kind works out of the box. When webhookURLs are configured, PAC_WEBHOOK_URL
-	// is left unset to avoid overriding the webhook config.
+	// PAC_WEBHOOK_URL is the fallback webhook URL registered on git repositories
+	// when no entry in the webhook config JSON matches. It is only set on
+	// non-OpenShift when no webhookURLs are configured, so that Kind works out
+	// of the box. When webhookURLs are configured, PAC_WEBHOOK_URL is left unset
+	// to avoid registering an internal service URL on unmatched repositories.
 	// On OpenShift, the build-service auto-discovers the PaC Route.
 	pacWebhookURLEnvName      = "PAC_WEBHOOK_URL"
-	pacWebhookURLNonOpenShift = "http://pipelines-as-code-controller.pipelines-as-code.svc.cluster.local:8180"
+	pacWebhookURLNonOpenShift = "http://pipelines-as-code-controller.tekton-pipelines.svc.cluster.local:8080"
+
+	// PAC_NAMESPACE tells build-service where to find the PaC controller Service
+	// for the incoming-event retrigger path. On non-OpenShift (Kind), the Tekton
+	// operator deploys PAC into tekton-pipelines.
+	pacNamespaceEnvName      = "PAC_NAMESPACE"
+	pacNamespaceNonOpenShift = "tekton-pipelines"
 
 	// Webhook config constants for the optional per-provider webhook URL mapping.
 	// The volume, mount, and arg are baked into the manifest with optional: true.
@@ -77,42 +93,62 @@ const (
 )
 
 // BuildServiceCleanupGVKs defines which resource types should be cleaned up when they are
-// no longer part of the desired state. All resources managed by this controller are always
-// applied (SCC is platform-dependent but cluster type doesn't change at runtime),
-// so no cleanup GVKs are needed.
-var BuildServiceCleanupGVKs = []schema.GroupVersionKind{}
+// no longer part of the desired state. ConfigMap trusted-ca is skipped when spec.trustedCA
+// is set, so leftover operator-owned objects must be listed here. Always-applied ConfigMaps
+// (build-pipeline-config) stay tracked. Hashed webhook ConfigMaps are not labeled with
+// KonfluxOwnerLabel, so CleanupOrphans does not list them. Metrics scrape resources may
+// be skipped during apply (componentMetrics disabled) or removed across releases while
+// metrics stay enabled.
+var BuildServiceCleanupGVKs = append([]schema.GroupVersionKind{
+	corev1.SchemeGroupVersion.WithKind("ConfigMap"),
+}, kubernetes.ComponentMetricsOrphanCleanupGVKs...)
 
 // BuildServiceClusterScopedAllowList restricts which cluster-scoped resources can be deleted
-// during orphan cleanup. All cluster-scoped resources managed by this controller are always
-// applied (SCC is only created on OpenShift, but cluster type doesn't change at runtime),
-// so no allow list is needed.
-var BuildServiceClusterScopedAllowList tracking.ClusterScopedAllowList = nil
+// during orphan cleanup. Only metrics scrape ClusterRoles and ClusterRoleBindings are listed;
+// other cluster-scoped RBAC managed by this controller is always applied and stays tracked.
+var BuildServiceClusterScopedAllowList = tracking.ClusterScopedAllowList{
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}: sets.New(
+		"build-service-metrics-reader",
+	),
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}: sets.New(
+		"prometheus-build-service-metrics-reader",
+	),
+}
 
 // KonfluxBuildServiceReconciler reconciles a KonfluxBuildService object
 type KonfluxBuildServiceReconciler struct {
 	client.Client
-	Scheme      *runtime.Scheme
-	ObjectStore *manifests.ObjectStore
-	ClusterInfo *clusterinfo.Info
+	Scheme              *runtime.Scheme
+	ObjectStore         *manifests.ObjectStore
+	ClusterInfo         *clusterinfo.Info
+	TokenCreator        kubernetes.TokenCreator
+	Clock               clock.Clock
+	TokenRotationEvents <-chan event.TypedGenericEvent[client.Object]
+	// SecretReader loads metrics TLS Secrets; prefer mgr.GetAPIReader() to avoid stale cache.
+	SecretReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxbuildservices,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxbuildservices/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxbuildservices/finalizers,verbs=update
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=services;serviceaccounts,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=serviceaccounts/token,verbs=create
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,resourceNames=build-service-leader-election-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=build-pipeline-config-read-only-binding;build-service-leader-election-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=appstudio-pipelines-runner;build-service-manager-role;build-service-metrics-auth-role,verbs=bind;escalate
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=build-pipeline-runner-rolebinding;build-service-manager-rolebinding;build-service-metrics-auth-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=appstudio-pipelines-runner;build-service-manager-role;build-service-metrics-auth-role;build-service-metrics-reader,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=build-pipeline-runner-rolebinding;build-service-manager-rolebinding;build-service-metrics-auth-rolebinding;prometheus-build-service-metrics-reader,verbs=bind
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,resourceNames=appstudio-pipelines-scc,verbs=get;patch;delete
+// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,verbs=create;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -148,8 +184,20 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	})
 
 	// Ensure the build-service namespace exists before creating ConfigMaps in it.
-	if err := r.ensureNamespaceExists(ctx, tc); err != nil {
+	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.BuildService, webhookConfigNamespace, tc); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
+	}
+
+	// On OpenShift, create the trusted-ca ConfigMap with the injection label so
+	// the cluster network operator populates it with the cluster CA bundle.
+	// When spec.trustedCA is set (including when spec.trustedCA.name is
+	// "trusted-ca") skip creation and mount that ConfigMap instead. A leftover
+	// operator-owned trusted-ca is then deleted by CleanupOrphans. Clearing
+	// the field restores the platform-injected object on the next reconcile.
+	if buildService.Spec.TrustedCA == nil {
+		if err := common.EnsureTrustedCAConfigMap(ctx, webhookConfigNamespace, tc, r.ClusterInfo); err != nil {
+			return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "ensure trusted-ca ConfigMap")
+		}
 	}
 
 	// Reconcile webhook config ConfigMap.
@@ -162,6 +210,43 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Apply all embedded manifests
 	if err := r.applyManifests(ctx, tc, buildService, webhookConfigMapName); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
+	}
+
+	scrapeResult := reconcile.Result{}
+	if buildService.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
+		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
+		scraper := kubernetes.OperandMetricsScraperSA(webhookConfigNamespace)
+		var scrapeErr error
+		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
+			Client:             r.Client,
+			SecretReader:       r.SecretReader,
+			Clock:              r.Clock,
+			TokenCreator:       r.TokenCreator,
+			Scraper:            scraper,
+			OperandNamespace:   webhookConfigNamespace,
+			ServiceMonitorName: "build-service",
+			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
+				return tc.ApplyOwned(applyCtx, secret)
+			},
+			ApplyServiceMonitor: func(applyCtx context.Context) error {
+				objects, storeErr := r.ObjectStore.GetForComponent(manifests.BuildService)
+				if storeErr != nil {
+					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
+				}
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, webhookConfigNamespace, "build-service")
+				if !ok {
+					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
+						webhookConfigNamespace, "build-service")
+				}
+				if err := common.ApplyMetricsScraperBindingSubjects(webhookConfigNamespace, sm); err != nil {
+					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
+				}
+				return tc.ApplyOwned(applyCtx, sm)
+			},
+		})
+		if scrapeErr != nil {
+			return errHandler.HandleWithReason(ctx, scrapeErr, condition.ReasonApplyFailed, "reconcile prometheus scrape token")
+		}
 	}
 
 	// Cleanup orphaned resources - delete any resources with our owner label
@@ -183,25 +268,68 @@ func (r *KonfluxBuildServiceReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	log.Info("Successfully reconciled KonfluxBuildService")
-	return ctrl.Result{}, nil
+	return scrapeResult, nil
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
 // webhookConfigMapName is the hashed ConfigMap name for the webhook config (empty if not configured).
+// The trustedCA content hash is resolved once before applying objects so a
+// Get error fails the reconcile without mutating Deployments. When a user
+// ConfigMap or key is missing, a live annotation is reused so SSA cannot
+// prune it and roll running pods. When spec.trustedCA is omitted on
+// OpenShift, the hash is of the platform trusted-ca bundle instead.
 func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxBuildService, webhookConfigMapName string) error {
 	log := logf.FromContext(ctx)
+
+	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
+	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.BuildService)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for BuildService: %w", err)
 	}
 
+	trustedCAHash, err := common.TrustedCAHashForApply(ctx, r.Client, r.ClusterInfo, owner.Spec.TrustedCA, buildServiceTrustedCATarget)
+	if err != nil {
+		return fmt.Errorf("lookup trusted CA hash: %w", err)
+	}
+
 	for _, obj := range objects {
+		// Deferred ServiceMonitor apply: skip operand SM until ReconcilePrometheusScrapeToken
+		// applies it after prometheus-scrape-token is readable.
+		if deferServiceMonitor && kubernetes.IsComponentMetricsServiceMonitor(obj) {
+			log.V(2).Info("Deferring operand ServiceMonitor apply until scrape token and metrics TLS are ready",
+				"kind", tracking.GetKind(obj),
+				"name", obj.GetName(),
+				"namespace", obj.GetNamespace(),
+			)
+			continue
+		}
+		if !metricsEnabled && kubernetes.IsComponentMetricsScrapeResource(obj) {
+			log.V(1).Info("Skipping component metrics scrape resource",
+				"kind", tracking.GetKind(obj),
+				"name", obj.GetName(),
+				"namespace", obj.GetNamespace(),
+			)
+			continue
+		}
+
 		// Apply customizations for deployments
 		if deployment, ok := obj.(*appsv1.Deployment); ok {
-			if err := applyBuildServiceDeploymentCustomizations(deployment, owner.Spec, r.ClusterInfo, webhookConfigMapName); err != nil {
+			if err := applyBuildServiceDeploymentCustomizationsWithHash(
+				deployment, owner.Spec.KonfluxBuildServiceConfigSpec, r.ClusterInfo, webhookConfigMapName, trustedCAHash,
+			); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
+			}
+		}
+
+		// Apply pipeline config merge logic to the build-pipeline-config ConfigMap
+		if configMap, ok := obj.(*corev1.ConfigMap); ok {
+			if configMap.Name == "build-pipeline-config" {
+				if err := applyPipelineConfigMerge(logf.FromContext(ctx), configMap, owner.Spec.PipelineConfig); err != nil {
+					return fmt.Errorf("failed to merge pipeline config: %w", err)
+				}
 			}
 		}
 
@@ -216,6 +344,10 @@ func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *
 			}
 		}
 
+		if err := common.ApplyMetricsScraperBindingSubjects(webhookConfigNamespace, obj); err != nil {
+			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
+		}
+
 		// Apply with ownership using the tracking client
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
 			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
@@ -226,14 +358,23 @@ func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *
 }
 
 // applyBuildServiceDeploymentCustomizations applies user-defined and platform-specific
-// customizations to BuildService deployments.
-func applyBuildServiceDeploymentCustomizations(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxBuildServiceSpec, clusterInfo *clusterinfo.Info, webhookConfigMapName string) error {
+// customizations to BuildService deployments. When spec.trustedCA is set, the
+// baked-in trusted-ca volume is retargeted to that ConfigMap. The extra-file
+// mount path is unchanged.
+func applyBuildServiceDeploymentCustomizations(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxBuildServiceConfigSpec, clusterInfo *clusterinfo.Info, webhookConfigMapName string) error {
+	return applyBuildServiceDeploymentCustomizationsWithHash(deployment, spec, clusterInfo, webhookConfigMapName, "")
+}
+
+func applyBuildServiceDeploymentCustomizationsWithHash(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxBuildServiceConfigSpec, clusterInfo *clusterinfo.Info, webhookConfigMapName, trustedCAHash string) error {
 	switch deployment.Name {
 	case buildControllerManagerDeploymentName:
 		if spec.BuildControllerManager != nil {
 			deployment.Spec.Replicas = &spec.BuildControllerManager.Replicas
 		}
 		if err := buildBuildControllerManagerOverlay(spec, clusterInfo, webhookConfigMapName).ApplyToDeployment(deployment); err != nil {
+			return err
+		}
+		if err := common.ApplyTrustedCAMount(deployment, spec.TrustedCA, trustedCAHash, buildManagerContainerName); err != nil {
 			return err
 		}
 	}
@@ -247,14 +388,25 @@ func applyBuildServiceDeploymentCustomizations(deployment *appsv1.Deployment, sp
 // On OpenShift, PAC_WEBHOOK_URL is never set — the build-service auto-discovers the PaC Route.
 // When webhookConfigMapName is non-empty, the webhook-config volume (baked into the manifest
 // with optional: true) is updated to reference the hashed ConfigMap.
-// User-provided env vars from the CR spec always take precedence.
-func buildBuildControllerManagerOverlay(spec konfluxv1alpha1.KonfluxBuildServiceSpec, clusterInfo *clusterinfo.Info, webhookConfigMapName string) *customization.PodOverlay {
+// Typed CRD fields (e.g. pacWebhookInsecureSSL) take precedence over
+// user-provided env vars in buildControllerManager.manager.env.
+func buildBuildControllerManagerOverlay(spec konfluxv1alpha1.KonfluxBuildServiceConfigSpec, clusterInfo *clusterinfo.Info, webhookConfigMapName string) *customization.PodOverlay {
 	var containerOpts []customization.ContainerOption
 	var podOpts []customization.PodOverlayOption
 
+	// On non-OpenShift, tell build-service where to find the PaC Service for
+	// the incoming-event retrigger path.
+	if clusterInfo == nil || !clusterInfo.IsOpenShift() {
+		containerOpts = append(containerOpts, customization.WithEnv(corev1.EnvVar{
+			Name:  pacNamespaceEnvName,
+			Value: pacNamespaceNonOpenShift,
+		}))
+	}
+
 	// On non-OpenShift without webhookURLs, set PAC_WEBHOOK_URL so Kind works
 	// without extra configuration. When webhookURLs are configured, leave it
-	// unset so the webhook config JSON takes precedence.
+	// unset — otherwise unmatched repos would get this internal URL registered
+	// as their webhook endpoint.
 	if len(spec.WebhookURLs) == 0 && (clusterInfo == nil || !clusterInfo.IsOpenShift()) {
 		containerOpts = append(containerOpts, customization.WithEnv(corev1.EnvVar{
 			Name:  pacWebhookURLEnvName,
@@ -268,44 +420,52 @@ func buildBuildControllerManagerOverlay(spec konfluxv1alpha1.KonfluxBuildService
 		podOpts = append(podOpts, customization.WithConfigMapVolumeUpdate(webhookConfigVolName, webhookConfigMapName))
 	}
 
-	if spec.BuildControllerManager == nil {
-		podOpts = append(podOpts,
-			customization.WithContainerOpts(buildManagerContainerName, customization.DeploymentContext{}, containerOpts...),
-		)
-		return customization.NewPodOverlay(podOpts...)
+	if spec.LogEncoder != "" {
+		podOpts = append(podOpts, customization.WithArgReplace(
+			buildManagerContainerName, konfluxv1alpha1.ZapEncoderArg+"="+string(spec.LogEncoder)))
+	}
+
+	var deployCtx customization.DeploymentContext
+	var managerSpec *konfluxv1alpha1.ContainerSpec
+	if spec.BuildControllerManager != nil {
+		managerSpec = spec.BuildControllerManager.Manager
+		deployCtx = customization.DeploymentContext{Replicas: spec.BuildControllerManager.Replicas}
 	}
 
 	containerOpts = append(containerOpts,
-		customization.FromContainerSpec(spec.BuildControllerManager.Manager),
-		customization.WithLeaderElection(),
+		customization.FromContainerSpec(managerSpec),
 	)
 
+	if spec.PACWebhookInsecureSSL != nil {
+		if *spec.PACWebhookInsecureSSL {
+			containerOpts = append(containerOpts, customization.WithEnvOverride("PAC_WEBHOOK_INSECURE_SSL", "1"))
+		} else {
+			containerOpts = append(containerOpts, customization.WithoutEnv("PAC_WEBHOOK_INSECURE_SSL"))
+		}
+	}
+
 	podOpts = append(podOpts,
-		customization.WithContainerBuilder(buildManagerContainerName, containerOpts...)(customization.DeploymentContext{Replicas: spec.BuildControllerManager.Replicas}),
+		customization.WithContainerOpts(buildManagerContainerName, deployCtx, containerOpts...),
+		customization.WithLeaderElection(buildManagerContainerName, deployCtx.Replicas),
 	)
 	return customization.NewPodOverlay(podOpts...)
 }
 
-// ensureNamespaceExists applies the build-service Namespace from the embedded manifests.
-// This must run before any resources are created in the namespace (e.g., ConfigMaps).
-func (r *KonfluxBuildServiceReconciler) ensureNamespaceExists(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.BuildService)
-	if err != nil {
-		return fmt.Errorf("failed to get parsed manifests for BuildService: %w", err)
-	}
+var buildServiceTrustedCATarget = common.TrustedCATarget{
+	Namespace:      webhookConfigNamespace,
+	DeploymentName: buildControllerManagerDeploymentName,
+	ContainerName:  buildManagerContainerName,
+	CRName:         CRName,
+}
 
-	for _, obj := range objects {
-		if namespace, ok := obj.(*corev1.Namespace); ok {
-			if namespace.Name != webhookConfigNamespace {
-				return fmt.Errorf(
-					"unexpected namespace name in manifest: expected %s, got %s", webhookConfigNamespace, namespace.Name)
-			}
-			if err := tc.ApplyOwned(ctx, namespace); err != nil {
-				return fmt.Errorf("failed to apply namespace %s: %w", namespace.Name, err)
-			}
-		}
+// buildTrustedCASpecLookup returns the TrustedCA spec from the singleton
+// KonfluxBuildService CR.
+func (r *KonfluxBuildServiceReconciler) buildTrustedCASpecLookup(ctx context.Context, crName string) (*konfluxv1alpha1.TrustedCAConfigMap, error) {
+	bs := &konfluxv1alpha1.KonfluxBuildService{}
+	if err := r.Get(ctx, types.NamespacedName{Name: crName}, bs); err != nil {
+		return nil, err
 	}
-	return nil
+	return bs.Spec.TrustedCA, nil
 }
 
 // reconcileWebhookConfig ensures the webhook config ConfigMap exists.
@@ -346,19 +506,63 @@ func (r *KonfluxBuildServiceReconciler) reconcileWebhookConfig(ctx context.Conte
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *KonfluxBuildServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&konfluxv1alpha1.KonfluxBuildService{}).
 		Named("konfluxbuildservice").
 		// Use predicates to filter out unnecessary updates and prevent reconcile loops
 		// Deployments: watch spec changes AND readiness status changes
 		Owns(&appsv1.Deployment{}, builder.WithPredicates(predicate.DeploymentReadinessPredicate)).
-		Owns(&corev1.Service{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
+		// User-owned trustedCA ConfigMap is not CR-owned; watch it so content
+		// changes stamp a new pod-template hash and roll the Deployment.
+		Watches(
+			&corev1.ConfigMap{},
+			handler.EnqueueRequestsFromMapFunc(common.NewTrustedCAConfigMapMapper(buildServiceTrustedCATarget, r.buildTrustedCASpecLookup)),
+		).
+		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Namespace{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
-		Complete(r)
+		Owns(&certmanagerv1.Certificate{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&certmanagerv1.Issuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate))
+
+	// Conditionally watch SCC only on OpenShift (the API doesn't exist on vanilla Kubernetes)
+	if r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift() {
+		controllerBuilder = controllerBuilder.
+			Owns(&securityv1.SecurityContextConstraints{})
+	}
+
+	if r.TokenCreator != nil {
+		controllerBuilder = controllerBuilder.Owns(
+			&corev1.Secret{},
+			builder.WithPredicates(predicate.PrometheusScrapeTokenSecretPredicate),
+		)
+		if sm, ok := common.OperandServiceMonitorWatchObjectIfInstalled(mgr.GetRESTMapper()); ok {
+			controllerBuilder = controllerBuilder.Owns(sm)
+		}
+		// metrics-server-cert is created by cert-manager (not CR ownerRefs).
+		controllerBuilder = controllerBuilder.Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+				if obj.GetNamespace() != webhookConfigNamespace {
+					return nil
+				}
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
+			}),
+			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),
+		)
+	}
+	if r.TokenRotationEvents != nil && r.TokenCreator != nil {
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Channel(
+			r.TokenRotationEvents,
+			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, _ client.Object) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
+			}),
+		))
+	}
+
+	return controllerBuilder.Complete(r)
 }

@@ -15,8 +15,10 @@ Konflux to be ready. See the [Examples]({{< relref "../examples" >}}) page for a
 configurations.
 
 {{< alert color="warning" >}}
-Do <strong>not</strong> use <code>konflux_v1alpha1_konflux.yaml</code> for production — it
-contains demo users with static passwords intended for local testing only. Use OIDC
+Do <strong>not</strong> use <code>konflux_v1alpha1_konflux.yaml</code> or
+<code>konflux-e2e.yaml</code> on OpenShift or other internet-reachable clusters —
+they contain demo users with static passwords intended for local Kind testing
+only. Use <code>konflux-openshift.yaml</code> (OpenShift login) or configure OIDC
 authentication instead.
 {{< /alert >}}
 
@@ -38,5 +40,23 @@ Check the Konflux CR status. When Konflux CR is ready, the output includes the U
 kubectl get konflux konflux
 NAME      READY   UI-URL                                                    AGE
 konflux   True    https://konflux-ui-konflux-ui.apps.<cluster-domain>       10m
+```
 
-````
+## Set a temporary UI banner
+
+Administrators can patch `spec.info.spec.bannerOverride` on
+`Konflux/konflux` to publish a temporary banner. The operator places it before
+`spec.info.spec.banner.items` in the `banner-content.yaml` entry of
+`konflux-info/konflux-banner-configmap`.
+
+```bash
+kubectl patch konfluxes.konflux.konflux-ci.dev konflux --type=merge \
+  -p '{"spec":{"info":{"spec":{"bannerOverride":{"type":"warning","summary":"Konflux is experiencing degraded performance."}}}}}'
+```
+
+Set the override to `null` to restore the configured list.
+
+```bash
+kubectl patch konfluxes.konflux.konflux-ci.dev konflux --type=merge \
+  -p '{"spec":{"info":{"spec":{"bannerOverride":null}}}}'
+```

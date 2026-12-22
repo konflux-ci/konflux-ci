@@ -42,6 +42,20 @@ rules:
   - delete
   - deletecollection
 - apiGroups:
+  - konflux-ci.dev
+  resources:
+  - components
+  - imagerepositories
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+  - deletecollection
+- apiGroups:
   - appstudio.redhat.com
   resources:
   - snapshots
@@ -202,6 +216,24 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
+  name: konflux-builder-bot-actions
+rules:
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
   labels:
     rbac.konflux-ci.dev/aggregate-to-contributor: "true"
   name: konflux-contributor-user-actions-core
@@ -210,6 +242,15 @@ rules:
   - appstudio.redhat.com
   resources:
   - applications
+  - components
+  - imagerepositories
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
   - components
   - imagerepositories
   verbs:
@@ -322,6 +363,23 @@ apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   labels:
+    rbac.konflux-ci.dev/aggregate-to-admin: "true"
+    rbac.konflux-ci.dev/aggregate-to-contributor: "true"
+    rbac.konflux-ci.dev/aggregate-to-maintainer: "true"
+    rbac.konflux-ci.dev/aggregate-to-viewer: "true"
+  name: konflux-kueue-visibility
+rules:
+- apiGroups:
+  - visibility.kueue.x-k8s.io
+  resources:
+  - localqueues/pendingworkloads
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
     rbac.konflux-ci.dev/aggregate-to-maintainer: "true"
   name: konflux-maintainer-user-actions-core
 rules:
@@ -332,6 +390,18 @@ rules:
   - components
   - imagerepositories
   - snapshots
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - components
+  - imagerepositories
   verbs:
   - get
   - list
@@ -448,6 +518,31 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
+  name: konflux-releaser-bot-actions
+rules:
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - releases
+  verbs:
+  - list
+  - get
+  - watch
+  - create
+- apiGroups:
+  - appstudio.redhat.com
+  resources:
+  - snapshots
+  verbs:
+  - list
+  - get
+  - watch
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
   name: konflux-self-access-reviewer
 rules:
 - apiGroups:
@@ -469,6 +564,15 @@ rules:
   - appstudio.redhat.com
   resources:
   - applications
+  - components
+  - imagerepositories
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - konflux-ci.dev
+  resources:
   - components
   - imagerepositories
   verbs:

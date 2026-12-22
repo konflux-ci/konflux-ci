@@ -57,7 +57,7 @@ For **operator development and building**:
 > [!NOTE]
 > For complete Konflux deployment requirements (including machine resources, Kind setup,
 > and additional dependencies), see the
-> [main repository's prerequisites](https://github.com/konflux-ci/konflux-ci/blob/main/README.md#installing-software-dependencies).
+> [Installation Guide](https://konflux-ci.dev/konflux-ci/docs/installation/install-local/).
 
 ## Install the CRDs
 
@@ -95,6 +95,11 @@ kubectl apply -f config/samples/konflux_v1alpha1_konflux.yaml
 # Wait for Konflux to be ready
 kubectl wait --for=condition=Ready=True konflux konflux --timeout=10m
 ```
+
+> [!WARNING]
+> `konflux_v1alpha1_konflux.yaml` enables Dex demo users whose password is published in
+> this repository, and it pins a Kind-specific NodePort. Use it only on a local Kind
+> cluster. On OpenShift apply `config/samples/konflux-openshift.yaml` instead.
 
 ## Development Workflow
 

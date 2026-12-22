@@ -38,8 +38,22 @@ spec:
             type: object
           spec:
             default: {}
-            description: KonfluxUISpec defines the desired state of KonfluxUI
+            description: KonfluxUISpec defines the desired state of KonfluxUI.
             properties:
+              componentMetrics:
+                description: |-
+                  ComponentMetrics controls Prometheus scrape resources for this component.
+                  Set by the Konflux reconciler from spec.componentMetrics on the Konflux CR.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled controls whether scrape resources are deployed for metrics-enabled components
+                      (see operator/docs/component-monitoring.md#scope). HTTPS operands on the operator
+                      scrape-token model use reconciler-managed prometheus-scrape-token; legacy interim
+                      operands use static-token HTTP scraping until migrated.
+                      Defaults to true when unset.
+                    type: boolean
+                type: object
               dex:
                 description: Dex defines customizations for the dex deployment.
                 properties:
@@ -191,6 +205,14 @@ spec:
                               description: Email is the user's email address (used
                                 as the login identifier).
                               type: string
+                            groups:
+                              description: |-
+                                Groups is a list of groups the user belongs to.
+                                Requires Dex v2.45.0+. Groups are included in the ID token
+                                when the "groups" scope is requested.
+                              items:
+                                type: string
+                              type: array
                             hash:
                               description: Hash is the bcrypt hash of the user's password.
                               type: string
@@ -237,7 +259,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -438,6 +462,30 @@ spec:
                   This affects the proxy, oauth2-proxy, and dex components.
                 nullable: true
                 properties:
+                  additionalFQDNs:
+                    description: |-
+                      AdditionalFQDNs lists optional alternate public hostnames for the UI.
+                      When set, the operator adds matching oauth2-proxy whitelist domains and Dex
+                      oauth2-proxy client redirect URIs, and configures oauth2-proxy to use a
+                      relative redirect URL so the OAuth callback returns to the hostname the user
+                      accessed. Dex login (/idp/auth) and the oauth2-proxy OIDC issuer stay on the
+                      primary UI endpoint (from fqdn/hostname). spec.dex.config.hostname (and
+                      optional port) only changes the Dex ConfigMap issuer and the OpenShift
+                      connector callback. Browsers on an alias must be able to reach the primary
+                      UI host over HTTPS. The primary endpoint also remains the managed Ingress
+                      host and ConsoleLink target.
+                      The operator does not create Ingress, Route, or certificate resources for these
+                      hostnames; you must provide external routing (and TLS) yourself for the UI and
+                      /oauth2/* on each alias. Routing /idp on aliases is not required for login.
+                      Each entry uses the same format as fqdn (host or host:port). Entries that match
+                      the resolved primary host are ignored.
+                    items:
+                      minLength: 1
+                      pattern: ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$
+                      type: string
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
                   annotations:
                     additionalProperties:
                       type: string
@@ -449,13 +497,31 @@ spec:
                       When nil (unset), defaults to true on OpenShift, false otherwise.
                     nullable: true
                     type: boolean
-                  host:
+                  fqdn:
                     description: |-
-                      Host is the hostname used as the endpoint for configuring oauth2-proxy, dex, and related components.
-                      When set, this hostname is always used regardless of whether ingress is enabled,
+                      FQDN is the full public DNS name used as the UI endpoint for configuring oauth2-proxy,
+                      dex, and related components.
+                      An optional :port suffix (e.g. "ui.example.com:8443") is supported only for
+                      endpoint-only / user-managed routing when ingress is not effectively enabled.
+                      Including a port while ingress is enabled (explicit true, or unset on OpenShift)
+                      fails reconcile with Ready=False (reason InvalidIngressFQDN), because Ingress host
+                      rules omit ports while auth redirect URLs and ConsoleLink would keep the port.
+                      When set, this value is always used regardless of whether ingress is enabled,
                       allowing users who manage their own external routing (e.g., Gateway API, hardware LB)
                       to configure the endpoint without the operator managing an Ingress resource.
-                      On OpenShift, if empty, the default ingress domain and naming convention will be used.
+                      Takes precedence over Hostname when both are set.
+                    minLength: 1
+                    pattern: ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$
+                    type: string
+                  hostname:
+                    description: |-
+                      Hostname is a short DNS label composed with the cluster ingress domain on OpenShift
+                      as "{hostname}.{cluster-ingress-domain}" (no namespace infix).
+                      Ignored when FQDN is set. Off OpenShift, Hostname is ignored and a warning is logged.
+                      When both FQDN and Hostname are empty on OpenShift with ingress enabled, the operator
+                      falls back to "konflux-ui-{namespace}.{domain}".
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                   ingressClassName:
                     description: IngressClassName specifies which IngressClass to
@@ -486,226 +552,131 @@ spec:
               proxy:
                 description: Proxy defines customizations for the proxy deployment.
                 properties:
-                  nginx:
-                    description: Nginx defines customizations for the nginx container.
+                  endpoints:
+                    description: |-
+                      Endpoints configures optional plugin backends that the proxy routes to.
+                      Each endpoint must be explicitly enabled.
                     properties:
-                      env:
-                        description: Env specifies environment variables for the container.
-                        items:
-                          description: EnvVar represents an environment variable present
-                            in a Container.
-                          properties:
-                            name:
-                              description: |-
-                                Name of the environment variable.
-                                May consist of any printable ASCII characters except '='.
-                              type: string
-                            value:
-                              description: |-
-                                Variable references $(VAR_NAME) are expanded
-                                using the previously defined environment variables in the container and
-                                any service environment variables. If a variable cannot be resolved,
-                                the reference in the input string will be unchanged. Double $$ are reduced
-                                to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
-                                "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
-                                Escaped references will never be expanded, regardless of whether the variable
-                                exists or not.
-                                Defaults to "".
-                              type: string
-                            valueFrom:
-                              description: Source for the environment variable's value.
-                                Cannot be used if value is not empty.
-                              properties:
-                                configMapKeyRef:
-                                  description: Selects a key of a ConfigMap.
-                                  properties:
-                                    key:
-                                      description: The key to select.
-                                      type: string
-                                    name:
-                                      default: ""
-                                      description: |-
-                                        Name of the referent.
-                                        This field is effectively required, but due to backwards compatibility is
-                                        allowed to be empty. Instances of this type with an empty value here are
-                                        almost certainly wrong.
-                                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                                      type: string
-                                    optional:
-                                      description: Specify whether the ConfigMap or
-                                        its key must be defined
-                                      type: boolean
-                                  required:
-                                  - key
-                                  type: object
-                                  x-kubernetes-map-type: atomic
-                                fieldRef:
-                                  description: |-
-                                    Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
-                                    spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
-                                  properties:
-                                    apiVersion:
-                                      description: Version of the schema the FieldPath
-                                        is written in terms of, defaults to "v1".
-                                      type: string
-                                    fieldPath:
-                                      description: Path of the field to select in
-                                        the specified API version.
-                                      type: string
-                                  required:
-                                  - fieldPath
-                                  type: object
-                                  x-kubernetes-map-type: atomic
-                                fileKeyRef:
-                                  description: |-
-                                    FileKeyRef selects a key of the env file.
-                                    Requires the EnvFiles feature gate to be enabled.
-                                  properties:
-                                    key:
-                                      description: |-
-                                        The key within the env file. An invalid key will prevent the pod from starting.
-                                        The keys defined within a source may consist of any printable ASCII characters except '='.
-                                        During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
-                                      type: string
-                                    optional:
-                                      default: false
-                                      description: |-
-                                        Specify whether the file or its key must be defined. If the file or key
-                                        does not exist, then the env var is not published.
-                                        If optional is set to true and the specified key does not exist,
-                                        the environment variable will not be set in the Pod's containers.
-
-                                        If optional is set to false and the specified key does not exist,
-                                        an error will be returned during Pod creation.
-                                      type: boolean
-                                    path:
-                                      description: |-
-                                        The path within the volume from which to select the file.
-                                        Must be relative and may not contain the '..' path or start with '..'.
-                                      type: string
-                                    volumeName:
-                                      description: The name of the volume mount containing
-                                        the env file.
-                                      type: string
-                                  required:
-                                  - key
-                                  - path
-                                  - volumeName
-                                  type: object
-                                  x-kubernetes-map-type: atomic
-                                resourceFieldRef:
-                                  description: |-
-                                    Selects a resource of the container: only resources limits and requests
-                                    (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
-                                  properties:
-                                    containerName:
-                                      description: 'Container name: required for volumes,
-                                        optional for env vars'
-                                      type: string
-                                    divisor:
-                                      anyOf:
-                                      - type: integer
-                                      - type: string
-                                      description: Specifies the output format of
-                                        the exposed resources, defaults to "1"
-                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                                      x-kubernetes-int-or-string: true
-                                    resource:
-                                      description: 'Required: resource to select'
-                                      type: string
-                                  required:
-                                  - resource
-                                  type: object
-                                  x-kubernetes-map-type: atomic
-                                secretKeyRef:
-                                  description: Selects a key of a secret in the pod's
-                                    namespace
-                                  properties:
-                                    key:
-                                      description: The key of the secret to select
-                                        from.  Must be a valid secret key.
-                                      type: string
-                                    name:
-                                      default: ""
-                                      description: |-
-                                        Name of the referent.
-                                        This field is effectively required, but due to backwards compatibility is
-                                        allowed to be empty. Instances of this type with an empty value here are
-                                        almost certainly wrong.
-                                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
-                                      type: string
-                                    optional:
-                                      description: Specify whether the Secret or its
-                                        key must be defined
-                                      type: boolean
-                                  required:
-                                  - key
-                                  type: object
-                                  x-kubernetes-map-type: atomic
-                              type: object
-                          required:
-                          - name
-                          type: object
-                        type: array
-                      resources:
-                        description: Resources specifies the resource requirements
-                          for the container.
+                      kite:
+                        description: |-
+                          Kite enables the Kite plugin endpoint.
+                          When enabled, requests to /api/k8s/plugins/kite/ are proxied to the Kite backend.
                         properties:
-                          claims:
+                          caBundleSecretRef:
                             description: |-
-                              Claims lists the names of resources, defined in spec.resourceClaims,
-                              that are used by this container.
-
-                              This field depends on the
-                              DynamicResourceAllocation feature gate.
-
-                              This field is immutable. It can only be set for containers.
-                            items:
-                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
-                              properties:
-                                name:
-                                  description: |-
-                                    Name must match the name of one entry in pod.spec.resourceClaims of
-                                    the Pod where this field is used. It makes that resource available
-                                    inside a container.
-                                  type: string
-                                request:
-                                  description: |-
-                                    Request is the name chosen for a request in the referenced claim.
-                                    If empty, everything from the claim is made available, otherwise
-                                    only the result of this request.
-                                  type: string
-                              required:
-                              - name
-                              type: object
-                            type: array
-                            x-kubernetes-list-map-keys:
+                              CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                              The operator synchronizes changes and rolls out the proxy when the CA changes.
+                              When omitted, the proxy uses its existing platform CA behavior.
+                            properties:
+                              key:
+                                description: Key identifies the PEM-encoded CA certificate
+                                  bundle in the source Secret.
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name is the name of the source Secret.
+                                minLength: 1
+                                type: string
+                              namespace:
+                                description: Namespace is the namespace containing
+                                  the source Secret.
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
                             - name
-                            x-kubernetes-list-type: map
-                          limits:
-                            additionalProperties:
-                              anyOf:
-                              - type: integer
-                              - type: string
-                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                              x-kubernetes-int-or-string: true
-                            description: |-
-                              Limits describes the maximum amount of compute resources allowed.
-                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            - namespace
                             type: object
-                          requests:
-                            additionalProperties:
-                              anyOf:
-                              - type: integer
-                              - type: string
-                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
-                              x-kubernetes-int-or-string: true
+                          enabled:
+                            default: false
+                            description: Enabled controls whether this endpoint is
+                              active.
+                            type: boolean
+                          hostname:
                             description: |-
-                              Requests describes the minimum amount of compute resources required.
-                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
-                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
-                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                              Hostname overrides the default backend service address.
+                              It must be a DNS name. An absolute name may end with a dot.
+                              Kite may include a numeric port, for example
+                              "kite.example.svc.cluster.local:8443", because its template does not
+                              append one. KubeArchive's template appends :8081, so that hostname is
+                              the host only, for example "archive.example.svc.cluster.local".
+                              Empty uses the default address for that endpoint.
+                            pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
+                            type: string
+                        type: object
+                      kubearchive:
+                        description: |-
+                          KubeArchive enables the KubeArchive plugin endpoint.
+                          When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
+                        properties:
+                          caBundleSecretRef:
+                            description: |-
+                              CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                              The operator synchronizes changes and rolls out the proxy when the CA changes.
+                              When omitted, the proxy uses its existing platform CA behavior.
+                            properties:
+                              key:
+                                description: Key identifies the PEM-encoded CA certificate
+                                  bundle in the source Secret.
+                                minLength: 1
+                                type: string
+                              name:
+                                description: Name is the name of the source Secret.
+                                minLength: 1
+                                type: string
+                              namespace:
+                                description: Namespace is the namespace containing
+                                  the source Secret.
+                                minLength: 1
+                                type: string
+                            required:
+                            - key
+                            - name
+                            - namespace
                             type: object
+                          enabled:
+                            default: false
+                            description: Enabled controls whether this endpoint is
+                              active.
+                            type: boolean
+                          hostname:
+                            description: |-
+                              Hostname overrides the default backend service address.
+                              It must be a DNS name. An absolute name may end with a dot.
+                              Kite may include a numeric port, for example
+                              "kite.example.svc.cluster.local:8443", because its template does not
+                              append one. KubeArchive's template appends :8081, so that hostname is
+                              the host only, for example "archive.example.svc.cluster.local".
+                              Empty uses the default address for that endpoint.
+                            pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
+                            type: string
+                        type: object
+                      watson:
+                        description: |-
+                          Watson enables the Watson chatbot endpoint.
+                          When enabled, requests to /api/chatbot/ are proxied to the IBM Watson Assistant API.
+                        properties:
+                          enabled:
+                            default: false
+                            description: Enabled controls whether the Watson chatbot
+                              endpoint is active.
+                            type: boolean
+                          hostname:
+                            description: |-
+                              Hostname overrides the Watson API host.
+                              It must be a DNS name with an optional numeric port. An absolute name
+                              may end with a dot.
+                              Defaults to api.us-east.assistant.watson.cloud.ibm.com when empty.
+                            pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
+                            type: string
+                          secretName:
+                            default: watson-api-key
+                            description: |-
+                              SecretName is the name of the Secret containing the Watson API key.
+                              The Secret must have a key named API_KEY with the pre-encoded Basic auth
+                              value (e.g. base64("apikey:<your-api-key>")).
+                            minLength: 1
+                            type: string
                         type: object
                     type: object
                   oauth2Proxy:
@@ -743,7 +714,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -938,6 +911,318 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  reverseProxy:
+                    description: ReverseProxy defines customizations for the reverse
+                      proxy container.
+                    properties:
+                      env:
+                        description: Env specifies environment variables for the container.
+                        items:
+                          description: EnvVar represents an environment variable present
+                            in a Container.
+                          properties:
+                            name:
+                              description: |-
+                                Name of the environment variable.
+                                May consist of any printable ASCII characters except '='.
+                              type: string
+                            value:
+                              description: |-
+                                Variable references $(VAR_NAME) are expanded
+                                using the previously defined environment variables in the container and
+                                any service environment variables. If a variable cannot be resolved,
+                                the reference in the input string will be unchanged. Double $$ are reduced
+                                to a single $, which allows for escaping the $(VAR_NAME) syntax: i.e.
+                                "$$(VAR_NAME)" will produce the string literal "$(VAR_NAME)".
+                                Escaped references will never be expanded, regardless of whether the variable
+                                exists or not.
+                                Defaults to "".
+                              type: string
+                            valueFrom:
+                              description: Source for the environment variable's value.
+                                Cannot be used if value is not empty.
+                              properties:
+                                configMapKeyRef:
+                                  description: Selects a key of a ConfigMap.
+                                  properties:
+                                    key:
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
+                                      type: string
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty. Instances of this type with an empty value here are
+                                        almost certainly wrong.
+                                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                      type: string
+                                    optional:
+                                      description: Specify whether the ConfigMap or
+                                        its key must be defined
+                                      type: boolean
+                                  required:
+                                  - key
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                fieldRef:
+                                  description: |-
+                                    Selects a field of the pod: supports metadata.name, metadata.namespace, `metadata.labels['<KEY>']`, `metadata.annotations['<KEY>']`,
+                                    spec.nodeName, spec.serviceAccountName, status.hostIP, status.podIP, status.podIPs.
+                                  properties:
+                                    apiVersion:
+                                      description: Version of the schema the FieldPath
+                                        is written in terms of, defaults to "v1".
+                                      type: string
+                                    fieldPath:
+                                      description: Path of the field to select in
+                                        the specified API version.
+                                      type: string
+                                  required:
+                                  - fieldPath
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                fileKeyRef:
+                                  description: |-
+                                    FileKeyRef selects a key of the env file.
+                                    Requires the EnvFiles feature gate to be enabled.
+                                  properties:
+                                    key:
+                                      description: |-
+                                        The key within the env file. An invalid key will prevent the pod from starting.
+                                        The keys defined within a source may consist of any printable ASCII characters except '='.
+                                        During Alpha stage of the EnvFiles feature gate, the key size is limited to 128 characters.
+                                      type: string
+                                    optional:
+                                      default: false
+                                      description: |-
+                                        Specify whether the file or its key must be defined. If the file or key
+                                        does not exist, then the env var is not published.
+                                        If optional is set to true and the specified key does not exist,
+                                        the environment variable will not be set in the Pod's containers.
+
+                                        If optional is set to false and the specified key does not exist,
+                                        an error will be returned during Pod creation.
+                                      type: boolean
+                                    path:
+                                      description: |-
+                                        The path within the volume from which to select the file.
+                                        Must be relative and may not contain the '..' path or start with '..'.
+                                      type: string
+                                    volumeName:
+                                      description: The name of the volume mount containing
+                                        the env file.
+                                      type: string
+                                  required:
+                                  - key
+                                  - path
+                                  - volumeName
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                resourceFieldRef:
+                                  description: |-
+                                    Selects a resource of the container: only resources limits and requests
+                                    (limits.cpu, limits.memory, limits.ephemeral-storage, requests.cpu, requests.memory and requests.ephemeral-storage) are currently supported.
+                                  properties:
+                                    containerName:
+                                      description: 'Container name: required for volumes,
+                                        optional for env vars'
+                                      type: string
+                                    divisor:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Specifies the output format of
+                                        the exposed resources, defaults to "1"
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                    resource:
+                                      description: 'Required: resource to select'
+                                      type: string
+                                  required:
+                                  - resource
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                                secretKeyRef:
+                                  description: Selects a key of a secret in the pod's
+                                    namespace
+                                  properties:
+                                    key:
+                                      description: The key of the secret to select
+                                        from.  Must be a valid secret key.
+                                      type: string
+                                    name:
+                                      default: ""
+                                      description: |-
+                                        Name of the referent.
+                                        This field is effectively required, but due to backwards compatibility is
+                                        allowed to be empty. Instances of this type with an empty value here are
+                                        almost certainly wrong.
+                                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                                      type: string
+                                    optional:
+                                      description: Specify whether the Secret or its
+                                        key must be defined
+                                      type: boolean
+                                  required:
+                                  - key
+                                  type: object
+                                  x-kubernetes-map-type: atomic
+                              type: object
+                          required:
+                          - name
+                          type: object
+                        type: array
+                      resources:
+                        description: Resources specifies the resource requirements
+                          for the container.
+                        properties:
+                          claims:
+                            description: |-
+                              Claims lists the names of resources, defined in spec.resourceClaims,
+                              that are used by this container.
+
+                              This field depends on the
+                              DynamicResourceAllocation feature gate.
+
+                              This field is immutable. It can only be set for containers.
+                            items:
+                              description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                              properties:
+                                name:
+                                  description: |-
+                                    Name must match the name of one entry in pod.spec.resourceClaims of
+                                    the Pod where this field is used. It makes that resource available
+                                    inside a container.
+                                  type: string
+                                request:
+                                  description: |-
+                                    Request is the name chosen for a request in the referenced claim.
+                                    If empty, everything from the claim is made available, otherwise
+                                    only the result of this request.
+                                  type: string
+                              required:
+                              - name
+                              type: object
+                            type: array
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
+                          limits:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Limits describes the maximum amount of compute resources allowed.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                          requests:
+                            additionalProperties:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                            description: |-
+                              Requests describes the minimum amount of compute resources required.
+                              If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                              otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                              More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                            type: object
+                        type: object
+                    type: object
+                  tektonResults:
+                    description: |-
+                      TektonResults configures the Tekton Results API backend for the UI proxy.
+                      Unlike endpoints below, Results is a core platform backend: it is enabled by
+                      default (DNS discovery at proxy init) and is not gated by an enabled flag.
+                    properties:
+                      caBundleSecretRef:
+                        description: |-
+                          CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                          The operator synchronizes changes and rolls out the proxy when the CA changes.
+                          Results serves a certificate issued outside the Konflux PKI, so on a cluster
+                          without the OpenShift service CA this is the only trust anchor the proxy has.
+                          When omitted the proxy falls back to the service CA, and where that is absent
+                          it does not verify the Results certificate at all while still sending an
+                          impersonation-capable token. Set this on clusters without the service CA.
+                        properties:
+                          key:
+                            description: Key identifies the PEM-encoded CA certificate
+                              bundle in the source Secret.
+                            minLength: 1
+                            type: string
+                          name:
+                            description: Name is the name of the source Secret.
+                            minLength: 1
+                            type: string
+                          namespace:
+                            description: Namespace is the namespace containing the
+                              source Secret.
+                            minLength: 1
+                            type: string
+                        required:
+                        - key
+                        - name
+                        - namespace
+                        type: object
+                      hostname:
+                        description: |-
+                          Hostname overrides DNS discovery for the Results API service.
+                          It must be a DNS name, for example "results.example.com". An absolute
+                          name may end with a dot. The proxy template appends :8080, so this
+                          value is the host only.
+                          When tektonResults is present with an empty hostname, the override is
+                          cleared so DNS discovery is used again.
+                        pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
+                        type: string
+                    type: object
+                type: object
+              runtimeConfig:
+                description: |-
+                  RuntimeConfig defines frontend runtime configuration for the Konflux UI.
+                  These settings are injected as window.KONFLUX_RUNTIME properties in the SPA.
+                properties:
+                  chatBot:
+                    description: ChatBot configures the AI chatbot feature in the
+                      UI.
+                    properties:
+                      enabled:
+                        description: Enabled controls whether the chatbot UI is visible
+                          to users.
+                        type: boolean
+                    type: object
+                  monitoring:
+                    description: Monitoring configures error monitoring (e.g. Sentry)
+                      for the UI frontend.
+                    properties:
+                      cluster:
+                        description: Cluster identifies the cluster name for error
+                          reports.
+                        type: string
+                      dsn:
+                        description: DSN is the data source name (e.g. Sentry DSN)
+                          for error reporting.
+                        type: string
+                      enabled:
+                        description: Enabled controls whether error monitoring is
+                          active.
+                        type: boolean
+                      environment:
+                        description: Environment identifies the deployment environment
+                          (e.g. "staging", "production").
+                        type: string
+                      sampleRateErrors:
+                        description: SampleRateErrors controls the error event sample
+                          rate (0.0 to 1.0).
+                        pattern: ^(0(\.\d+)?|1(\.0+)?)$
+                        type: string
+                    type: object
                 type: object
             type: object
           status:

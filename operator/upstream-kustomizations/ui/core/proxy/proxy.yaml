@@ -51,42 +51,34 @@ spec:
           requests:
             cpu: 10m
             memory: 64Mi
-      - name: generate-nginx-configs
+      - name: generate-proxy-config
         image: quay.io/konflux-ci/konflux-ui
         command:
-          - sh
-          - -c
-          - |
-            set -e
-
-            # Copy the auth.conf template and replace the bearer token
-            token=$(cat /mnt/api-token/token)
-            sed "s/__BEARER_TOKEN__/$token/" /mnt/nginx-templates/auth.conf > /mnt/nginx-generated-config/auth.conf
-            chmod 640 /mnt/nginx-generated-config/auth.conf
-
-            # Resolve tekton-results hostname
-            results_hostname_k8s=tekton-results-api-service.tekton-pipelines.svc.cluster.local
-            results_hostname_openshift=tekton-results-api-service.openshift-pipelines.svc.cluster.local
-            if nslookup $results_hostname_k8s > /dev/null 2>&1; then
-              results_hostname=$results_hostname_k8s
-            elif nslookup $results_hostname_openshift > /dev/null 2>&1; then
-              results_hostname=$results_hostname_openshift
-            else
-              echo "Error: Could not resolve tekton-results hostname"
-              exit 1
-            fi
-            sed "s/__TEKTON_RESULTS_HOSTNAME__/$results_hostname/" /mnt/nginx-templates/tekton-results.conf > /mnt/nginx-generated-location-config/tekton-results.conf
-            chmod 640 /mnt/nginx-generated-location-config/tekton-results.conf
-
+          - bash
+          - /var/run/scripts/konflux-ci.dev/generate-proxy-config.sh
         volumeMounts:
-        - name: nginx-generated-config
-          mountPath: /mnt/nginx-generated-config
-        - name: nginx-templates
-          mountPath: /mnt/nginx-templates
-        - name: api-token
-          mountPath: /mnt/api-token
-        - name: nginx-generated-location-config
-          mountPath: /mnt/nginx-generated-location-config
+        - name: caddy-templates
+          mountPath: /mnt/caddy-templates
+          readOnly: true
+        - name: caddy-snippets
+          mountPath: /mnt/caddy-snippets
+        - name: generate-proxy-config-script
+          mountPath: /var/run/scripts/konflux-ci.dev
+          readOnly: true
+        - name: service-ca
+          mountPath: /mnt/service-ca
+          readOnly: true
+        - name: kubearchive-ca
+          mountPath: /mnt/kubearchive-ca
+          readOnly: true
+        - name: tekton-results-ca
+          mountPath: /mnt/tekton-results-ca
+          readOnly: true
+        - name: kite-ca
+          mountPath: /mnt/kite-ca
+          readOnly: true
+        - name: static-content
+          mountPath: /opt/app-root/src/static-content
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
@@ -98,14 +90,15 @@ spec:
             cpu: 10m
             memory: 64Mi
       containers:
-      - image: registry.access.redhat.com/ubi9/nginx-124
-        name: nginx
+      - image: quay.io/konflux-ci/reverse-proxy
+        name: reverse-proxy
         command:
-          - nginx
-          - "-g"
-          - "daemon off;"
-          - -c
-          - /etc/nginx/nginx.conf
+          - caddy
+          - run
+          - --config
+          - /etc/caddy/Caddyfile
+          - --adapter
+          - caddyfile
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -127,11 +120,11 @@ spec:
           successThreshold: 1
           timeoutSeconds: 1
         ports:
-        - containerPort: 8080
-          name: web
-          protocol: TCP
         - containerPort: 9443
           name: web-tls
+          protocol: TCP
+        - containerPort: 2112
+          name: metrics
           protocol: TCP
         resources:
           limits:
@@ -141,34 +134,54 @@ spec:
             cpu: 30m
             memory: 128Mi
         volumeMounts:
-          - mountPath: /etc/nginx/nginx.conf
-            subPath: nginx.conf
-            name: proxy
+          - mountPath: /etc/caddy/Caddyfile
+            subPath: Caddyfile
+            name: proxy-caddyfile
             readOnly: true
-          - name: logs
-            mountPath: /var/log/nginx
-          - name: nginx-tmp
-            mountPath: /var/lib/nginx/tmp
-          - name: run
-            mountPath: /run
           - name: serving-cert
-            mountPath: /mnt
-          - name: nginx-generated-config
-            mountPath: /mnt/nginx-generated-config
-          - name: nginx-generated-location-config
-            mountPath: /mnt/nginx-generated-location-config
+            mountPath: /mnt/serving-cert
+            readOnly: true
+          - name: kube-api-token
+            mountPath: /var/run/secrets/konflux-ci.dev/serviceaccount
+            readOnly: true
+          - name: backend-token
+            mountPath: /var/run/secrets/konflux-ci.dev/backend
+            readOnly: true
+          - name: caddy-snippets
+            mountPath: /mnt/caddy-snippets
+            readOnly: true
+          - name: cluster-ca
+            mountPath: /mnt/cluster-ca
+            readOnly: true
+          - name: service-ca
+            mountPath: /mnt/service-ca
+            readOnly: true
+          - name: kubearchive-ca
+            mountPath: /mnt/kubearchive-ca
+            readOnly: true
+          - name: tekton-results-ca
+            mountPath: /mnt/tekton-results-ca
+            readOnly: true
+          - name: kite-ca
+            mountPath: /mnt/kite-ca
+            readOnly: true
           - name: static-content
             mountPath: /opt/app-root/src/static-content
           - name: segment-bridge-config
             mountPath: /opt/app-root/src/segment
+          - name: watson-config
+            mountPath: /mnt/watson-config
+            readOnly: true
+          - name: caddy-data
+            mountPath: /data
+          - name: caddy-config
+            mountPath: /config
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
-      - image: quay.io/konflux-ci/oauth2-proxy@sha256:latest
+      - image: registry.access.redhat.com/hi/oauth2-proxy
         name: oauth2-proxy
         env:
-        # Secrets are configured here; all other config is injected by the controller via env vars
-        # See: https://oauth2-proxy.github.io/oauth2-proxy/configuration/overview/#environment-variables
         - name: OAUTH2_PROXY_CLIENT_SECRET
           valueFrom:
             secretKeyRef:
@@ -194,33 +207,89 @@ spec:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
       volumes:
-        - configMap:
-            defaultMode: 420
-            name: proxy
+        - name: generate-proxy-config-script
+          configMap:
+            defaultMode: 0750
+            name: proxy-generate-config
             items:
-              - key: nginx.conf
-                path: nginx.conf
-          name: proxy
-        - configMap:
+              - key: generate-proxy-config.sh
+                path: generate-proxy-config.sh
+        - name: kube-api-token
+          projected:
             defaultMode: 420
-            name: proxy-nginx-templates
-          name: nginx-templates
-        - name: logs
+            sources:
+            - serviceAccountToken:
+                expirationSeconds: 600
+                path: token
+        # Separate token for backend services (Tekton Results, KubeArchive, etc.).
+        # The "konflux-backend" audience ensures this token is rejected by the
+        # Kube API for direct operations, limiting blast radius if a backend is
+        # compromised. Backend services validate it via TokenReview instead.
+        - name: backend-token
+          projected:
+            defaultMode: 420
+            sources:
+            - serviceAccountToken:
+                audience: "konflux-backend"
+                expirationSeconds: 600
+                path: token
+        - name: proxy-caddyfile
+          configMap:
+            defaultMode: 420
+            name: proxy-caddyfile
+            items:
+              - key: Caddyfile
+                path: Caddyfile
+        - name: caddy-templates
+          configMap:
+            defaultMode: 420
+            name: proxy-caddy-templates
+        - name: caddy-snippets
           emptyDir: {}
-        - name: nginx-tmp
+        - name: caddy-data
           emptyDir: {}
-        - name: run
+        - name: caddy-config
           emptyDir: {}
         - name: serving-cert
           secret:
             secretName: serving-cert
-        - name: nginx-generated-config
-          emptyDir: {}
-        - name: nginx-generated-location-config
-          emptyDir: {}
-        - name: api-token
+        - name: cluster-ca
           secret:
-            secretName: proxy
+            secretName: cluster-root-ref
+            items:
+              - key: ca.crt
+                path: ca-bundle.crt
+        - name: service-ca
+          configMap:
+            name: openshift-service-ca.crt
+            optional: true
+        # The UI controller sets KUBEARCHIVE_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
+        - name: kubearchive-ca
+          configMap:
+            name: kubearchive-ca-bundle
+            optional: true
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        # The UI controller sets TEKTON_RESULTS_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
+        - name: tekton-results-ca
+          configMap:
+            name: tekton-results-ca-bundle
+            optional: true
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
+        # The UI controller sets KITE_CA_PATH when it publishes a bundle
+        # from caBundleSecretRef. The init script then requires that file.
+        - name: kite-ca
+          configMap:
+            name: kite-ca-bundle
+            optional: true
+            items:
+              - key: ca-bundle.crt
+                path: ca-bundle.crt
         - name: static-content
           emptyDir: {}
         - name: segment-bridge-config
@@ -232,6 +301,10 @@ spec:
                 path: key
               - key: url
                 path: url
+        - name: watson-config
+          secret:
+            secretName: watson-config
+            optional: true
 
 ---
 apiVersion: v1
@@ -247,13 +320,13 @@ spec:
     - IPv4
   ipFamilyPolicy: SingleStack
   ports:
-    - name: web
-      port: 8888
-      protocol: TCP
-      targetPort: web
     - name: web-tls
       port: 9443
       protocol: TCP
       targetPort: web-tls
+    - name: metrics
+      port: 2112
+      protocol: TCP
+      targetPort: metrics
   selector:
     app: proxy

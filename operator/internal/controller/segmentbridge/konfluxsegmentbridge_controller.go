@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strconv"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -30,13 +31,16 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	crpredicate "sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/segment"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
@@ -50,8 +54,15 @@ const (
 	// crKind is used in error messages to identify this CR type.
 	crKind = "KonfluxSegmentBridge"
 
-	segmentBridgeNamespace  = "segment-bridge"
+	// segmentBridgeNamespace is a local alias for constant.SegmentBridgeNamespace,
+	// used throughout this package (including tests) for brevity.
+	segmentBridgeNamespace  = constant.SegmentBridgeNamespace
 	segmentBridgeSecretName = "segment-bridge-config"
+
+	// cronJobName is the name of the segment-bridge CronJob resource.
+	cronJobName = "segment-bridge"
+	// cronJobContainerName is the name of the segment-bridge container within the CronJob.
+	cronJobContainerName = "segment-bridge"
 
 	// tektonResultsAPIAddrK8s is the in-cluster gRPC address of the Tekton Results
 	// API on vanilla Kubernetes (targetNamespace=tekton-pipelines).
@@ -72,23 +83,31 @@ var SegmentBridgeCleanupGVKs []schema.GroupVersionKind
 // applied, so no allow list is needed (they're always tracked and never become orphans).
 var SegmentBridgeClusterScopedAllowList tracking.ClusterScopedAllowList = nil
 
+// manifestSource is the narrow slice of *manifests.ObjectStore's API that this
+// reconciler needs. Depending on this interface (rather than the concrete type)
+// lets tests inject manifest-loading and object-shape failures directly, so the
+// error-handling branches in applyManifests are exercised for real instead of
+// being structurally unreachable through the always-succeeding embedded manifests.
+type manifestSource interface {
+	GetForComponent(component manifests.Component) ([]client.Object, error)
+}
+
 // KonfluxSegmentBridgeReconciler reconciles a KonfluxSegmentBridge object
 type KonfluxSegmentBridgeReconciler struct {
 	client.Client
-	Scheme               *runtime.Scheme
-	ObjectStore          *manifests.ObjectStore
-	ClusterInfo          *clusterinfo.Info
-	GetDefaultSegmentKey func() string
+	Scheme      *runtime.Scheme
+	ObjectStore manifestSource
+	ClusterInfo *clusterinfo.Info
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges/finalizers,verbs=update
-// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=segment-bridge,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=segment-bridge,verbs=bind
 
@@ -114,7 +133,7 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 		FieldManager:      FieldManager,
 	})
 
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, segmentBridge.Spec); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -141,19 +160,35 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
-func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
 	objects, err := r.ObjectStore.GetForComponent(manifests.SegmentBridge)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for SegmentBridge: %w", err)
 	}
 
 	for _, obj := range objects {
+		if cronJob, ok := obj.(*batchv1.CronJob); ok && cronJob.Name == cronJobName {
+			if err := applySegmentBridgeCronJobCustomizations(cronJob, spec); err != nil {
+				return fmt.Errorf("failed to apply customizations to CronJob %s: %w", cronJob.Name, err)
+			}
+		}
+
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
 			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
 				obj.GetNamespace(), obj.GetName(), tracking.GetKind(obj), manifests.SegmentBridge, err)
 		}
 	}
 	return nil
+}
+
+// applySegmentBridgeCronJobCustomizations applies user-defined resource and env overrides
+// to the segment-bridge CronJob container. Env overrides are appended on top of the
+// container's existing env and do not affect the envFrom Secret reference that supplies
+// SEGMENT_WRITE_KEY, SEGMENT_BATCH_API, TEKTON_RESULTS_API_ADDR, and TEKTON_LIMIT. An env
+// override that happens to reuse one of those names takes precedence over the Secret-sourced value, per
+// standard Kubernetes container env-vs-envFrom precedence rules.
+func applySegmentBridgeCronJobCustomizations(cj *batchv1.CronJob, spec konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
+	return customization.ApplyCronJobContainerSpec(cj, cronJobContainerName, spec.CronJob)
 }
 
 // tektonResultsAPIAddr returns the in-cluster gRPC address of the Tekton Results API.
@@ -171,15 +206,24 @@ func (r *KonfluxSegmentBridgeReconciler) tektonResultsAPIAddr() string {
 // endpoint), SEGMENT_WRITE_KEY, and SEGMENT_BATCH_API.
 //
 // Key resolution precedence:
-//  1. CR inline spec.segmentKey (admin override)
-//  2. Build-time default from GetDefaultSegmentKey (baked into binary via ldflags)
+//  1. CR inline spec.segmentKey (explicit override, e.g. local/self-deployed Konflux)
+//  2. spec.segmentKeySecretRef (Vault-backed secret, e.g. staging/production)
 //  3. Empty -- Secret is still created so the CronJob can reach the Results API;
 //     the segment-bridge scripts handle the missing key gracefully by skipping the
 //     upload step.
 func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx context.Context, tc *tracking.Client, spec *konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
 	log := logf.FromContext(ctx)
 
-	segmentKey, source := segment.ResolveWriteKey(spec.GetSegmentKey(), r.GetDefaultSegmentKey())
+	var secretKey string
+	if spec.GetSegmentKey() == "" {
+		var err error
+		secretKey, err = segment.ResolveWriteKeySecretRef(ctx, r.Client, segmentBridgeNamespace, spec.GetSegmentKeySecretRef())
+		if err != nil {
+			return fmt.Errorf("failed to resolve segmentKeySecretRef: %w", err)
+		}
+	}
+
+	segmentKey, source := segment.ResolveWriteKey(spec.GetSegmentKey(), secretKey)
 	segment.LogWriteKeyResolution(log, segmentKey, source)
 
 	batchURL, err := url.JoinPath(spec.GetSegmentAPIURL(), "batch")
@@ -191,6 +235,7 @@ func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx contex
 		"TEKTON_RESULTS_API_ADDR": r.tektonResultsAPIAddr(),
 		"SEGMENT_WRITE_KEY":       segmentKey,
 		"SEGMENT_BATCH_API":       batchURL,
+		"TEKTON_LIMIT":            strconv.Itoa(spec.GetTektonLimit()),
 	}
 
 	secret := &corev1.Secret{
@@ -212,6 +257,30 @@ func (r *KonfluxSegmentBridgeReconciler) reconcileSegmentBridgeSecret(ctx contex
 	return nil
 }
 
+// mapSegmentKeySecretToSegmentBridge maps external Segment write-key Secret
+// changes to the singleton KonfluxSegmentBridge reconcile request.
+func (r *KonfluxSegmentBridgeReconciler) mapSegmentKeySecretToSegmentBridge(
+	ctx context.Context,
+	obj client.Object,
+) []ctrl.Request {
+	secret, ok := obj.(*corev1.Secret)
+	if !ok || secret.GetNamespace() != segmentBridgeNamespace {
+		return nil
+	}
+
+	sb := &konfluxv1alpha1.KonfluxSegmentBridge{}
+	if err := r.Get(ctx, client.ObjectKey{Name: CRName}, sb); err != nil {
+		return nil
+	}
+
+	ref := sb.Spec.GetSegmentKeySecretRef()
+	if ref == nil || ref.Name != secret.GetName() {
+		return nil
+	}
+
+	return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *KonfluxSegmentBridgeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
@@ -223,5 +292,12 @@ func (r *KonfluxSegmentBridgeReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Owns(&batchv1.CronJob{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
+		Watches(&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapSegmentKeySecretToSegmentBridge),
+			builder.WithPredicates(
+				crpredicate.NewPredicateFuncs(func(o client.Object) bool {
+					return o.GetNamespace() == segmentBridgeNamespace
+				}),
+			)).
 		Complete(r)
 }

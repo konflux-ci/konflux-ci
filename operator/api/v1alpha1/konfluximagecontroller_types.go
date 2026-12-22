@@ -36,14 +36,43 @@ type QuayCABundleSpec struct {
 	Key string `json:"key"`
 }
 
-// KonfluxImageControllerSpec defines the desired state of KonfluxImageController.
-type KonfluxImageControllerSpec struct {
+// KonfluxImageControllerConfigSpec defines user-configurable image-controller settings on the Konflux CR.
+type KonfluxImageControllerConfigSpec struct {
+	// ImageControllerManager defines customizations for the controller-manager deployment.
+	// +optional
+	ImageControllerManager *ControllerManagerDeploymentSpec `json:"imageControllerManager,omitempty"`
+
+	// LogEncoder sets the log encoding format for the image-controller.
+	// When not set, the upstream default (json) is used.
+	// +optional
+	LogEncoder LogEncoder `json:"logEncoder,omitempty"`
+
+	// ImagePruner defines customizations for the image-pruner CronJob container
+	// (resources, env vars). When not set, the upstream defaults apply.
+	// +optional
+	ImagePruner *ContainerSpec `json:"imagePruner,omitempty"`
+
+	// NotificationResetter defines customizations for the notification-resetter CronJob
+	// container (resources, env vars). When not set, the upstream defaults apply.
+	// +optional
+	NotificationResetter *ContainerSpec `json:"notificationResetter,omitempty"`
+
 	// QuayCABundle configures a custom CA bundle for Quay registry communication.
 	// When set, the CA certificate from the referenced ConfigMap is mounted into the
 	// image-controller pod and used for TLS verification when connecting to Quay.
 	// This is required when using a self-hosted Quay registry with a custom CA.
 	// +optional
 	QuayCABundle *QuayCABundleSpec `json:"quayCABundle,omitempty"`
+}
+
+// KonfluxImageControllerSpec defines the desired state of KonfluxImageController.
+type KonfluxImageControllerSpec struct {
+	KonfluxImageControllerConfigSpec `json:",inline"`
+
+	// ComponentMetrics controls Prometheus scrape resources for this component.
+	// Set by the Konflux reconciler from spec.componentMetrics on the Konflux CR.
+	// +optional
+	ComponentMetrics *ComponentMetricsConfig `json:"componentMetrics,omitempty"`
 }
 
 // KonfluxImageControllerStatus defines the observed state of KonfluxImageController.
@@ -85,8 +114,4 @@ func (k *KonfluxImageController) GetConditions() []metav1.Condition {
 // SetConditions sets the conditions on the KonfluxImageController status.
 func (k *KonfluxImageController) SetConditions(conditions []metav1.Condition) {
 	k.Status.Conditions = conditions
-}
-
-func init() {
-	SchemeBuilder.Register(&KonfluxImageController{}, &KonfluxImageControllerList{})
 }

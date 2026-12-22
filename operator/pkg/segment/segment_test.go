@@ -17,75 +17,184 @@ limitations under the License.
 package segment
 
 import (
+	"context"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestGetDefaultWriteKey(t *testing.T) {
-	g := gomega.NewWithT(t)
-	g.Expect(GetDefaultWriteKey()).To(gomega.BeEmpty(), "should return empty in source (no ldflags)")
+func testScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add corev1 to scheme: %v", err)
+	}
+	return scheme
 }
 
 func TestResolveWriteKey(t *testing.T) {
-	tests := []struct {
-		name       string
-		crKey      string
-		defaultKey string
-		wantKey    string
-		wantSource string
-	}{
-		{
-			name:       "CR key takes precedence",
-			crKey:      "cr-key",
-			wantKey:    "cr-key",
-			wantSource: "cr",
-		},
-		{
-			name:       "CR key takes precedence over default",
-			crKey:      "cr-key",
-			defaultKey: "build-key",
-			wantKey:    "cr-key",
-			wantSource: "cr",
-		},
-		{
-			name:       "falls back to default when CR key is empty",
-			crKey:      "",
-			defaultKey: "build-key",
-			wantKey:    "build-key",
-			wantSource: "build-time-default",
-		},
-		{
-			name:       "returns empty when neither is set",
-			crKey:      "",
-			defaultKey: "",
-			wantKey:    "",
-			wantSource: "",
-		},
-	}
+	t.Run("returns the CR key and source when the CR key is set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		key, source := ResolveWriteKey("cr-key", "")
+		g.Expect(key).To(gomega.Equal("cr-key"))
+		g.Expect(source).To(gomega.Equal("cr"))
+	})
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := gomega.NewWithT(t)
+	t.Run("CR key takes precedence over the secret key when both are set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		key, source := ResolveWriteKey("cr-key", "secret-key")
+		g.Expect(key).To(gomega.Equal("cr-key"))
+		g.Expect(source).To(gomega.Equal("cr"))
+	})
 
-			gotKey, gotSource := ResolveWriteKey(tt.crKey, tt.defaultKey)
-			g.Expect(gotKey).To(gomega.Equal(tt.wantKey))
-			g.Expect(gotSource).To(gomega.Equal(tt.wantSource))
-		})
-	}
+	t.Run("returns the secret key and source when the CR key is not set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		key, source := ResolveWriteKey("", "secret-key")
+		g.Expect(key).To(gomega.Equal("secret-key"))
+		g.Expect(source).To(gomega.Equal("secret"))
+	})
+
+	t.Run("returns empty key and source when neither the CR key nor the secret key is set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		key, source := ResolveWriteKey("", "")
+		g.Expect(key).To(gomega.BeEmpty())
+		g.Expect(source).To(gomega.BeEmpty())
+	})
 }
 
 func TestLogWriteKeyResolution(t *testing.T) {
 	log := logr.Discard()
 
-	t.Run("returns false when key is empty", func(t *testing.T) {
+	t.Run("returns false when the key is empty", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		g.Expect(LogWriteKeyResolution(log, "", "")).To(gomega.BeFalse())
 	})
 
-	t.Run("returns true when key is present", func(t *testing.T) {
+	t.Run("returns true when the key is present", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		g.Expect(LogWriteKeyResolution(log, "some-key", "cr")).To(gomega.BeTrue())
+	})
+}
+
+func TestExtractURLHostAndPath(t *testing.T) {
+	t.Run("strips https scheme from the default Segment API URL", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(ExtractURLHostAndPath("https://api.segment.io/v1")).To(gomega.Equal("api.segment.io/v1"))
+	})
+
+	t.Run("strips https scheme from a custom proxy URL, preserving host and path", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(ExtractURLHostAndPath("https://console.redhat.com/connections/api/v1")).
+			To(gomega.Equal("console.redhat.com/connections/api/v1"))
+	})
+
+	t.Run("returns input unchanged when it cannot be parsed", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(ExtractURLHostAndPath("://not a url")).To(gomega.Equal("://not a url"))
+	})
+
+	t.Run("returns input unchanged when there is no host", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(ExtractURLHostAndPath("api.segment.io/v1")).To(gomega.Equal("api.segment.io/v1"))
+	})
+
+	t.Run("preserves percent-escaped reserved characters in the path", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		result := ExtractURLHostAndPath("https://example.com/a%2Fb")
+		g.Expect(result).To(gomega.Equal("example.com/a%2Fb"))
+		g.Expect(result).NotTo(gomega.Equal("example.com/a/b"))
+	})
+}
+
+func TestResolveWriteKeySecretRef(t *testing.T) {
+	ctx := context.Background()
+	namespace := "segment-bridge"
+
+	t.Run("returns empty string when ref is nil", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
+		key, err := ResolveWriteKeySecretRef(ctx, c, namespace, nil)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(key).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns the key when the Secret exists", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "vault-key", Namespace: namespace},
+			Data:       map[string][]byte{"writeKey": []byte("secret-value")},
+		}
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(secret).Build()
+		ref := &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "vault-key"},
+			Key:                  "writeKey",
+		}
+		key, err := ResolveWriteKeySecretRef(ctx, c, namespace, ref)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(key).To(gomega.Equal("secret-value"))
+	})
+
+	t.Run("returns empty string when optional Secret is missing", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
+		ref := &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "missing"},
+			Key:                  "writeKey",
+			Optional:             ptr.To(true),
+		}
+		key, err := ResolveWriteKeySecretRef(ctx, c, namespace, ref)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(key).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns empty string when optional key is missing", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "vault-key", Namespace: namespace},
+			Data:       map[string][]byte{"otherKey": []byte("value")},
+		}
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(secret).Build()
+		ref := &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "vault-key"},
+			Key:                  "writeKey",
+			Optional:             ptr.To(true),
+		}
+		key, err := ResolveWriteKeySecretRef(ctx, c, namespace, ref)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(key).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns error when required Secret is missing", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
+		ref := &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "missing"},
+			Key:                  "writeKey",
+		}
+		_, err := ResolveWriteKeySecretRef(ctx, c, namespace, ref)
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring("failed to get Secret"))
+	})
+
+	t.Run("returns error when required key is missing", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "vault-key", Namespace: namespace},
+			Data:       map[string][]byte{"otherKey": []byte("value")},
+		}
+		c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(secret).Build()
+		ref := &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "vault-key"},
+			Key:                  "writeKey",
+		}
+		_, err := ResolveWriteKeySecretRef(ctx, c, namespace, ref)
+		g.Expect(err).To(gomega.HaveOccurred())
+		g.Expect(err.Error()).To(gomega.ContainSubstring(`key "writeKey" not found`))
 	})
 }

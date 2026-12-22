@@ -17,6 +17,7 @@ limitations under the License.
 package info
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,10 +42,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/ingress"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/version"
@@ -104,6 +107,11 @@ const (
 	ClusterConfigKeyTektonChainsIdentity = "tektonChainsIdentity"
 )
 
+var (
+	configMapGVK        = corev1.SchemeGroupVersion.WithKind("ConfigMap")
+	rbacClusterRoleKind = rbacv1.SchemeGroupVersion.WithKind("ClusterRole").Kind
+)
+
 // ClusterConfigDiscoverer is an interface for discovering cluster configuration values.
 // Implementations can detect values from the cluster environment, service discovery,
 // or other sources. Used for dependency injection in tests and production.
@@ -140,11 +148,12 @@ type KonfluxInfoReconciler struct {
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxinfoes/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxinfoes/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=list
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=config.openshift.io,resources=clusterversions,verbs=get;list;watch
+// +kubebuilder:rbac:groups=config.openshift.io,resources=ingresses,verbs=get;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -175,7 +184,7 @@ func (r *KonfluxInfoReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	})
 
 	// Ensure konflux-info namespace exists
-	if err := r.ensureNamespaceExists(ctx, tc); err != nil {
+	if err := common.EnsureNamespaceExists(ctx, r.ObjectStore, manifests.Info, infoNamespace, tc); err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonNamespaceCreationFailed, "ensure namespace exists")
 	}
 
@@ -284,52 +293,44 @@ func (r *KonfluxInfoReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		WatchesRawSource(channelSource)
 
-	// Conditionally watch ClusterVersion only on OpenShift
+	// Conditionally watch OpenShift resources only on OpenShift
 	if r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift() {
-		controllerBuilder = controllerBuilder.Watches(
-			&configv1.ClusterVersion{},
-			handler.EnqueueRequestsFromMapFunc(r.enqueueKonfluxInfoForVersionChange),
-			builder.WithPredicates(ctrlpredicate.ResourceVersionChangedPredicate{}),
-		)
+		controllerBuilder = controllerBuilder.
+			Watches(
+				&configv1.ClusterVersion{},
+				handler.EnqueueRequestsFromMapFunc(r.enqueueKonfluxInfoForVersionChange),
+				builder.WithPredicates(ctrlpredicate.ResourceVersionChangedPredicate{}),
+			).
+			Watches(
+				&configv1.Ingress{},
+				handler.EnqueueRequestsFromMapFunc(r.enqueueKonfluxInfoForVersionChange),
+				builder.WithPredicates(ctrlpredicate.ResourceVersionChangedPredicate{}),
+			)
 	}
 
 	return controllerBuilder.Complete(r)
 }
 
-// ensureNamespaceExists ensures the konflux-info namespace exists before creating ConfigMaps.
-func (r *KonfluxInfoReconciler) ensureNamespaceExists(ctx context.Context, tc *tracking.Client) error {
-	objects, err := r.ObjectStore.GetForComponent(manifests.Info)
-	if err != nil {
-		return fmt.Errorf("failed to get parsed manifests for Info: %w", err)
-	}
-
-	for _, obj := range objects {
-		if namespace, ok := obj.(*corev1.Namespace); ok {
-			// Validate that the namespace name matches the expected infoNamespace
-			if namespace.Name != infoNamespace {
-				return fmt.Errorf(
-					"unexpected namespace name in manifest: expected %s, got %s", infoNamespace, namespace.Name)
-			}
-			// Apply with ownership using the tracking client
-			if err := tc.ApplyOwned(ctx, namespace); err != nil {
-				return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
-					namespace.GetNamespace(), namespace.GetName(), tracking.GetKind(namespace), manifests.Info, err)
-			}
-		}
-	}
-	return nil
-}
-
 // generateInfoJSON generates info.json content from PublicInfo.
 // Provides defaults if fields are missing. k8sVersion is the current cluster Kubernetes version (non-cached).
 // clusterId is the stable cluster identifier (OpenShift ClusterVersion UID or kube-system namespace UID).
-func (r *KonfluxInfoReconciler) generateInfoJSON(config *konfluxv1alpha1.PublicInfo, k8sVersion, openShiftVersion, clusterId string) ([]byte, error) {
-	info := r.applyInfoDefaults(config, k8sVersion, openShiftVersion, clusterId)
-	return json.MarshalIndent(info, "", "    ")
+// ingressDomain is the OpenShift ingress domain used to construct the imageProxy URL (empty on non-OpenShift).
+func (r *KonfluxInfoReconciler) generateInfoJSON(config *konfluxv1alpha1.PublicInfo, k8sVersion, openShiftVersion, clusterId, ingressDomain string) ([]byte, error) {
+	info := r.applyInfoDefaults(config, k8sVersion, openShiftVersion, clusterId, ingressDomain)
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "    ")
+	if err := encoder.Encode(info); err != nil {
+		return nil, err
+	}
+	// Encode appends a trailing newline; trim it to match MarshalIndent behavior.
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
 }
 
 // applyInfoDefaults applies default values to PublicInfo if not specified.
-func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.PublicInfo, k8sVersion, openShiftVersion, clusterId string) *infoJSON {
+// ingressDomain is the OpenShift ingress domain used to construct the imageProxy URL (empty on non-OpenShift).
+func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.PublicInfo, k8sVersion, openShiftVersion, clusterId, ingressDomain string) *infoJSON {
 	info := &infoJSON{
 		Environment:       "development",
 		Visibility:        "public",
@@ -338,6 +339,15 @@ func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.Public
 		KubernetesVersion: k8sVersion,
 		OpenShiftVersion:  openShiftVersion,
 		RBAC:              getDefaultRBACRoles(),
+	}
+
+	if ingressDomain != "" {
+		// The image-rbac-proxy Route is created externally with a custom hostname
+		// (not the standard <name>-<namespace>.<domain> OpenShift Route convention).
+		info.ImageProxy = &imageProxyJSON{
+			URL:       fmt.Sprintf("https://image-rbac-proxy.%s", ingressDomain),
+			OAuthPath: "/oauth",
+		}
 	}
 
 	if config == nil {
@@ -353,6 +363,7 @@ func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.Public
 	if config.StatusPageUrl != "" {
 		info.StatusPageUrl = config.StatusPageUrl
 	}
+	info.HelpPortalUrl = config.HelpPortalUrl
 	if len(config.RBAC) > 0 {
 		info.RBAC = convertRBACRoles(config.RBAC)
 	} else {
@@ -365,15 +376,15 @@ func (r *KonfluxInfoReconciler) applyInfoDefaults(config *konfluxv1alpha1.Public
 	return info
 }
 
-// generateBannerYAML generates banner-content.yaml from Banner.
-// Returns an empty array if banner is nil, items is nil, or items is empty.
-func (r *KonfluxInfoReconciler) generateBannerYAML(config *konfluxv1alpha1.Banner) ([]byte, error) {
-	var banners []konfluxv1alpha1.BannerItem
-	if config != nil && config.Items != nil && len(*config.Items) > 0 {
-		banners = *config.Items
+// generateBannerYAML renders the override followed by the configured banners.
+func (r *KonfluxInfoReconciler) generateBannerYAML(override *konfluxv1alpha1.BannerItem, banner *konfluxv1alpha1.Banner) ([]byte, error) {
+	banners := []konfluxv1alpha1.BannerItem{}
+	if override != nil {
+		banners = append(banners, *override)
 	}
-	// If config is nil, Items is nil, or Items is empty, banners remains empty slice
-	// This handles all cases: nil banner, banner with nil Items, and banner with empty Items array
+	if banner != nil && banner.Items != nil {
+		banners = append(banners, (*banner.Items)...)
+	}
 	return yaml.Marshal(banners)
 }
 
@@ -384,6 +395,7 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 	k8sVersion := ""
 	openShiftVersion := ""
 	clusterId := ""
+	ingressDomain := ""
 	if r.ClusterInfo != nil {
 		if v, err := r.ClusterInfo.K8sVersion(); err == nil && v != nil {
 			k8sVersion = v.GitVersion
@@ -398,6 +410,10 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 			if err != nil {
 				return fmt.Errorf("failed to get OpenShift cluster ID: %w", err)
 			}
+			ingressDomain, err = ingress.GetOpenShiftIngressDomain(ctx, r.Client)
+			if err != nil {
+				log.Info("Failed to get OpenShift ingress domain, imageProxy will not be set", "error", err)
+			}
 		} else {
 			var err error
 			clusterId, err = clusterinfo.GetKubeSystemUID(ctx, r.Client)
@@ -410,12 +426,12 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 	var infoJSON []byte
 	var err error
 	if info.Spec.PublicInfo != nil {
-		infoJSON, err = r.generateInfoJSON(info.Spec.PublicInfo, k8sVersion, openShiftVersion, clusterId)
+		infoJSON, err = r.generateInfoJSON(info.Spec.PublicInfo, k8sVersion, openShiftVersion, clusterId, ingressDomain)
 		if err != nil {
 			return fmt.Errorf("failed to generate info.json: %w", err)
 		}
 	} else {
-		infoJSON, err = r.generateInfoJSON(nil, k8sVersion, openShiftVersion, clusterId)
+		infoJSON, err = r.generateInfoJSON(nil, k8sVersion, openShiftVersion, clusterId, ingressDomain)
 		if err != nil {
 			return fmt.Errorf("failed to generate default info.json: %w", err)
 		}
@@ -423,8 +439,8 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 
 	configMap := &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "ConfigMap",
+			APIVersion: configMapGVK.GroupVersion().String(),
+			Kind:       configMapGVK.Kind,
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      infoConfigMapName,
@@ -447,15 +463,15 @@ func (r *KonfluxInfoReconciler) reconcileInfoConfigMap(ctx context.Context, tc *
 func (r *KonfluxInfoReconciler) reconcileBannerConfigMap(ctx context.Context, tc *tracking.Client, info *konfluxv1alpha1.KonfluxInfo) error {
 	log := logf.FromContext(ctx)
 
-	bannerYAML, err := r.generateBannerYAML(info.Spec.Banner)
+	bannerYAML, err := r.generateBannerYAML(info.Spec.BannerOverride, info.Spec.Banner)
 	if err != nil {
 		return fmt.Errorf("failed to generate banner-content.yaml: %w", err)
 	}
 
 	configMap := &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "ConfigMap",
+			APIVersion: configMapGVK.GroupVersion().String(),
+			Kind:       configMapGVK.Kind,
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      bannerConfigMapName,
@@ -489,8 +505,8 @@ func (r *KonfluxInfoReconciler) reconcileClusterConfigConfigMap(ctx context.Cont
 
 	configMap := &corev1.ConfigMap{
 		TypeMeta: metav1.TypeMeta{
-			APIVersion: "v1",
-			Kind:       "ConfigMap",
+			APIVersion: configMapGVK.GroupVersion().String(),
+			Kind:       configMapGVK.Kind,
 		},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      clusterConfigMapName,
@@ -515,9 +531,16 @@ type infoJSON struct {
 	KonfluxVersion    string                              `json:"konfluxVersion,omitempty"`
 	KubernetesVersion string                              `json:"kubernetesVersion,omitempty"`
 	OpenShiftVersion  string                              `json:"openshiftVersion,omitempty"`
+	ImageProxy        *imageProxyJSON                     `json:"imageProxy,omitempty"`
 	Integrations      *konfluxv1alpha1.IntegrationsConfig `json:"integrations,omitempty"`
 	StatusPageUrl     string                              `json:"statusPageUrl,omitempty"`
+	HelpPortalUrl     string                              `json:"helpPortalUrl,omitempty"`
 	RBAC              []rbacRoleJSON                      `json:"rbac,omitempty"`
+}
+
+type imageProxyJSON struct {
+	URL       string `json:"url"`
+	OAuthPath string `json:"oauthPath"`
 }
 
 type rbacRoleJSON struct {
@@ -544,8 +567,8 @@ func convertRBACRoles(roles []konfluxv1alpha1.RBACRole) []rbacRoleJSON {
 			DisplayName: displayName,
 			Description: role.Description,
 			RoleRef: roleRefJSON{
-				APIGroup: "rbac.authorization.k8s.io",
-				Kind:     "ClusterRole",
+				APIGroup: rbacv1.GroupName,
+				Kind:     rbacClusterRoleKind,
 				Name:     role.Name,
 			},
 		}
@@ -560,8 +583,8 @@ func getDefaultRBACRoles() []rbacRoleJSON {
 			DisplayName: "admin",
 			Description: "Full access to Konflux resources including secrets",
 			RoleRef: roleRefJSON{
-				APIGroup: "rbac.authorization.k8s.io",
-				Kind:     "ClusterRole",
+				APIGroup: rbacv1.GroupName,
+				Kind:     rbacClusterRoleKind,
 				Name:     "konflux-admin-user-actions",
 			},
 		},
@@ -569,8 +592,8 @@ func getDefaultRBACRoles() []rbacRoleJSON {
 			DisplayName: "maintainer",
 			Description: "Partial access to Konflux resources without access to secrets",
 			RoleRef: roleRefJSON{
-				APIGroup: "rbac.authorization.k8s.io",
-				Kind:     "ClusterRole",
+				APIGroup: rbacv1.GroupName,
+				Kind:     rbacClusterRoleKind,
 				Name:     "konflux-maintainer-user-actions",
 			},
 		},
@@ -578,8 +601,8 @@ func getDefaultRBACRoles() []rbacRoleJSON {
 			DisplayName: "contributor",
 			Description: "View access to Konflux resources without access to secrets",
 			RoleRef: roleRefJSON{
-				APIGroup: "rbac.authorization.k8s.io",
-				Kind:     "ClusterRole",
+				APIGroup: rbacv1.GroupName,
+				Kind:     rbacClusterRoleKind,
 				Name:     "konflux-contributor-user-actions",
 			},
 		},

@@ -19,6 +19,12 @@ nodes:
     apiServer:
       extraArgs:
         service-account-issuer: https://kubernetes.default.svc
+        service-account-jwks-uri: https://kubernetes.default.svc/openid/v1/jwks
+    etcd:
+      local:
+        extraArgs:
+          heartbeat-interval: "500"
+          election-timeout: "5000"
   extraPortMappings:
   - containerPort: 30010
     hostPort: 8888
@@ -27,7 +33,7 @@ nodes:
   - containerPort: 30011
     hostPort: 9443
     protocol: TCP
-    # PaC
+    # PaC (for GitLab webhook delivery in e2e tests)
   - containerPort: 30012
     hostPort: 8180
     protocol: TCP

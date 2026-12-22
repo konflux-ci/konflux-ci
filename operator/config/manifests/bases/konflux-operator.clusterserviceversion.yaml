@@ -7,7 +7,6 @@ metadata:
     categories: Integration & Delivery, Security, Developer Tools
     containerImage: REPLACE_IMAGE
     description: Cloud native software factory focused on software supply chain security
-    olm.operatorNamespace: konflux-operator
     olm.suggested-namespace: konflux-operator
     repository: https://github.com/konflux-ci/konflux-ci
     support: Konflux Community
@@ -65,9 +64,8 @@ spec:
       kind: KonfluxIntegrationService
       name: konfluxintegrationservices.konflux.konflux-ci.dev
       version: v1alpha1
-    - description: |-
-        KonfluxInternalRegistry is the Schema for the konfluxinternalregistries API.
-        Enabling the internal registry requires trust-manager to be deployed for Certificate and Bundle resources.
+    - description: KonfluxInternalRegistry is the Schema for the konfluxinternalregistries
+        API.
       displayName: Konflux Internal Registry
       kind: KonfluxInternalRegistry
       name: konfluxinternalregistries.konflux.konflux-ci.dev

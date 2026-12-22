@@ -35,7 +35,7 @@ jobs:
         working-directory: operator
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -43,30 +43,38 @@ jobs:
       - name: Extract event payload
         id: payload
         working-directory: ${{ github.workspace }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_GIT_REF: ${{ inputs.git_ref }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          PAYLOAD_IMAGE_TAG: ${{ github.event.client_payload.image_tag }}
+          PAYLOAD_GIT_REF: ${{ github.event.client_payload.git_ref }}
+          EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
+          # extract-payload.sh writes the step outputs to $GITHUB_OUTPUT itself.
+          # Its stdout is captured only for the log below.
           result=$(.github/scripts/extract-payload.sh \
-            "${{ github.event_name }}" \
-            "${{ inputs.version }}" \
-            "${{ inputs.image_tag }}" \
-            "${{ inputs.git_ref }}" \
-            "${{ github.event.client_payload.version }}" \
-            "${{ github.event.client_payload.image_tag }}" \
-            "${{ github.event.client_payload.git_ref }}")
-          echo "${result}" | grep "^version=" >> $GITHUB_OUTPUT
-          echo "${result}" | grep "^image_tag=" >> $GITHUB_OUTPUT
-          echo "${result}" | grep "^git_ref=" >> $GITHUB_OUTPUT
-          echo "${result}" | grep "^source=" >> $GITHUB_OUTPUT
+            "${EVENT_NAME}" \
+            "${INPUT_VERSION}" \
+            "${INPUT_IMAGE_TAG}" \
+            "${INPUT_GIT_REF}" \
+            "${PAYLOAD_VERSION}" \
+            "${PAYLOAD_IMAGE_TAG}" \
+            "${PAYLOAD_GIT_REF}")
           echo ""
           echo "=== Extracted Payload ==="
           echo "${result}"
           echo ""
           echo "=== Full Event JSON (for debugging) ==="
-          echo '${{ toJSON(github.event) }}' | jq '.' || echo "Event data not available"
+          printf '%s\n' "${EVENT_JSON}" | jq '.' || echo "Event data not available"
 
       - name: Checkout target commit
         working-directory: ${{ github.workspace }}
+        env:
+          TARGET_REF: ${{ steps.payload.outputs.git_ref }}
         run: |
-          TARGET_REF="${{ steps.payload.outputs.git_ref }}"
           CURRENT_SHA=$(git rev-parse HEAD)
           TARGET_SHA=$(git rev-parse "${TARGET_REF}")
           if [ "${TARGET_SHA}" != "${CURRENT_SHA}" ]; then
@@ -79,46 +87,60 @@ jobs:
       - name: Set version
         id: version
         working-directory: ${{ github.workspace }}
+        env:
+          VERSION: ${{ steps.payload.outputs.version }}
         run: |
-          VERSION="${{ steps.payload.outputs.version }}"
           # Ensure version starts with 'v' prefix
           if [[ ! "${VERSION}" =~ ^v ]]; then
             VERSION="v${VERSION}"
           fi
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
+          # $GITHUB_OUTPUT is newline-delimited key=value records, so reject
+          # newlines and other control characters before writing the version.
+          LC_ALL=C
+          if [[ "${VERSION}" =~ [[:cntrl:]] ]]; then
+            printf 'Error: version must be a single line without control characters: %q\n' "${VERSION}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Using version: ${VERSION}"
 
       - name: Setup Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
         with:
           go-version-file: operator/go.mod
 
       - name: Generate release artifacts
         working-directory: ${{ github.workspace }}
+        env:
+          IMAGE_TAG: ${{ steps.payload.outputs.image_tag }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           .github/scripts/generate-release-artifacts.sh \
-            "${{ steps.payload.outputs.image_tag }}" \
-            "${{ steps.version.outputs.version }}"
+            "${IMAGE_TAG}" \
+            "${VERSION}"
 
       - name: Prepare release notes
         id: release-notes
         working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE_TAG: ${{ steps.payload.outputs.image_tag }}
+          GIT_REF: ${{ steps.payload.outputs.git_ref }}
         run: |
           .github/scripts/prepare-release-notes.sh \
-            "${{ steps.version.outputs.version }}" \
-            "${{ steps.payload.outputs.image_tag }}" \
-            "${{ steps.payload.outputs.git_ref }}" \
+            "${VERSION}" \
+            "${IMAGE_TAG}" \
+            "${GIT_REF}" \
             /tmp/release-notes.md
-          echo "notes_file=/tmp/release-notes.md" >> $GITHUB_OUTPUT
+          echo "notes_file=/tmp/release-notes.md" >> "$GITHUB_OUTPUT"
 
       # Use a GitHub App token so that:
       # 1) The release event triggers other workflows (GITHUB_TOKEN would not).
       # 2) The token has workflow scope, required when the release target commit touches workflow files.
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3
         with:
           app-id: ${{ secrets.UPDATE_BOT_APP_ID }}
           private-key: ${{ secrets.UPDATE_BOT_PRIVATE_KEY }}
@@ -129,13 +151,16 @@ jobs:
         working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GIT_REF: ${{ steps.payload.outputs.git_ref }}
+          DRAFT: ${{ inputs.draft || false }}
         run: |
           .github/scripts/create-release.sh \
-            "${{ steps.version.outputs.version }}" \
-            "${{ steps.payload.outputs.git_ref }}" \
+            "${VERSION}" \
+            "${GIT_REF}" \
             /tmp/release-notes.md \
             operator/dist \
-            "${{ inputs.draft || false }}"
+            "${DRAFT}"
 
       - name: Create issue on release failure
         if: failure()

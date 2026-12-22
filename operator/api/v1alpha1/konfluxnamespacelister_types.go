@@ -31,11 +31,36 @@ type NamespaceListerDeploymentSpec struct {
 	NamespaceLister *ContainerSpec `json:"namespaceLister,omitempty"`
 }
 
-// KonfluxNamespaceListerSpec defines the desired state of KonfluxNamespaceLister.
-type KonfluxNamespaceListerSpec struct {
+// KonfluxNamespaceListerConfigSpec defines user-configurable namespace-lister settings on the Konflux CR.
+type KonfluxNamespaceListerConfigSpec struct {
 	// NamespaceLister defines customizations for the namespace-lister deployment.
 	// +optional
 	NamespaceLister *NamespaceListerDeploymentSpec `json:"namespaceLister,omitempty"`
+
+	// CacheResyncPeriod controls how often the namespace-lister's access cache
+	// fully re-evaluates RBAC permissions as a safety net.
+	// Accepts a Go duration string (e.g. "5s", "10m", "1h").
+	// When omitted, the namespace-lister relies solely on watch events
+	// with no periodic resync.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^([0-9]+(s|m|h))+$`
+	CacheResyncPeriod string `json:"cacheResyncPeriod,omitempty"`
+
+	// LogLevel sets the minimum log severity for the namespace-lister.
+	// Accepted values: debug, info, warn, error.
+	// When omitted, the namespace-lister defaults to error level.
+	// +optional
+	LogLevel LogLevel `json:"logLevel,omitempty"`
+}
+
+// KonfluxNamespaceListerSpec defines the desired state of KonfluxNamespaceLister.
+type KonfluxNamespaceListerSpec struct {
+	KonfluxNamespaceListerConfigSpec `json:",inline"`
+
+	// ComponentMetrics controls Prometheus scrape resources for this component.
+	// Set by the Konflux reconciler from spec.componentMetrics on the Konflux CR.
+	// +optional
+	ComponentMetrics *ComponentMetricsConfig `json:"componentMetrics,omitempty"`
 }
 
 // KonfluxNamespaceListerStatus defines the observed state of KonfluxNamespaceLister.
@@ -77,8 +102,4 @@ func (k *KonfluxNamespaceLister) GetConditions() []metav1.Condition {
 // SetConditions sets the conditions on the KonfluxNamespaceLister status.
 func (k *KonfluxNamespaceLister) SetConditions(conditions []metav1.Condition) {
 	k.Status.Conditions = conditions
-}
-
-func init() {
-	SchemeBuilder.Register(&KonfluxNamespaceLister{}, &KonfluxNamespaceListerList{})
 }

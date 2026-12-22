@@ -21,22 +21,6 @@ REGISTRY_HOST_PORT=5001
 
 
 
-### Docker Hub rate limits
-
-If deployment fails with `toomanyrequests` errors, check for rate limit events:
-
-```bash
-kubectl get events -A | grep toomanyrequests
-```
-
-Pre-load the affected images into Kind to bypass Docker Hub:
-
-```bash
-podman login docker.io
-podman pull ghcr.io/project-zot/zot:v2.1.13
-kind load docker-image ghcr.io/project-zot/zot:v2.1.13 --name konflux
-```
-
 ### `unknown field "replacements"` error
 
 If you see `error: json: unknown field "replacements"` while running setup scripts,
@@ -88,7 +72,7 @@ kubectl get configmap -n konflux-ui dex -o yaml
 Verify secrets exist in the correct namespaces:
 
 ```bash
-kubectl get secrets -n pipelines-as-code
+kubectl get secrets -n tekton-pipelines
 kubectl get secrets -n build-service
 kubectl get secrets -n integration-service
 ```
@@ -153,13 +137,22 @@ It may take a few minutes for the UI to become available again.
    ```
 
 3. If the smee client pod is missing or the logs do not include forwarding entries,
-   verify the smee channel URL in the smee-client manifest, then redeploy it:
+   confirm the channel URL, then redeploy with Kustomize (do not `kubectl create -f`
+   the raw `smee-client.yaml`; that skips the image digest pins).
+
+   The channel is set in `dependencies/smee/smee-channel-id.yaml`, generated from
+   `smee-channel-id.tpl` (the generated file is gitignored). Use the same URL as
+   the GitHub App webhook:
 
    ```bash
-   kubectl delete -f ./smee/smee-client.yaml
-   # fix the channel URL in the manifest
-   kubectl create -f ./smee/smee-client.yaml
+   sed "s|https://smee.io/CHANNELID|https://smee.io/<channel-id>|g" \
+     ./dependencies/smee/smee-channel-id.tpl \
+     > ./dependencies/smee/smee-channel-id.yaml
+   kubectl apply -k ./dependencies/smee
    ```
+
+   If `smee-channel-id.yaml` already exists, edit the URL there instead of
+   regenerating the file, then run `kubectl apply -k ./dependencies/smee`.
 
    {{< alert color="info" >}}
    If the host machine goes to sleep, the smee client may stop responding to events.
@@ -171,8 +164,8 @@ It may take a few minutes for the UI to become available again.
    `Repository` resource:
 
    ```bash
-   kubectl get pods -n pipelines-as-code
-   kubectl logs -n pipelines-as-code pipelines-as-code-controller-<pod-id>
+   kubectl get pods -n tekton-pipelines -l app.kubernetes.io/part-of=pipelines-as-code
+   kubectl logs -n tekton-pipelines -l app.kubernetes.io/component=controller,app.kubernetes.io/part-of=pipelines-as-code
    ```
 
    If the logs mention a `Repository` resource cannot be found, compare the URL in the
@@ -193,7 +186,7 @@ It may take a few minutes for the UI to become available again.
    [GitHub secrets setup]({{< relref "guides/github-secrets" >}}):
 
    ```bash
-   kubectl delete secret pipelines-as-code-secret -n pipelines-as-code
+   kubectl delete secret pipelines-as-code-secret -n tekton-pipelines
    ```
 
 6. Once the above checks pass, post `/retest` as a comment on your PR and observe

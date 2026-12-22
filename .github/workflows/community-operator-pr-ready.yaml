@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: List draft PRs by bot
         id: list
@@ -32,8 +32,9 @@ jobs:
         if: steps.list.outputs.count == '1'
         env:
           GITHUB_TOKEN: ${{ secrets.KONFLUX_CI_BOT_PAT }}
+          RELEASE_TAG: ${{ steps.list.outputs.tag }}
         run: |
-          .github/scripts/create-community-operator-pr.sh "${{ steps.list.outputs.tag }}" --update
+          .github/scripts/create-community-operator-pr.sh "${RELEASE_TAG}" --update
 
       - name: Create issue on failure
         if: failure()

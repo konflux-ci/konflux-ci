@@ -20,7 +20,7 @@ creating or managing an Ingress resource.
 
 ## Configuration
 
-Set `ingress.enabled: false` and `ingress.host` to your desired hostname in the
+Set `ingress.enabled: false` and `ingress.fqdn` to your desired hostname in the
 Konflux CR:
 
 ```yaml
@@ -33,7 +33,7 @@ spec:
     spec:
       ingress:
         enabled: false
-        host: konflux.example.com
+        fqdn: konflux.example.com
 ```
 
 With this configuration:
@@ -41,10 +41,64 @@ With this configuration:
 - **`ingress.enabled: false`** — the operator will **not** create an Ingress
   resource. You are responsible for routing traffic to the `proxy` service in the
   `konflux-ui` namespace.
-- **`ingress.host`** — the operator configures oauth2-proxy, dex, and all
+- **`ingress.fqdn`** — the operator configures oauth2-proxy, dex, and all
   related components to use this hostname for OIDC redirect URLs, issuer URLs,
   and allowed redirect domains. This ensures authentication flows work correctly
-  with your custom URL.
+  with your custom URL. An optional `:port` suffix (for example
+  `konflux.example.com:8443`) is supported in this endpoint-only mode. Do **not**
+  include `:port` when ingress is effectively enabled (explicit `true`, or unset on
+  OpenShift): reconcile fails with `Ready=False` / `InvalidIngressFQDN`, because a
+  managed Ingress host cannot include a port while auth URLs would keep it.
+
+On OpenShift, you can set `ingress.hostname` to a short DNS label instead (for
+example `konflux-ui`); the operator composes it with the cluster ingress domain
+as `<hostname>.<apps-domain>`. `fqdn` wins if both are set.
+
+## Additional public hostnames
+
+Some environments expose the same UI on more than one public hostname (for
+example a cluster apps hostname plus vanity DNS names). Set
+`ingress.additionalFQDNs` for those aliases:
+
+```yaml
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: Konflux
+metadata:
+  name: konflux
+spec:
+  ui:
+    spec:
+      ingress:
+        hostname: konflux-ui
+        additionalFQDNs:
+          - ui.example.org
+          - konflux.example.org
+```
+
+The operator keeps a single primary UI endpoint (from `fqdn` / `hostname`) for the
+managed Ingress, ConsoleLink, and oauth2-proxy login/issuer URLs (`/idp/auth`).
+`spec.dex.config.hostname` (and optional `port`) only moves the Dex ConfigMap
+issuer and the OpenShift connector callback; it does not change where oauth2-proxy
+sends the browser for login. For each additional FQDN it only:
+
+- adds a Dex oauth2-proxy client redirect URI (`https://<fqdn>/oauth2/callback`)
+- adds the host to the oauth2-proxy whitelist
+- switches oauth2-proxy to a relative `/oauth2/callback` redirect with
+  reverse-proxy mode so the OAuth callback returns to the hostname the user accessed
+
+An alias written as `host:443` is registered as `https://host/oauth2/callback`
+(default HTTPS port stripped). Users who open the UI on an alias are redirected to
+the primary UI host for `/idp/auth`, then return to the alias via
+`/oauth2/callback`. The primary UI host must remain reachable over HTTPS from the
+user's browser; alias-only network access, or a Dex hostname override alone, is
+not enough to complete login.
+
+The session cookie is `__Host-konflux-ci-cookie`, so a login on one hostname is
+not a login on the others. Authenticate on each hostname you use.
+
+You must create the Ingress/Route (and TLS) resources for each alias yourself so
+the UI and `/oauth2/*` reach the `proxy` service. Routing `/idp` on each alias is
+not required for this login flow. The operator does not manage those resources.
 
 ## Routing to the Backend
 

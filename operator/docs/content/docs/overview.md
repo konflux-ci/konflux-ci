@@ -33,8 +33,12 @@ any conformant distribution.
   resource limits, ingress settings, or authentication connectors. The operator
   reconciles the change without manual intervention.
 
-- **Optional components** - features such as the image controller, internal registry,
-  default tenant namespace, and telemetry can be enabled or disabled via spec flags.
+- **Installation types** - the `installationType` field controls which services the
+  operator deploys. `standard` (default) deploys all core services; `spoke` deploys
+  Info and RBAC by default for MultiKueue spoke clusters. Three optional components
+  (image controller, internal registry, telemetry) have their own `enabled` field
+  and can be toggled independently of the installation type. Enabling the image
+  controller or internal registry in spoke also deploys Cert Manager for TLS.
   Disabled components are cleaned up automatically - no orphaned resources left behind.
 
 - **Identity provider configuration** - Dex connectors (GitHub, OpenShift, OIDC, LDAP,
@@ -67,35 +71,44 @@ any conformant distribution.
 ```
 
 1. You apply a single `Konflux` CR to the cluster.
-2. The operator's main reconciler reads the CR and **fans out** to a set of child CRs -
-   one per platform component.
+2. The operator's main reconciler reads the CR and **fans out** to child CRs for each
+   enabled platform component.
 3. Each child CR has its own reconciler that applies the actual Kubernetes workloads
    for that component.
 4. Changes to the `Konflux` CR propagate automatically. Optional components are removed
    when disabled.
-5. The `Konflux` CR status reflects the aggregated health of all components and exposes
-   the UI URL once ingress is ready.
+5. The `Konflux` CR status reflects the aggregated health of all enabled components.
+   `status.uiURL` is populated when the UI component is enabled and ingress is ready;
+   it is cleared when the UI is disabled. The `CertManagerAvailable` condition is
+   present only when the cert-manager component is enabled.
 
 ## Managed Components
 
 The operator manages the following platform components through the `Konflux` CR:
 
-| Component | Description |
-|---|---|
-| **UI** | The Konflux web interface, nginx reverse proxy, and [Dex](https://dexidp.io/) identity provider. Supports NodePort, Ingress, and OpenShift Route. |
-| **Build Service** | Controller that manages Tekton-based build pipelines for application components. |
-| **Integration Service** | Controller that triggers integration test pipelines after each build and evaluates their results. |
-| **Release Service** | Controller that manages the `Release`, `ReleasePlan`, and `ReleasePlanAdmission` lifecycle for publishing artifacts. |
-| **Application API** | CRDs and controllers for `Application`, `Component`, `Snapshot`, and related platform resources. |
-| **Conforma** | Policy evaluation engine used to gate releases against supply chain compliance rules. |
-| **Namespace Lister** | Service that enumerates tenant namespaces for the UI workspace selector. |
-| **RBAC** | Cluster roles (`konflux-admin-user-actions`, `konflux-maintainer-user-actions`, `konflux-contributor-user-actions`) and bindings. |
-| **Konflux Info** | ConfigMap-based cluster configuration consumed by PipelineRuns (OIDC issuer, signing URLs, environment metadata). |
-| **Cert Manager** _(optional)_ | Creates a `ClusterIssuer` for TLS certificates across platform components. |
-| **Image Controller** _(optional)_ | Automatically provisions Quay.io image repositories when components are onboarded via the UI. |
-| **Internal Registry** _(optional)_ | An in-cluster OCI registry for local or air-gapped environments. |
-| **Default Tenant** _(optional)_ | A shared `default-tenant` namespace where all authenticated users have maintainer access (convenient for development; disable for strict multi-tenancy). |
-| **Telemetry** _(optional)_ | Segment bridge for usage telemetry reporting. |
+The `installationType` field selects which components the operator deploys:
+`standard` (default) deploys all core services, while `spoke` deploys Info and
+RBAC by default. Components marked _(opt-in)_ have their own `enabled` field and
+can be toggled independently of the installation type. In spoke, enabling the
+image controller or internal registry also deploys Cert Manager for TLS.
+
+| Component | Installation type | Description |
+|---|---|---|
+| **UI** | standard | The Konflux web interface, Caddy reverse proxy, and [Dex](https://dexidp.io/) identity provider. Supports NodePort, Ingress, and OpenShift Route. |
+| **Build Service** | standard | Controller that manages Tekton-based build pipelines for application components. |
+| **Integration Service** | standard | Controller that triggers integration test pipelines after each build and evaluates their results. |
+| **Release Service** | standard | Controller that manages the `Release`, `ReleasePlan`, and `ReleasePlanAdmission` lifecycle for publishing artifacts. |
+| **Application API** | standard | CRDs and controllers for `Application`, `Component`, `Snapshot`, and related platform resources. |
+| **Conforma** | standard | Policy evaluation engine used to gate releases against supply chain compliance rules. |
+| **Namespace Lister** | standard | Service that enumerates tenant namespaces for the UI workspace selector. |
+| **RBAC** | standard + spoke | Cluster roles (`konflux-admin-user-actions`, `konflux-maintainer-user-actions`, `konflux-contributor-user-actions`) and bindings. |
+| **Konflux Info** | standard + spoke | ConfigMap-based cluster configuration consumed by PipelineRuns (OIDC issuer, signing URLs, environment metadata). |
+| **CLI** | standard | CLI tooling resources for the Konflux platform. |
+| **Cert Manager** | standard; spoke with image controller or internal registry | Creates a `ClusterIssuer` for TLS certificates across platform components. |
+| **Default Tenant** | standard | A shared `default-tenant` namespace where all authenticated users have maintainer access (convenient for development; disable for strict multi-tenancy). |
+| **Image Controller** _(opt-in)_ | any (independent) | Automatically provisions Quay.io image repositories when components are onboarded via the UI. |
+| **Internal Registry** _(opt-in)_ | any (independent) | An in-cluster OCI registry for local or air-gapped environments. |
+| **Telemetry** _(opt-in)_ | any (independent) | Segment bridge for usage telemetry reporting. |
 
 To learn more about configuring specific components, see the [Guides]({{< relref "guides" >}}) section.
 

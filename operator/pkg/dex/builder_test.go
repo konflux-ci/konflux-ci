@@ -31,11 +31,11 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config).NotTo(gomega.BeNil())
 		g.Expect(config.Issuer).To(gomega.Equal("https://dex.example.com/idp/"))
-		g.Expect(config.StaticClients).To(gomega.HaveLen(1))
+		g.Expect(config.StaticClients).To(gomega.HaveLen(2))
 		g.Expect(config.StaticClients[0].RedirectURIs).To(gomega.ContainElement("https://dex.example.com/oauth2/callback"))
 	})
 
@@ -45,7 +45,7 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com:9443"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config).NotTo(gomega.BeNil())
 		g.Expect(config.Issuer).To(gomega.Equal("https://dex.example.com:9443/idp/"))
@@ -60,7 +60,7 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Storage).NotTo(gomega.BeNil())
 		g.Expect(config.Storage.Type).To(gomega.Equal("kubernetes"))
@@ -74,7 +74,7 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Web).NotTo(gomega.BeNil())
 		g.Expect(config.Web.HTTPS).To(gomega.Equal("0.0.0.0:9443"))
@@ -88,13 +88,87 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
-		g.Expect(config.StaticClients).To(gomega.HaveLen(1))
+		g.Expect(config.StaticClients).To(gomega.HaveLen(2))
 		client := config.StaticClients[0]
-		g.Expect(client.ID).To(gomega.Equal("oauth2-proxy"))
+		g.Expect(client.ID).To(gomega.Equal(OAuth2ProxyClientID))
 		g.Expect(client.SecretEnv).To(gomega.Equal("CLIENT_SECRET"))
 		g.Expect(client.Name).To(gomega.Equal("oauth2-proxy"))
+		g.Expect(client.RedirectURIs).To(gomega.Equal([]string{
+			"https://dex.example.com/oauth2/callback",
+		}))
+	})
+
+	t.Run("adds oauth2-proxy redirect URIs for additional FQDNs", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "primary.example.com"}
+		params := &DexParams{}
+
+		config := NewDexConfig(endpoint, params, "primary.example.com", []string{
+			"alias-a.example.com",
+			"alias-b.example.com:8443",
+		})
+
+		g.Expect(config.Issuer).To(gomega.Equal("https://primary.example.com/idp/"))
+		g.Expect(config.StaticClients[0].RedirectURIs).To(gomega.Equal([]string{
+			"https://primary.example.com/oauth2/callback",
+			"https://alias-a.example.com/oauth2/callback",
+			"https://alias-b.example.com:8443/oauth2/callback",
+		}))
+		g.Expect(config.Connectors).To(gomega.BeEmpty())
+	})
+
+	t.Run("uses caller-provided primary oauth2-proxy host when set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "Example.COM:443"}
+		params := &DexParams{}
+
+		// Caller normalizes the UI host; Dex keeps the raw issuer endpoint.
+		config := NewDexConfig(endpoint, params, "example.com", []string{"alias.example.com"})
+
+		g.Expect(config.Issuer).To(gomega.Equal("https://Example.COM:443/idp/"))
+		g.Expect(config.StaticClients[0].RedirectURIs).To(gomega.Equal([]string{
+			"https://example.com/oauth2/callback",
+			"https://alias.example.com/oauth2/callback",
+		}))
+	})
+
+	t.Run("configures public CLI client", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		params := &DexParams{}
+
+		config := NewDexConfig(endpoint, params, "", nil)
+
+		g.Expect(config.StaticClients).To(gomega.HaveLen(2))
+		client := config.StaticClients[1]
+		g.Expect(client.ID).To(gomega.Equal(CLIClientID))
+		g.Expect(client.Name).To(gomega.Equal("CLI"))
+		g.Expect(client.Public).To(gomega.BeTrue())
+		g.Expect(client.Secret).To(gomega.BeEmpty())
+		g.Expect(client.SecretEnv).To(gomega.BeEmpty())
+		g.Expect(client.RedirectURIs).To(gomega.Equal(cliRedirectURIs))
+		g.Expect(client.RedirectURIs).To(gomega.ContainElement(DeviceCallbackURI))
+	})
+
+	t.Run("enables CLI OAuth grant types", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		params := &DexParams{}
+
+		config := NewDexConfig(endpoint, params, "", nil)
+
+		g.Expect(config.OAuth2.GrantTypes).To(gomega.ConsistOf(
+			AuthorizationCodeGrantType,
+			RefreshTokenGrantType,
+			PasswordGrantType,
+			DeviceCodeGrantType,
+		))
 	})
 
 	t.Run("configures telemetry", func(t *testing.T) {
@@ -103,7 +177,7 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Telemetry).NotTo(gomega.BeNil())
 		g.Expect(config.Telemetry.HTTP).To(gomega.Equal("0.0.0.0:5558"))
@@ -115,7 +189,7 @@ func TestNewDexConfig(t *testing.T) {
 		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
 		params := &DexParams{}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.OAuth2).NotTo(gomega.BeNil())
 		g.Expect(config.OAuth2.SkipApprovalScreen).To(gomega.BeTrue())
@@ -132,7 +206,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		connector := config.Connectors[0]
@@ -150,7 +224,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		connector := config.Connectors[0]
 		g.Expect(connector.Config).NotTo(gomega.BeNil())
@@ -166,10 +240,10 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		connector := config.Connectors[0]
-		g.Expect(connector.Config.ClientID).To(gomega.Equal("system:serviceaccount:konflux-ui:dex-client"))
+		g.Expect(connector.Config.ClientID).To(gomega.Equal("$OPENSHIFT_OAUTH_CLIENT_ID"))
 		g.Expect(connector.Config.ClientSecret).To(gomega.Equal("$OPENSHIFT_OAUTH_CLIENT_SECRET"))
 	})
 
@@ -182,7 +256,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		connector := config.Connectors[0]
 		g.Expect(connector.Config.RootCA).To(gomega.Equal("/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"))
@@ -197,7 +271,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		connector := config.Connectors[0]
 		g.Expect(connector.Config.RedirectURI).To(gomega.Equal("https://dex.example.com/idp/callback"))
@@ -213,7 +287,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		connector := config.Connectors[0]
 		g.Expect(connector.Config.RedirectURI).To(gomega.Equal("https://dex.example.com:9443/idp/callback"))
@@ -228,7 +302,7 @@ func TestNewDexConfig_OpenShiftConnector(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(false),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.BeEmpty())
 	})
@@ -245,7 +319,7 @@ func TestNewDexConfig_CustomConnectors(t *testing.T) {
 					Type: "github",
 					ID:   "github",
 					Name: "GitHub",
-					Config: &ConnectorConfig{
+					Config: &ConnectorConfig{ //nolint:gosec // test fixture, not a real credential
 						ClientID:     "github-client",
 						ClientSecret: "$GITHUB_SECRET",
 					},
@@ -253,7 +327,7 @@ func TestNewDexConfig_CustomConnectors(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		g.Expect(config.Connectors[0].Type).To(gomega.Equal("github"))
@@ -275,7 +349,7 @@ func TestNewDexConfig_CustomConnectors(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(2))
 		g.Expect(config.Connectors[0].Type).To(gomega.Equal("github"))
@@ -294,7 +368,7 @@ func TestNewDexConfig_CustomConnectors(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(3))
 	})
@@ -311,7 +385,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 					Type: "github",
 					ID:   "github",
 					Name: "GitHub",
-					Config: &ConnectorConfig{
+					Config: &ConnectorConfig{ //nolint:gosec // test fixture
 						ClientID:     "github-client",
 						ClientSecret: "$GITHUB_SECRET",
 					},
@@ -319,7 +393,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		g.Expect(config.Connectors[0].Config.RedirectURI).To(gomega.Equal("https://dex.example.com/idp/callback"))
@@ -335,7 +409,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 					Type: "github",
 					ID:   "github",
 					Name: "GitHub",
-					Config: &ConnectorConfig{
+					Config: &ConnectorConfig{ //nolint:gosec // test fixture
 						ClientID:     "github-client",
 						ClientSecret: "$GITHUB_SECRET",
 					},
@@ -343,7 +417,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		g.Expect(config.Connectors[0].Config.RedirectURI).To(gomega.Equal("https://dex.example.com:9443/idp/callback"))
@@ -359,7 +433,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 					Type: "github",
 					ID:   "github",
 					Name: "GitHub",
-					Config: &ConnectorConfig{
+					Config: &ConnectorConfig{ //nolint:gosec // test fixture
 						ClientID:     "github-client",
 						ClientSecret: "$GITHUB_SECRET",
 						RedirectURI:  "https://custom.example.com/callback",
@@ -368,7 +442,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		g.Expect(config.Connectors[0].Config.RedirectURI).To(gomega.Equal("https://custom.example.com/callback"))
@@ -389,7 +463,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(1))
 		g.Expect(config.Connectors[0].Config).To(gomega.BeNil())
@@ -433,7 +507,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.Connectors).To(gomega.HaveLen(3))
 		// GitHub connector should have default RedirectURI
@@ -462,7 +536,7 @@ func TestNewDexConfig_ConnectorRedirectURI(t *testing.T) {
 			},
 		}
 
-		_ = NewDexConfig(endpoint, params)
+		_ = NewDexConfig(endpoint, params, "", nil)
 
 		// Original params should not be modified
 		// Note: Since Config is a pointer, the original is modified in the current implementation.
@@ -480,9 +554,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			EnablePasswordDB: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeTrue())
+		g.Expect(config.OAuth2.GrantTypes).To(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("disables password database when explicitly set to false", func(t *testing.T) {
@@ -493,9 +568,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			EnablePasswordDB: ptr.To(false),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeFalse())
+		g.Expect(config.OAuth2.GrantTypes).NotTo(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("defaults to true when not set and no connectors", func(t *testing.T) {
@@ -507,9 +583,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			// No connectors
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeTrue())
+		g.Expect(config.OAuth2.GrantTypes).To(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("defaults to false when not set and connectors exist", func(t *testing.T) {
@@ -523,9 +600,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeFalse())
+		g.Expect(config.OAuth2.GrantTypes).NotTo(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("defaults to false when not set and OpenShift connector is enabled", func(t *testing.T) {
@@ -537,9 +615,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			ConfigureLoginWithOpenShift: ptr.To(true),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeFalse())
+		g.Expect(config.OAuth2.GrantTypes).NotTo(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("respects explicit true even with connectors", func(t *testing.T) {
@@ -553,9 +632,10 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.EnablePasswordDB).To(gomega.BeTrue())
+		g.Expect(config.OAuth2.GrantTypes).To(gomega.ContainElement(PasswordGrantType))
 	})
 
 	t.Run("includes static passwords", func(t *testing.T) {
@@ -580,7 +660,7 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.StaticPasswords).To(gomega.HaveLen(2))
 		g.Expect(config.StaticPasswords[0].Email).To(gomega.Equal("admin@example.com"))
@@ -596,9 +676,101 @@ func TestNewDexConfig_PasswordDB(t *testing.T) {
 			PasswordConnector: "local",
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 
 		g.Expect(config.OAuth2.PasswordConnector).To(gomega.Equal("local"))
+	})
+
+	t.Run("omits static passwords when password DB is explicitly disabled", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		params := &DexParams{
+			EnablePasswordDB: ptr.To(false),
+			StaticPasswords: []Password{
+				{
+					Email:    "admin@example.com",
+					Hash:     "$2a$10$abcdef",
+					Username: "admin",
+					UserID:   "admin-001",
+				},
+			},
+		}
+
+		config := NewDexConfig(endpoint, params, "", nil)
+
+		g.Expect(config.EnablePasswordDB).To(gomega.BeFalse())
+		g.Expect(config.StaticPasswords).To(gomega.BeEmpty())
+	})
+
+	t.Run("omits static passwords when password DB resolves false from connectors", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		params := &DexParams{
+			// EnablePasswordDB unset: resolves to false because a connector exists.
+			Connectors: []Connector{
+				{Type: "github", ID: "github", Name: "GitHub"},
+			},
+			StaticPasswords: []Password{
+				{
+					Email:    "admin@example.com",
+					Hash:     "$2a$10$abcdef",
+					Username: "admin",
+					UserID:   "admin-001",
+				},
+			},
+		}
+
+		config := NewDexConfig(endpoint, params, "", nil)
+
+		g.Expect(config.EnablePasswordDB).To(gomega.BeFalse())
+		g.Expect(config.StaticPasswords).To(gomega.BeEmpty())
+	})
+
+	t.Run("does not mutate the caller's static passwords when stripping", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		passwords := []Password{
+			{Email: "admin@example.com", Hash: "$2a$10$abcdef", Username: "admin", UserID: "admin-001"},
+		}
+		params := &DexParams{
+			EnablePasswordDB: ptr.To(false),
+			StaticPasswords:  passwords,
+		}
+
+		NewDexConfig(endpoint, params, "", nil)
+
+		g.Expect(params.StaticPasswords).To(gomega.HaveLen(1))
+		g.Expect(passwords).To(gomega.HaveLen(1))
+	})
+
+	t.Run("keeps no credential in rendered YAML when password DB is disabled", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		endpoint := &url.URL{Scheme: "https", Host: "dex.example.com"}
+		params := &DexParams{
+			EnablePasswordDB: ptr.To(false),
+			StaticPasswords: []Password{
+				{
+					Email:    "user1@konflux.dev",
+					Hash:     "$2a$10$abcdef",
+					Username: "user1",
+					UserID:   "user-001",
+				},
+			},
+		}
+
+		config := NewDexConfig(endpoint, params, "", nil)
+		yamlData, err := config.ToYAML()
+
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		// enablePasswordDB is omitempty, so false is omitted rather than rendered.
+		g.Expect(string(yamlData)).NotTo(gomega.ContainSubstring("enablePasswordDB: true"))
+		g.Expect(string(yamlData)).NotTo(gomega.ContainSubstring("staticPasswords"))
+		g.Expect(string(yamlData)).NotTo(gomega.ContainSubstring("$2a$10$abcdef"))
+		g.Expect(string(yamlData)).NotTo(gomega.ContainSubstring("user1@konflux.dev"))
 	})
 }
 
@@ -623,7 +795,7 @@ func TestNewDexConfig_YAML_Output(t *testing.T) {
 			},
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 		yamlData, err := config.ToYAML()
 
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -634,6 +806,10 @@ func TestNewDexConfig_YAML_Output(t *testing.T) {
 		g.Expect(string(yamlData)).To(gomega.ContainSubstring("enablePasswordDB: true"))
 		g.Expect(string(yamlData)).To(gomega.ContainSubstring("passwordConnector: local"))
 		g.Expect(string(yamlData)).To(gomega.ContainSubstring("email: admin@example.com"))
+		g.Expect(string(yamlData)).To(gomega.ContainSubstring("id: cli"))
+		g.Expect(string(yamlData)).To(gomega.ContainSubstring("public: true"))
+		g.Expect(string(yamlData)).To(gomega.ContainSubstring("urn:ietf:params:oauth:grant-type:device_code"))
+		g.Expect(string(yamlData)).To(gomega.ContainSubstring(DeviceCallbackURI))
 	})
 
 	t.Run("omits empty fields in YAML", func(t *testing.T) {
@@ -644,7 +820,7 @@ func TestNewDexConfig_YAML_Output(t *testing.T) {
 			EnablePasswordDB: ptr.To(false),
 		}
 
-		config := NewDexConfig(endpoint, params)
+		config := NewDexConfig(endpoint, params, "", nil)
 		yamlData, err := config.ToYAML()
 
 		g.Expect(err).NotTo(gomega.HaveOccurred())

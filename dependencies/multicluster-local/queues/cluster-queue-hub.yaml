@@ -1,0 +1,20 @@
+---
+# Hub ClusterQueue with the MultiKueue AdmissionCheck attached.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cluster-pipeline-queue
+spec:
+  queueingStrategy: BestEffortFIFO
+  namespaceSelector: {}
+  admissionChecksStrategy:
+    admissionChecks:
+      - name: multikueue-spokes
+  resourceGroups:
+    - coveredResources:
+        - tekton.dev/pipelineruns
+      flavors:
+        - name: default-flavor
+          resources:
+            - name: tekton.dev/pipelineruns
+              nominalQuota: 10

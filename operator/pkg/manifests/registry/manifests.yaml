@@ -14,9 +14,15 @@ data:
       "http": {
         "address": "0.0.0.0",
         "port": 5000,
+        "compat": ["docker2s2"],
         "tls": {
           "cert": "/certs/tls.crt",
           "key": "/certs/tls.key"
+        },
+        "auth": {
+          "htpasswd": {
+            "path": "/etc/zot/auth/htpasswd"
+          }
         }
       },
       "log": {
@@ -67,24 +73,20 @@ spec:
       containers:
       - args:
         - /etc/zot/config.json
-        image: quay.io/konflux-ci/zot:208b9a64ab9ef4682e838945a1a1582fafe600ae
+        image: quay.io/konflux-ci/zot@sha256:e9508c4231d592584f8b7eb10d51726d179562a193f91848762d35e121d3018c
         livenessProbe:
-          httpGet:
-            path: /v2/
-            port: 5000
-            scheme: HTTPS
           initialDelaySeconds: 15
           periodSeconds: 20
+          tcpSocket:
+            port: 5000
         name: registry
         ports:
         - containerPort: 5000
         readinessProbe:
-          httpGet:
-            path: /v2/
-            port: 5000
-            scheme: HTTPS
           initialDelaySeconds: 5
           periodSeconds: 10
+          tcpSocket:
+            port: 5000
         resources:
           limits:
             cpu: 100m
@@ -99,6 +101,9 @@ spec:
         - mountPath: /etc/zot
           name: zot-config
           readOnly: true
+        - mountPath: /etc/zot/auth
+          name: zot-auth
+          readOnly: true
         - mountPath: /var/lib/registry
           name: storage
       volumes:
@@ -108,6 +113,9 @@ spec:
       - configMap:
           name: zot-config
         name: zot-config
+      - name: zot-auth
+        secret:
+          secretName: zot-htpasswd
       - emptyDir: {}
         name: storage
 ---
@@ -120,26 +128,13 @@ spec:
   dnsNames:
   - localhost
   - registry-service.kind-registry
+  duration: 2160h
   isCA: true
   issuerRef:
     kind: ClusterIssuer
-    name: ca-issuer
+    name: konflux-issuer
+  renewBefore: 720h
   secretName: local-registry-tls
   subject:
     organizations:
     - konflux
----
-apiVersion: trust.cert-manager.io/v1alpha1
-kind: Bundle
-metadata:
-  name: trusted-ca
-spec:
-  sources:
-  - useDefaultCAs: true
-  - secret:
-      key: ca.crt
-      name: root-secret
-  target:
-    configMap:
-      key: ca-bundle.crt
-    namespaceSelector: {}

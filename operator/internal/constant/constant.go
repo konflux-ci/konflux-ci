@@ -22,12 +22,20 @@ const (
 	KonfluxOwnerLabel = "konflux.konflux-ci.dev/owner"
 	// KonfluxComponentLabel is the label used to identify which component a resource belongs to.
 	KonfluxComponentLabel = "konflux.konflux-ci.dev/component"
+	// KonfluxSingletonName is the required name of the cluster Konflux CR.
+	KonfluxSingletonName = "konflux"
 	// ConditionTypeReady is the condition type for overall readiness
 	ConditionTypeReady = "Ready"
 	// ConditionTypeCertManagerAvailable is the condition type for cert-manager availability
 	ConditionTypeCertManagerAvailable = "CertManagerAvailable"
+	// ConditionTypeClusterCABundleDistributed is the condition type for trust-manager
+	// Bundle distribution status. Set on the KonfluxCertManager CR and forwarded
+	// to the parent Konflux CR.
+	ConditionTypeClusterCABundleDistributed = "ClusterCABundleDistributed"
 	// CertManagerGroup is the API group for cert-manager resources
 	CertManagerGroup = "cert-manager.io"
-	// KyvernoGroup is the API group for Kyverno resources
-	KyvernoGroup = "kyverno.io"
+	// SegmentBridgeNamespace is the namespace that hosts the segment-bridge
+	// CronJob and its config Secret, and where any Secret referenced by
+	// spec.segmentKeySecretRef (on KonfluxSegmentBridge) is expected to live.
+	SegmentBridgeNamespace = "segment-bridge"
 )

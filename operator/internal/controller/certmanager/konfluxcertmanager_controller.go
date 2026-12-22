@@ -19,18 +19,25 @@ package certmanager
 import (
 	"context"
 	"fmt"
+	"time"
 
-	corev1 "k8s.io/api/core/v1"
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
+	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
@@ -42,15 +49,32 @@ const (
 	FieldManager = "konflux-cert-manager-controller"
 	// crKind is used in error messages to identify this CR type.
 	crKind = "KonfluxCertManager"
+	// trustManagerGroup is the API group for trust-manager resources.
+	trustManagerGroup = "trust.cert-manager.io"
+	// trustedCABundleName is the cluster-scoped trust-manager Bundle that
+	// populates trusted-ca ConfigMaps.
+	trustedCABundleName = "trusted-ca"
+	// trustManagerCRDRetryInterval is used when distributeClusterCABundle is
+	// enabled but the Bundle CRD is not installed yet (Kind bootstrap race).
+	trustManagerCRDRetryInterval = 30 * time.Second
+)
+
+var (
+	clusterIssuerGVK = certmanagerv1.SchemeGroupVersion.WithKind("ClusterIssuer")
+	certificateGVK   = certmanagerv1.SchemeGroupVersion.WithKind("Certificate")
+	bundleGVK        = schema.GroupVersionKind{Group: trustManagerGroup, Version: "v1alpha1", Kind: "Bundle"}
 )
 
 // CertManagerCleanupGVKs defines which resource types should be cleaned up when they are
-// no longer part of the desired state. When createClusterIssuer is false, cert-manager
-// resources will be automatically deleted because they weren't applied during the reconcile
-// but have the owner label.
+// no longer part of the desired state. When createClusterIssuer is toggled off, cert-manager
+// resources are automatically deleted. When distributeClusterCABundle is toggled off (or
+// defaults to off on OpenShift), orphan cleanup removes a trusted-ca Bundle only when it
+// carries this controller's owner label and a controller ownerRef for this
+// KonfluxCertManager. A Bundle without those stays.
 var CertManagerCleanupGVKs = []schema.GroupVersionKind{
-	{Group: "cert-manager.io", Version: "v1", Kind: "ClusterIssuer"},
-	{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"},
+	clusterIssuerGVK,
+	certificateGVK,
+	bundleGVK,
 }
 
 // CertManagerClusterScopedAllowList restricts which cluster-scoped resources can be deleted
@@ -60,10 +84,17 @@ var CertManagerCleanupGVKs = []schema.GroupVersionKind{
 // Resources that are always applied don't need protection (they're always tracked).
 var CertManagerClusterScopedAllowList = tracking.ClusterScopedAllowList{
 	// ClusterIssuers are only created when spec.createClusterIssuer is true
-	{Group: "cert-manager.io", Version: "v1", Kind: "ClusterIssuer"}: sets.New(
+	clusterIssuerGVK: sets.New(
+		"konflux-bootstrap-issuer",
+		"konflux-issuer",
+		// Legacy names (pre-rename) kept so orphan cleanup deletes them on
+		// upgrade from releases that used the old names.
+		// TODO(pki-renames): remove after v1.5 ships.
 		"self-signed-cluster-issuer",
 		"ca-issuer",
 	),
+	// Bundle is only created when distributeClusterCABundle is true (or defaulted true on non-OpenShift)
+	bundleGVK: sets.New(trustedCABundleName),
 }
 
 // KonfluxCertManagerReconciler reconciles a KonfluxCertManager object
@@ -71,6 +102,10 @@ type KonfluxCertManagerReconciler struct {
 	client.Client
 	Scheme      *runtime.Scheme
 	ObjectStore *manifests.ObjectStore
+	// ClusterInfo detects the cluster type. Nil means "assume non-OpenShift"
+	// (vanilla Kubernetes), which causes distributeClusterCABundle to default
+	// to true. Tests pass nil to simulate non-OpenShift environments.
+	ClusterInfo *clusterinfo.Info
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxcertmanagers,verbs=get;list;watch;create;update;patch;delete
@@ -78,6 +113,7 @@ type KonfluxCertManagerReconciler struct {
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxcertmanagers/finalizers,verbs=update
 // +kubebuilder:rbac:groups=cert-manager.io,resources=clusterissuers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=trust.cert-manager.io,resources=bundles,verbs=get;list;watch;create;patch;delete
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -90,7 +126,13 @@ func (r *KonfluxCertManagerReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	log.Info("Reconciling KonfluxCertManager", "name", certManager.Name)
+	isOpenShift := r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift()
+	distributeBundle := certManager.Spec.ShouldDistributeClusterCABundle(isOpenShift)
+	log.Info("Reconciling KonfluxCertManager",
+		"name", certManager.Name,
+		"isOpenShift", isOpenShift,
+		"distributeClusterCABundle", distributeBundle,
+	)
 
 	// Create error handler for consistent error reporting
 	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), certManager, crKind)
@@ -106,28 +148,36 @@ func (r *KonfluxCertManagerReconciler) Reconcile(ctx context.Context, req ctrl.R
 		FieldManager:      FieldManager,
 	})
 
-	// Apply manifests only if createClusterIssuer is enabled (defaults to true).
+	// Apply PKI manifests (Certificate + ClusterIssuers) when createClusterIssuer is enabled.
 	// The cert-manager namespace must already exist (created by whoever installs cert-manager);
-	// if it does not, applyManifests will fail and the error is reported via the status.
+	// if it does not, applyPKIManifests will fail and the error is reported via the status.
 	if certManager.Spec.ShouldCreateClusterIssuer() {
-		if err := r.applyManifests(ctx, tc); err != nil {
+		if err := r.applyPKIManifests(ctx, tc); err != nil {
 			return errHandler.HandleApplyError(ctx, err)
 		}
 	} else {
-		log.Info("Skipping manifest application - createClusterIssuer is false")
+		log.Info("Skipping PKI manifest application - createClusterIssuer is false")
+	}
+
+	// Apply the trust-manager Bundle when distributeClusterCABundle is effective.
+	// The Bundle populates cluster-wide trusted-ca ConfigMaps consumed by Tekton.
+	bundleCondition, requeueAfter, err := r.applyTrustBundle(ctx, tc, distributeBundle)
+	if err != nil {
+		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	// Cleanup orphaned resources - delete any resources with our owner label
-	// that weren't applied during this reconcile. This handles the case where
-	// createClusterIssuer changes from true to false (resources are automatically deleted).
+	// that weren't applied during this reconcile. This handles toggling
+	// createClusterIssuer or distributeClusterCABundle off.
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, certManager.Name, CertManagerCleanupGVKs,
 		tracking.WithClusterScopedAllowList(CertManagerClusterScopedAllowList)); err != nil {
 		return errHandler.HandleCleanupError(ctx, err)
 	}
 
-	// Check the status of owned deployments and update KonfluxCertManager status
-	// Note: cert-manager has no deployments, so this will set Ready=true with appropriate message
-	if err := condition.UpdateComponentStatuses(ctx, r.Client, certManager); err != nil {
+	// Update deployment-based conditions and set the ClusterCABundleDistributed condition.
+	// WithExtraConditions ensures the custom condition is preserved across reconcile loops.
+	if err := condition.UpdateComponentStatuses(ctx, r.Client, certManager,
+		condition.WithExtraConditions(bundleCondition)); err != nil {
 		return errHandler.HandleStatusUpdateError(ctx, err)
 	}
 
@@ -138,18 +188,29 @@ func (r *KonfluxCertManagerReconciler) Reconcile(ctx context.Context, req ctrl.R
 	}
 
 	log.Info("Successfully reconciled KonfluxCertManager")
+	if requeueAfter > 0 {
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
-// applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
-// Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxCertManagerReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
+// isTrustManagerResource returns true for resources in the trust.cert-manager.io API group.
+func isTrustManagerResource(obj client.Object) bool {
+	return obj.GetObjectKind().GroupVersionKind().Group == trustManagerGroup
+}
+
+// applyPKIManifests applies PKI resources (Certificate, ClusterIssuers) from the embedded
+// manifests, skipping any trust-manager resources.
+func (r *KonfluxCertManagerReconciler) applyPKIManifests(ctx context.Context, tc *tracking.Client) error {
 	objects, err := r.ObjectStore.GetForComponent(manifests.CertManager)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for CertManager: %w", err)
 	}
 
 	for _, obj := range objects {
+		if isTrustManagerResource(obj) {
+			continue
+		}
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
 			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
 				obj.GetNamespace(), obj.GetName(), tracking.GetKind(obj), manifests.CertManager, err)
@@ -158,12 +219,156 @@ func (r *KonfluxCertManagerReconciler) applyManifests(ctx context.Context, tc *t
 	return nil
 }
 
+// applyTrustBundle applies the trust-manager Bundle resources from the embedded manifests.
+// It returns a condition reflecting the outcome, an optional requeue delay, and an error
+// for unexpected apply failures (those should abort reconcile before orphan cleanup):
+//   - Disabled: distributeBundle is false; the Bundle is not applied. Orphan cleanup
+//     removes one owned by this KonfluxCertManager. Any other trusted-ca Bundle stays.
+//   - Distributed: Bundle applied successfully
+//   - NotDistributed: trust-manager CRD is not installed (requeue to retry)
+func (r *KonfluxCertManagerReconciler) applyTrustBundle(ctx context.Context, tc *tracking.Client, distributeBundle bool) (metav1.Condition, time.Duration, error) {
+	log := logf.FromContext(ctx)
+
+	if !distributeBundle {
+		log.Info("Skipping trust-manager Bundle - distributeClusterCABundle is disabled")
+		return metav1.Condition{
+			Type:    constant.ConditionTypeClusterCABundleDistributed,
+			Status:  metav1.ConditionFalse,
+			Reason:  condition.ReasonBundleDistributionDisabled,
+			Message: "Trust-manager Bundle distribution is disabled by configuration",
+		}, 0, nil
+	}
+
+	objects, err := r.ObjectStore.GetForComponent(manifests.CertManager)
+	if err != nil {
+		return metav1.Condition{}, 0, fmt.Errorf("failed to get parsed manifests for CertManager: %w", err)
+	}
+
+	applied := false
+	for _, obj := range objects {
+		if !isTrustManagerResource(obj) {
+			continue
+		}
+		// SSA cannot replace another controller's ownerRef (merge key is uid),
+		// so drop a leftover InternalRegistry controller ref before ApplyOwned.
+		if err := releaseForeignBundleController(ctx, tc, obj); err != nil {
+			if tracking.IsNoKindMatchError(err) {
+				return bundleCRDMissingResult(ctx, obj.GetName())
+			}
+			return metav1.Condition{}, 0, err
+		}
+		if err := tc.ApplyOwned(ctx, obj); err != nil {
+			if tracking.IsNoKindMatchError(err) {
+				return bundleCRDMissingResult(ctx, obj.GetName())
+			}
+			return metav1.Condition{}, 0, fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
+				obj.GetNamespace(), obj.GetName(), tracking.GetKind(obj), manifests.CertManager, err)
+		}
+		applied = true
+	}
+
+	if !applied {
+		log.Info("No trust-manager resources found in embedded manifests")
+		return metav1.Condition{
+			Type:    constant.ConditionTypeClusterCABundleDistributed,
+			Status:  metav1.ConditionFalse,
+			Reason:  condition.ReasonBundleNotDistributed,
+			Message: "No trust-manager Bundle found in embedded manifests",
+		}, 0, nil
+	}
+
+	return metav1.Condition{
+		Type:    constant.ConditionTypeClusterCABundleDistributed,
+		Status:  metav1.ConditionTrue,
+		Reason:  condition.ReasonBundleDistributed,
+		Message: "Trust-manager Bundle applied successfully",
+	}, 0, nil
+}
+
+func bundleCRDMissingResult(ctx context.Context, name string) (metav1.Condition, time.Duration, error) {
+	logf.FromContext(ctx).Info("trust-manager CRD not installed, Bundle cannot be applied - will retry",
+		"name", name)
+	return metav1.Condition{
+		Type:    constant.ConditionTypeClusterCABundleDistributed,
+		Status:  metav1.ConditionFalse,
+		Reason:  condition.ReasonBundleNotDistributed,
+		Message: "trust-manager CRD (Bundle) is not installed; install trust-manager to enable CA bundle distribution",
+	}, trustManagerCRDRetryInterval, nil
+}
+
+// releaseForeignBundleController drops controller ownerRefs that are not
+// KonfluxCertManager. Needed on upgrade from the InternalRegistry-owned Bundle:
+// ApplyOwned SSA-merges ownerReferences by uid and would otherwise create two
+// controller:true refs, which the API rejects.
+func releaseForeignBundleController(ctx context.Context, c client.Client, obj client.Object) error {
+	live := obj.DeepCopyObject().(client.Object)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), live); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	kept, stripped := stripForeignControllerOwnerRefs(live.GetOwnerReferences())
+	if len(stripped) == 0 {
+		return nil
+	}
+	original := live.DeepCopyObject().(client.Object)
+	live.SetOwnerReferences(kept)
+	if err := c.Patch(ctx, live, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("failed to release foreign controller ownerRef on %s/%s (%s): %w",
+			obj.GetNamespace(), obj.GetName(), tracking.GetKind(obj), err)
+	}
+	logf.FromContext(ctx).Info("Released foreign controller ownerRef on trust-manager Bundle",
+		"name", obj.GetName(),
+		"releasedKind", stripped[0].Kind,
+		"releasedName", stripped[0].Name,
+	)
+	return nil
+}
+
+// stripForeignControllerOwnerRefs removes controller ownerRefs that do not
+// point at this KonfluxCertManager. Non-controller refs are kept.
+func stripForeignControllerOwnerRefs(refs []metav1.OwnerReference) (kept, stripped []metav1.OwnerReference) {
+	for _, ref := range refs {
+		if ref.Controller != nil && *ref.Controller && (ref.Kind != crKind || ref.Name != CRName) {
+			stripped = append(stripped, ref)
+			continue
+		}
+		kept = append(kept, ref)
+	}
+	return kept, stripped
+}
+
+// trustManagerBundleWatchObjectIfInstalled returns an unstructured Bundle watch
+// object when the trust-manager CRD is discoverable. Skip Owns() when the CRD
+// is absent so the controller can start on clusters that do not install
+// trust-manager (the OpenShift default).
+func trustManagerBundleWatchObjectIfInstalled(mapper meta.RESTMapper) (*unstructured.Unstructured, bool) {
+	if mapper == nil {
+		return nil, false
+	}
+	if _, err := mapper.RESTMapping(bundleGVK.GroupKind(), bundleGVK.Version); err != nil {
+		if !meta.IsNoMatchError(err) {
+			logf.Log.Error(err, "failed to resolve trust-manager Bundle REST mapping; skipping watch registration")
+		}
+		return nil, false
+	}
+	bundle := &unstructured.Unstructured{}
+	bundle.SetGroupVersionKind(bundleGVK)
+	return bundle, true
+}
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *KonfluxCertManagerReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&konfluxv1alpha1.KonfluxCertManager{}).
 		Named("konfluxcertmanager").
-		// Watch for changes to cert-manager resources
-		Owns(&corev1.Secret{}).
-		Complete(r)
+		Owns(&certmanagerv1.Certificate{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&certmanagerv1.ClusterIssuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate))
+
+	// trust-manager Bundle uses Unstructured because importing the trust-manager
+	// Go module would pull incompatible controller-runtime/k8s.io versions.
+	// Gate the watch on CRD presence so OpenShift (no trust-manager) can start.
+	if bundle, ok := trustManagerBundleWatchObjectIfInstalled(mgr.GetRESTMapper()); ok {
+		b = b.Owns(bundle, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate))
+	}
+
+	return b.Complete(r)
 }

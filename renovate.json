@@ -5,10 +5,11 @@
     "konflux-ci/**"
   ],
   "rebaseWhen": "conflicted",
+  "prConcurrentLimit": 50,
+  "prHourlyLimit": 7,
   "packageRules": [
     {
       "matchPackageNames": [
-        "ghcr.io/chmouel/gosmee",
         "https://github.com/enterprise-contract/*",
         "https://github.com/conforma/*",
         "https://github.com/konflux-ci/*",
@@ -28,11 +29,19 @@
       "groupName": "tekton-core",
       "matchPackageNames": [
         "https://github.com/tektoncd/operator",
-        "https://github.com/tektoncd/pipeline",
-        "https://github.com/tektoncd/pipelines-as-code"
+        "https://github.com/tektoncd/pipeline"
       ],
       "description": "Group core Tekton components for coordinated updates. Note: tektoncd/results is managed by the operator and its version is determined by the operator version."
     },
+    {
+      "groupName": "kueue",
+      "description": "Keep dependencies/kueue manifests (kubernetes-sigs/kueue) and test/go-tests sigs.k8s.io/kueue on the same release",
+      "matchPackageNames": [
+        "kubernetes-sigs/kueue",
+        "sigs.k8s.io/kueue"
+      ]
+    },
+
     {
       "description": "Use Jetstack Helm repo for cert-manager and trust-manager charts",
       "matchDatasources": ["helm"],
@@ -50,10 +59,38 @@
       "matchDatasources": ["helm"],
       "matchPackageNames": ["scaffold"],
       "additionalBranchPrefix": "integrations/"
+    },
+    {
+      "description": "Propagate operator go.mod updates to test/go-tests via local replace",
+      "matchManagers": ["gomod"],
+      "matchFileNames": [
+        "operator/**"
+      ],
+      "postUpdateOptions": ["gomodTidyAll"]
+    },
+    {
+      "description": "OpenShift Pipelines OLM CSV: separate patch vs minor/major; human-approve all (no automerge)",
+      "matchDatasources": ["custom.redhat-operator-catalog"],
+      "matchFileNames": [
+        "dependencies/openshift-pipelines-subscription/subscription.yaml"
+      ],
+      "separateMinorPatch": true,
+      "autoApprove": false,
+      "automerge": false
     }
   ],
+  "gomod": {
+    "packageRules": [
+      {
+        "matchDepTypes": ["indirect"],
+        "enabled": false
+      }
+    ]
+  },
   "tekton": {
-    "fileMatch": [".*\\.ya?ml$"],
+    "managerFilePatterns": [
+      "/.*\\.ya?ml$/"
+    ],
     "includePaths": [
       ".tekton/**",
       "tasks/**",
@@ -61,10 +98,28 @@
     ],
     "schedule": ["* * * * *"]
   },
+  "customDatasources": {
+    "envtest": {
+      "defaultRegistryUrlTemplate": "https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/main/envtest-releases.yaml",
+      "format": "yaml",
+      "transformTemplates": [
+        "{\"releases\": $keys(releases).{\"version\": $substring($, 1)} }"
+      ]
+    },
+    "redhat-operator-catalog": {
+      "description": "Maps Red Hat Catalog operator-bundles API JSON into Renovate releases. Used because MintMaker/Renovate have no OLM datasource; github tags/releases on openshift-pipelines/operator lag OperatorHub. Registry URL (package/channel/ocp_version) is set on the custom manager. Pattern from rh-ecosystem-edge/enclave (KFLUXSPRT-8654). Transform reads only the response data array (no pagination); the catalog defaults to page_size=100 — if a filtered query's total exceeds that, later versions will be invisible to Renovate until the URL pages or raises page_size.",
+      "format": "json",
+      "transformTemplates": [
+        "{ \"releases\": data.{ \"version\": version, \"releaseTimestamp\": creation_date } }"
+      ]
+    }
+  },
   "customManagers": [
     {
       "customType": "regex",
-      "fileMatch": ["(^|\/)kustomization\\.(yaml|yml)$"],
+      "managerFilePatterns": [
+        "/(^|/)kustomization\\.(yaml|yml)$/"
+      ],
       "matchStrings": [
         "- (?<packageName>https:\/\/github\\.com\/[^/]+\/[^/]+)\/.*\\?ref=(?<currentDigest>[a-f0-9]{40})"
       ],
@@ -74,7 +129,9 @@
     {
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["(^|\/)kustomization\\.(yaml|yml)$"],
+      "managerFilePatterns": [
+        "/(^|/)kustomization\\.(yaml|yml)$/"
+      ],
       "matchStrings": [
         "- (?<packageName>https:\/\/github\\.com\/[^/]+\/[^/]+)\/.*\\?ref=[a-f0-9]{40}",
         "newTag:\\s+(?<currentDigest>[a-f0-9]{40})"
@@ -84,24 +141,23 @@
     },
     {
       "customType": "regex",
-      "fileMatch": [
-        "operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml"
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml/"
       ],
       "matchStrings": [
-        "- verify_ec_task_bundle=(?<depName>quay\\.io/enterprise-contract/ec-task-bundle)@(?<currentDigest>sha256:[a-f0-9]{64})"
+        "- verify_ec_task_bundle=(?<depName>quay\\.io/conforma/tekton-task):latest@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
-      "autoReplaceStringTemplate": "- verify_ec_task_bundle={{depName}}@{{newDigest}}",
       "datasourceTemplate": "docker",
-      "currentValueTemplate": "snapshot"
+      "currentValueTemplate": "latest"
     },
     {
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": [
-        "operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml"
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml/"
       ],
       "matchStrings": [
-        "- verify_ec_task_git_url=(?<packageName>https:\/\/github\\.com\/enterprise-contract\/ec-cli)\\.git",
+        "- verify_ec_task_git_url=(?<packageName>https:\/\/github\\.com\/conforma\/cli)\\.git",
         "- verify_ec_task_git_revision=(?<currentDigest>[a-f0-9]{40})"
       ],
       "datasourceTemplate": "git-refs",
@@ -109,8 +165,8 @@
     },
     {
       "customType": "regex",
-      "fileMatch": [
-        "operator/upstream-kustomizations/build-service/core/build-pipeline-config.yaml"
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/build-service/core/build-pipeline-config.yaml/"
       ],
       "matchStrings": [
         "bundle: (?<depName>quay\\.io/konflux-ci/tekton-catalog/pipeline-[^@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
@@ -122,7 +178,9 @@
     {
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["(^|\/)kustomization\\.(yaml|yml)$"],
+      "managerFilePatterns": [
+        "/(^|/)kustomization\\.(yaml|yml)$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=git-refs depName=(?<packageName>https:\\/\\/github\\.com\\/[^\\s]+)",
         "- https:\\/\\/github\\.com\\/[^/]+\\/[^/]+\\/releases\\/download\\/v(?<currentValue>[^/]+)\\/"
@@ -131,9 +189,25 @@
       "versioningTemplate": "semver"
     },
     {
+      "description": "Track GitHub release download URLs in kustomization files",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["(^|\/)kustomization\\.(yaml|yml)$"],
+      "managerFilePatterns": [
+        "/(^|/)kustomization\\.(yaml|yml)$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
+        "- https:\\/\\/github\\.com\\/[^/]+\\/[^/]+\\/releases\\/download\\/v(?<currentValue>[^/]+)\\/"
+      ],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/(^|/)kustomization\\.(yaml|yml)$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=git-refs depName=(?<packageName>https:\\/\\/github\\.com\\/[^\\s]+)",
         "- https:\\/\\/infra\\.tekton\\.dev\\/tekton-releases\\/[^/]+\\/previous\\/v(?<currentValue>[^/]+)\\/"
@@ -143,37 +217,25 @@
     },
     {
       "customType": "regex",
-      "fileMatch": [
-        "operator/upstream-kustomizations/enterprise-contract/policies/.*\\.yaml$"
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/enterprise-contract/policies/.*\\.yaml$/"
       ],
       "matchStrings": [
-        "- oci::(?<depName>quay\\.io/conforma/[^:]+):konflux@(?<currentDigest>sha256:[a-f0-9]{64})"
+        "- oci::(?<depName>quay\\.io/conforma/[^:]+):latest@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
-      "datasourceTemplate": "docker",
-      "currentValueTemplate": "konflux"
-    },
-    {
-      "customType": "regex",
-      "fileMatch": [
-        "operator/upstream-kustomizations/enterprise-contract/policies/.*\\.yaml$"
-      ],
-      "matchStrings": [
-        "- oci::(?<depName>quay\\.io/konflux-ci/tekton-catalog/data-acceptable-bundles):latest@(?<currentDigest>sha256:[a-f0-9]{64})"
-      ],
-      "autoReplaceStringTemplate": "- oci::{{depName}}:latest@{{newDigest}}",
       "datasourceTemplate": "docker",
       "currentValueTemplate": "latest"
     },
     {
       "customType": "regex",
-      "fileMatch": [
-        "operator/upstream-kustomizations/enterprise-contract/policies/.*\\.yaml$"
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/enterprise-contract/policies/.*\\.yaml$/"
       ],
       "matchStrings": [
-        "- github\\.com/redhat-appstudio/tsf-conforma-data//data\\?ref=(?<currentDigest>[a-f0-9]{40})"
+        "- github\\.com/konflux-ci/konflux-operator-trusted-sources//data\\?ref=(?<currentDigest>[a-f0-9]{40})"
       ],
-      "depNameTemplate": "https://github.com/redhat-appstudio/tsf-conforma-data",
-      "autoReplaceStringTemplate": "- github.com/redhat-appstudio/tsf-conforma-data//data?ref={{newDigest}}",
+      "depNameTemplate": "https://github.com/konflux-ci/konflux-operator-trusted-sources",
+      "autoReplaceStringTemplate": "- github.com/konflux-ci/konflux-operator-trusted-sources//data?ref={{newDigest}}",
       "datasourceTemplate": "git-refs",
       "currentValueTemplate": "main",
       "versioningTemplate": "git"
@@ -182,7 +244,9 @@
       "description": "Track kind version in GitHub Actions workflows",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["^\\.github/workflows/.*\\.ya?ml$"],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=kubernetes-sigs/kind",
         "KIND_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
@@ -192,10 +256,24 @@
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {
+      "description": "Track golangci-lint version for operator (CI + make lint). File is version-only; golangci-lint-action does not support extra lines.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^operator/\\.golangci-lint-version$/"
+      ],
+      "matchStrings": ["^(?<currentValue>v?\\d+\\.\\d+\\.\\d+)\\s*$"],
+      "autoReplaceStringTemplate": "v{{{newValue}}}",
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "golangci/golangci-lint",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
       "description": "Track curl image version in e2e tests",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["operator/test/e2e/.*\\.go$"],
+      "managerFilePatterns": [
+        "/operator/test/e2e/.*\\.go$/"
+      ],
       "matchStrings": [
         "// renovate: datasource=docker depName=curlimages/curl",
         "const curlImageVersion = \"(?<currentValue>[^\"]+)\""
@@ -204,10 +282,39 @@
       "depNameTemplate": "curlimages/curl"
     },
     {
+      "description": "Track go-toolset image digest in echo server test setup",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/test/go-tests/echo_server_setup\\.go$/"
+      ],
+      "matchStrings": [
+        "// renovate: datasource=docker depName=(?<depName>[^\\s]+)",
+        "echoServerImage\\s*=\\s*\"[^@]+@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "currentValueTemplate": "latest"
+    },
+    {
+      "description": "Track MultiKueue hub→spoke verify pod kubectl image tag+digest",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/dependencies/multicluster-local/multikueue/verify-spoke-api-pod\\.yaml\\.in$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=docker depName=(?<depName>[^\\s]+)",
+        "image:\\s+[^:\\s]+:(?<currentValue>v?[0-9][^@\\s]*)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
       "description": "Track kube-linter version in shell scripts",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["\\.github/scripts/.*\\.sh$"],
+      "managerFilePatterns": [
+        "/\\.github/scripts/.*\\.sh$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
         "KUBE_LINTER_VERSION=\"(?<currentValue>[^\"]+)\""
@@ -215,10 +322,25 @@
       "datasourceTemplate": "github-releases"
     },
     {
+      "description": "Track zizmor version in shell scripts",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/\\.github/scripts/.*\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
+        "ZIZMOR_VERSION=\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
       "description": "Track kustomize version in GitHub Actions workflows",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["^\\.github/workflows/.*\\.ya?ml$"],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=kubernetes-sigs/kustomize",
         "KUSTOMIZE_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
@@ -231,7 +353,9 @@
       "description": "Track kubectl version in GitHub Actions workflows",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["^\\.github/workflows/.*\\.ya?ml$"],
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.*\\.ya?ml$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=kubernetes/kubernetes",
         "KUBECTL_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
@@ -241,10 +365,42 @@
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {
+      "description": "Track Hugo version in the documentation workflow",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/pages\\.yml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=gohugoio/hugo",
+        "HUGO_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "gohugoio/hugo",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "description": "Track Dart Sass version in the documentation workflow",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/pages\\.yml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=sass/dart-sass",
+        "DART_SASS_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "sass/dart-sass",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
       "description": "Track release-service-catalog development branch SHA in setup-release.sh",
       "customType": "regex",
       "matchStringsStrategy": "combination",
-      "fileMatch": ["operator/upstream-kustomizations/cli/setup-release\\.sh$"],
+      "managerFilePatterns": [
+        "/operator/upstream-kustomizations/cli/setup-release\\.sh$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog currentValue=development",
         "CATALOG_REVISION=\"(?<currentDigest>[a-f0-9]{40})\""
@@ -255,36 +411,107 @@
       "autoReplaceStringTemplate": "CATALOG_REVISION=\"{{newDigest}}\""
     },
     {
-      "description": "Track cert-manager Helm chart in Update Third-Party Manifests workflow",
+      "description": "Track tekton-integration-catalog main HEAD in operator-e2e pipeline param default",
       "customType": "regex",
-      "fileMatch": [".github/workflows/update-third-party-manifests.yaml"],
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.tekton/pipelines/operator-e2e/pipeline\\.yaml$/"
+      ],
       "matchStrings": [
-        "# renovate: datasource=helm depName=jetstack/cert-manager versioning=semver\\s+CERT_MANAGER_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
+        "# renovate: datasource=git-refs depName=https://github.com/konflux-ci/tekton-integration-catalog",
+        "default:\\s+(?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/konflux-ci/tekton-integration-catalog",
+      "currentValueTemplate": "main",
+      "autoReplaceStringTemplate": "default: {{newDigest}}"
+    },
+    {
+      "description": "Track cert-manager Helm chart version (export-third-party-chart-env.sh)",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.github/scripts/export-third-party-chart-env\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=helm depName=jetstack/cert-manager versioning=semver",
+        "CERT_MANAGER_CHART_VERSION=\"(?<currentValue>[^\"]+)\""
       ],
       "datasourceTemplate": "helm",
       "depNameTemplate": "cert-manager",
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {
-      "description": "Track trust-manager Helm chart in Update Third-Party Manifests workflow",
+      "description": "Track trust-manager Helm chart version (export-third-party-chart-env.sh)",
       "customType": "regex",
-      "fileMatch": [".github/workflows/update-third-party-manifests.yaml"],
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.github/scripts/export-third-party-chart-env\\.sh$/"
+      ],
       "matchStrings": [
-        "# renovate: datasource=helm depName=jetstack/trust-manager versioning=semver\\s+TRUST_MANAGER_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
+        "# renovate: datasource=helm depName=jetstack/trust-manager versioning=semver",
+        "TRUST_MANAGER_CHART_VERSION=\"(?<currentValue>[^\"]+)\""
       ],
       "datasourceTemplate": "helm",
       "depNameTemplate": "trust-manager",
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {
+      "description": "Track prometheus-operator release (export-third-party-chart-env.sh)",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^\\.github/scripts/export-third-party-chart-env\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=github-releases depName=prometheus-operator/prometheus-operator versioning=semver",
+        "PROMETHEUS_OPERATOR_VERSION=\"(?<currentValue>[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "prometheus-operator/prometheus-operator",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "description": "Track envtest Kubernetes version in operator Makefile",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/^operator/Makefile$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=custom.envtest depName=envtest",
+        "ENVTEST_K8S_VERSION \\?= (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "custom.envtest",
+      "depNameTemplate": "envtest",
+      "versioningTemplate": "semver"
+    },
+    {
       "description": "Track sigstore scaffold Helm chart version in install script",
       "customType": "regex",
-      "fileMatch": ["integrations/sigstore/install\\.sh$"],
+      "managerFilePatterns": [
+        "/integrations/sigstore/install\\.sh$/"
+      ],
       "matchStrings": [
         "# renovate: datasource=helm registryUrl=https://sigstore\\.github\\.io/helm-charts depName=scaffold\\nSCAFFOLD_VERSION=\"(?<currentValue>[^\"]+)\""
       ],
       "datasourceTemplate": "helm",
       "depNameTemplate": "scaffold"
+    },
+    {
+      "description": "OpenShift Pipelines OLM pin: lookup CSV versions via custom.redhat-operator-catalog (latest channel + ocp 4.20 so minors like 1.25 are visible — not a single pipelines-N.M stream); rewrite channel as pipelines-<major>.<minor> with startingCSV. Humans merge (see packageRules). Filter is package + channel_name==latest + ocp_version==4.20; as of 2026-12 that set is ~53 bundles (fits default page_size=100). If MintMaker stops seeing new CSVs, check catalog total vs page_size (see customDatasources.redhat-operator-catalog).",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/dependencies/openshift-pipelines-subscription/subscription\\.yaml$/"
+      ],
+      "matchStrings": [
+        "channel: pipelines-\\d+\\.\\d+\\n\\s*startingCSV: openshift-pipelines-operator-rh\\.v(?<currentValue>[\\d.]+)"
+      ],
+      "autoReplaceStringTemplate": "channel: pipelines-{{{newMajor}}}.{{{newMinor}}}\n  startingCSV: openshift-pipelines-operator-rh.v{{{newValue}}}",
+      "packageNameTemplate": "openshift-pipelines-operator-rh",
+      "datasourceTemplate": "custom.redhat-operator-catalog",
+      "versioningTemplate": "semver",
+      "registryUrlTemplate": "https://catalog.redhat.com/api/containers/v1/operators/bundles?filter=package=={{packageName}};channel_name==latest;ocp_version==4.20"
     }
   ]
 }

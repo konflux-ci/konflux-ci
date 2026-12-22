@@ -34,6 +34,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -46,6 +47,7 @@ import (
 	securityv1 "github.com/openshift/api/security/v1"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/applicationapi"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/buildservice"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/certmanager"
@@ -62,9 +64,10 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/releaseservice"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/segmentbridge"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/ui"
+	"github.com/konflux-ci/konflux-ci/operator/internal/operatormetrics"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
-	"github.com/konflux-ci/konflux-ci/operator/pkg/segment"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/version"
 	// +kubebuilder:scaffold:imports
 )
@@ -273,6 +276,18 @@ func main() {
 		setupLog.Error(err, "unable to parse embedded manifests")
 		os.Exit(1)
 	}
+	// Pre-install CRDs managed by controllers that also watch CRs of those CRDs.
+	// The CRD must exist before mgr.Start() so the Owns() informer can sync.
+	directClient, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		setupLog.Error(err, "unable to create client for CRD pre-install")
+		os.Exit(1)
+	}
+	if err := preInstallCRDs(context.Background(), directClient, objectStore); err != nil {
+		setupLog.Error(err, "unable to pre-install CRDs")
+		os.Exit(1)
+	}
+
 	// Detect cluster information (platform, version, capabilities)
 	clusterInfo, err := clusterinfo.Detect(cfg)
 	if err != nil {
@@ -299,6 +314,37 @@ func main() {
 	}
 	setupLog.Info("Detected cluster info", logFields...)
 
+	tokenCreator, err := kubernetes.NewClientTokenCreator(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "unable to create prometheus scrape token creator")
+		os.Exit(1)
+	}
+
+	tokenRotation := common.NewTokenRotationBroadcaster()
+	buildServiceRotation := tokenRotation.Subscribe()
+	imageControllerRotation := tokenRotation.Subscribe()
+	releaseServiceRotation := tokenRotation.Subscribe()
+	integrationServiceRotation := tokenRotation.Subscribe()
+	namespaceListerRotation := tokenRotation.Subscribe()
+	uiRotation := tokenRotation.Subscribe()
+	if err := mgr.Add(tokenRotation); err != nil {
+		setupLog.Error(err, "unable to add scrape token rotation broadcaster")
+		os.Exit(1)
+	}
+
+	if metricsAddr != "0" {
+		if err := mgr.Add(&operatormetrics.ScrapeTokenRotator{
+			Client:       mgr.GetClient(),
+			SecretReader: mgr.GetAPIReader(),
+			Cache:        mgr.GetCache(),
+			TokenCreator: tokenCreator,
+			Namespace:    operatormetrics.OperatorNamespace,
+		}); err != nil {
+			setupLog.Error(err, "unable to add operator scrape token rotator")
+			os.Exit(1)
+		}
+	}
+
 	if err := (&konflux.KonfluxReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
@@ -308,36 +354,48 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&buildservice.KonfluxBuildServiceReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		ObjectStore: objectStore,
-		ClusterInfo: clusterInfo,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		ClusterInfo:         clusterInfo,
+		TokenCreator:        tokenCreator,
+		TokenRotationEvents: buildServiceRotation,
+		SecretReader:        mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxBuildService")
 		os.Exit(1)
 	}
 	if err = (&integrationservice.KonfluxIntegrationServiceReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		ObjectStore: objectStore,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		ClusterInfo:         clusterInfo,
+		TokenCreator:        tokenCreator,
+		SecretReader:        mgr.GetAPIReader(),
+		TokenRotationEvents: integrationServiceRotation,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxIntegrationService")
 		os.Exit(1)
 	}
 	if err = (&releaseservice.KonfluxReleaseServiceReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		ObjectStore: objectStore,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		TokenCreator:        tokenCreator,
+		SecretReader:        mgr.GetAPIReader(),
+		TokenRotationEvents: releaseServiceRotation,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxReleaseService")
 		os.Exit(1)
 	}
 	if err = (&ui.KonfluxUIReconciler{
-		Client:               mgr.GetClient(),
-		Scheme:               mgr.GetScheme(),
-		ObjectStore:          objectStore,
-		ClusterInfo:          clusterInfo,
-		GetDefaultSegmentKey: segment.GetDefaultWriteKey,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		ClusterInfo:         clusterInfo,
+		TokenCreator:        tokenCreator,
+		TokenRotationEvents: uiRotation,
+		SecretReader:        mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxUI")
 		os.Exit(1)
@@ -351,9 +409,12 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&namespacelister.KonfluxNamespaceListerReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		ObjectStore: objectStore,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		TokenCreator:        tokenCreator,
+		TokenRotationEvents: namespaceListerRotation,
+		SecretReader:        mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxNamespaceLister")
 		os.Exit(1)
@@ -367,9 +428,13 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&imagecontroller.KonfluxImageControllerReconciler{
-		Client:      mgr.GetClient(),
-		Scheme:      mgr.GetScheme(),
-		ObjectStore: objectStore,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		ObjectStore:         objectStore,
+		ClusterInfo:         clusterInfo,
+		TokenCreator:        tokenCreator,
+		TokenRotationEvents: imageControllerRotation,
+		SecretReader:        mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxImageController")
 		os.Exit(1)
@@ -395,6 +460,7 @@ func main() {
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
 		ObjectStore: objectStore,
+		ClusterInfo: clusterInfo,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxCertManager")
 		os.Exit(1)
@@ -416,11 +482,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&segmentbridge.KonfluxSegmentBridgeReconciler{
-		Client:               mgr.GetClient(),
-		Scheme:               mgr.GetScheme(),
-		ObjectStore:          objectStore,
-		ClusterInfo:          clusterInfo,
-		GetDefaultSegmentKey: segment.GetDefaultWriteKey,
+		Client:      mgr.GetClient(),
+		Scheme:      mgr.GetScheme(),
+		ObjectStore: objectStore,
+		ClusterInfo: clusterInfo,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxSegmentBridge")
 		os.Exit(1)
@@ -465,4 +530,65 @@ func main() {
 		setupLog.Error(err, "problem running manager")
 		os.Exit(1)
 	}
+}
+
+// ownsWatchCRDs maps each component to the specific CRD names required by its
+// controller's Owns() watches. Only these CRDs are pre-installed — other CRDs
+// from the same component are applied during normal reconciliation and do not
+// need to exist at startup.
+var ownsWatchCRDs = map[manifests.Component][]string{
+	manifests.EnterpriseContract: {"enterprisecontractpolicies.appstudio.redhat.com"},
+	manifests.Release:            {"releaseserviceconfigs.appstudio.redhat.com"},
+}
+
+// preInstallCRDs applies CRDs from embedded manifests before the manager starts.
+//
+// Why this is needed (and why Watches(CRD) + reconcile is insufficient):
+// Controllers that use Owns() to watch CRs of upstream CRDs (e.g., EnterpriseContractPolicy)
+// require the CRD to be registered in the API server at manager startup time. Without it,
+// controller-runtime cannot create the informer for the owned GVK, and mgr.Start() blocks
+// indefinitely waiting for the cache to sync. The existing Watches(CRD) pattern only handles
+// *re-applying* a CRD after out-of-band deletion — it cannot bootstrap a CRD that was never
+// present. This function solves the ordering problem by ensuring CRDs exist before any
+// controller sets up watches, using a direct client (bypassing the not-yet-started cache).
+// The controller then takes over full ownership of the CRD during its first reconcile via SSA.
+func preInstallCRDs(ctx context.Context, c client.Client, store *manifests.ObjectStore) error {
+	for comp, crdNames := range ownsWatchCRDs {
+		objects, err := store.GetForComponent(comp)
+		if err != nil {
+			return fmt.Errorf("getting objects for %s: %w", comp, err)
+		}
+		wanted := make(map[string]bool, len(crdNames))
+		for _, name := range crdNames {
+			wanted[name] = true
+		}
+		installed := make(map[string]bool, len(crdNames))
+		for _, obj := range objects {
+			crd, ok := obj.(*apiextensionsv1.CustomResourceDefinition)
+			if !ok {
+				continue
+			}
+			if !wanted[crd.Name] {
+				continue
+			}
+			if err := c.Patch(ctx, crd, kubernetes.SSAPatch,
+				client.FieldOwner("konflux-operator-bootstrap"),
+				client.ForceOwnership,
+			); err != nil {
+				return fmt.Errorf("pre-installing CRD %s: %w", crd.Name, err)
+			}
+			installed[crd.Name] = true
+			setupLog.Info("Pre-installed CRD",
+				"name", crd.Name,
+				"resourceVersion", crd.ResourceVersion,
+				"versions", len(crd.Spec.Versions),
+			)
+		}
+		for _, name := range crdNames {
+			if !installed[name] {
+				return fmt.Errorf("CRD %s not found in %s manifests", name, comp)
+			}
+		}
+	}
+	return nil
 }

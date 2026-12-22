@@ -17,11 +17,43 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// InstallationType defines the installation mode for Konflux.
+// +kubebuilder:validation:Enum=standard;spoke
+type InstallationType string
+
+const (
+	// InstallationTypeStandard deploys all core Konflux services.
+	InstallationTypeStandard InstallationType = "standard"
+	// InstallationTypeSpoke deploys Info and RBAC for a MultiKueue spoke cluster.
+	// Opt-in components may also deploy their required PKI resources.
+	InstallationTypeSpoke InstallationType = "spoke"
 )
 
 // KonfluxSpec defines the desired state of Konflux.
 type KonfluxSpec struct {
+	// InstallationType selects the set of services the operator deploys.
+	// "standard" deploys all core services; "spoke" deploys Info and RBAC
+	// for a MultiKueue spoke cluster.
+	// Optional components (imageController, internalRegistry, telemetry)
+	// remain independently toggleable via their own enabled fields. Enabling
+	// imageController or internalRegistry in spoke also deploys cert-manager
+	// resources for their TLS certificates.
+	// Defaults to "standard" if not specified.
+	// +optional
+	// +kubebuilder:default=standard
+	InstallationType InstallationType `json:"installationType,omitempty"`
+
+	// ApplicationAPI configures the application-api component.
+	// Deployed in standard installation type.
+	// +optional
+	ApplicationAPI *ApplicationAPIConfig `json:"applicationAPI,omitempty"`
+
 	// ImageController configures the image-controller component.
 	// The runtime configuration is copied to the KonfluxImageController CR by the operator.
 	// +optional
@@ -57,20 +89,24 @@ type KonfluxSpec struct {
 	// +optional
 	KonfluxInfo *KonfluxInfoConfig `json:"info,omitempty"`
 
+	// EnterpriseContract configures the enterprise-contract component.
+	// The runtime configuration is copied to the KonfluxEnterpriseContract CR by the operator.
+	// +optional
+	EnterpriseContract *EnterpriseContractConfig `json:"enterpriseContract,omitempty"`
+
 	// CertManager configures the cert-manager component.
 	// The runtime configuration is copied to the KonfluxCertManager CR by the operator.
 	// +optional
 	CertManager *CertManagerConfig `json:"certManager,omitempty"`
 
 	// InternalRegistry configures the internal registry component.
-	// The runtime configuration is copied to the KonfluxInternalRegistry CR by the operator.
-	// Enabling internal registry requires trust-manager to be deployed.
+	// Controls whether the KonfluxInternalRegistry CR is created by the operator.
 	// +optional
 	InternalRegistry *InternalRegistryConfig `json:"internalRegistry,omitempty"`
 
 	// DefaultTenant configures the default tenant component.
 	// The default tenant provides a namespace accessible by all authenticated users.
-	// The runtime configuration is copied to the KonfluxDefaultTenant CR by the operator.
+	// Controls whether the KonfluxDefaultTenant CR is created by the operator.
 	// +optional
 	DefaultTenant *DefaultTenantConfig `json:"defaultTenant,omitempty"`
 
@@ -81,10 +117,26 @@ type KonfluxSpec struct {
 	// The runtime configuration is copied to the KonfluxSegmentBridge CR by the operator.
 	// +optional
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
+
+	// RBAC configures the RBAC component.
+	// Deployed in both standard and spoke installation types.
+	// +optional
+	RBAC *RBACConfig `json:"rbac,omitempty"`
+
+	// CLI configures the CLI component.
+	// Deployed in standard installation type.
+	// +optional
+	CLI *CLIConfig `json:"cli,omitempty"`
+
+	// ComponentMetrics controls Prometheus scrape resources for metrics-enabled components
+	// (see operator/docs/component-monitoring.md#scope). When disabled, those reconcilers
+	// do not apply ServiceMonitor, metrics-reader RBAC, or operand scrape-token resources.
+	// +optional
+	ComponentMetrics *ComponentMetricsConfig `json:"componentMetrics,omitempty"`
 }
 
 // ImageControllerConfig defines the configuration for the image-controller component.
-// The Enabled field controls whether the component is deployed (top-level concern).
+// The Enabled field controls whether the component is deployed (optional, defaults to false).
 // The Spec field is the runtime configuration passed to the KonfluxImageController CR.
 type ImageControllerConfig struct {
 	// Enabled indicates whether image-controller should be deployed.
@@ -92,61 +144,96 @@ type ImageControllerConfig struct {
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
 
-	// Spec configures the image-controller component.
+	// Spec configures the image-controller component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxImageControllerSpec `json:"spec,omitempty"`
+	Spec *KonfluxImageControllerConfigSpec `json:"spec,omitempty"`
 }
 
 // KonfluxUIConfig defines the configuration for the UI component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
 // The Spec field is the runtime configuration passed to the component.
 type KonfluxUIConfig struct {
-	// Spec configures the UI component.
+	// Spec configures the UI component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxUISpec `json:"spec,omitempty"`
+	Spec *KonfluxUIConfigSpec `json:"spec,omitempty"`
 }
 
 // IntegrationServiceConfig defines the configuration for the integration-service component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
 // The Spec field is the runtime configuration passed to the component.
 type IntegrationServiceConfig struct {
-	// Spec configures the integration-service component.
+	// Spec configures the integration-service component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxIntegrationServiceSpec `json:"spec,omitempty"`
+	Spec *KonfluxIntegrationServiceConfigSpec `json:"spec,omitempty"`
 }
 
 // ReleaseServiceConfig defines the configuration for the release-service component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
 // The Spec field is the runtime configuration passed to the component.
 type ReleaseServiceConfig struct {
-	// Spec configures the release-service component.
+	// Spec configures the release-service component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxReleaseServiceSpec `json:"spec,omitempty"`
+	Spec *KonfluxReleaseServiceConfigSpec `json:"spec,omitempty"`
 }
 
 // BuildServiceConfig defines the configuration for the build-service component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
 // The Spec field is the runtime configuration passed to the component.
 type BuildServiceConfig struct {
-	// Spec configures the build-service component.
+	// Spec configures the build-service component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxBuildServiceSpec `json:"spec,omitempty"`
+	Spec *KonfluxBuildServiceConfigSpec `json:"spec,omitempty"`
 }
 
 // NamespaceListerConfig defines the configuration for the namespace-lister component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
 // The Spec field is the runtime configuration passed to the component.
 type NamespaceListerConfig struct {
-	// Spec configures the namespace-lister component.
+	// Spec configures the namespace-lister component (excludes componentMetrics; see spec.componentMetrics).
 	// +optional
-	Spec *KonfluxNamespaceListerSpec `json:"spec,omitempty"`
+	Spec *KonfluxNamespaceListerConfigSpec `json:"spec,omitempty"`
+}
+
+// EnterpriseContractConfig defines the configuration for the enterprise-contract component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
+type EnterpriseContractConfig struct {
+	// SkipPolicies disables deployment of EnterpriseContractPolicy resources.
+	// When true, only CRDs, namespace, RBAC, and ConfigMap are deployed;
+	// users are expected to manage policies externally.
+	// +optional
+	SkipPolicies bool `json:"skipPolicies,omitempty"`
 }
 
 // CertManagerConfig defines the configuration for the cert-manager component.
+// Deployed in standard installations and when imageController or internalRegistry
+// is enabled in spoke installations.
 type CertManagerConfig struct {
 	// CreateClusterIssuer controls whether cluster issuer resources are created.
 	// Defaults to true if not specified.
+	// When false, an external ClusterIssuer named konflux-issuer must provide
+	// certificates for components that depend on it.
 	// +optional
 	CreateClusterIssuer *bool `json:"createClusterIssuer,omitempty"`
+
+	// DistributeClusterCABundle controls whether the operator applies the
+	// trust-manager Bundle that populates cluster-wide trusted-ca ConfigMaps.
+	// When nil, the effective default is platform-aware:
+	//   - OpenShift: false (native per-namespace CA injection is used instead)
+	//   - Non-OpenShift (Kind, upstream): true (trust-manager Bundle needed
+	//     for Tekton git resolver and similar consumers)
+	// Set explicitly to override the platform detection.
+	// When distribution is disabled, this controller does not apply the Bundle.
+	// Orphan cleanup removes a trusted-ca Bundle owned by this controller.
+	// A Bundle it does not own is left in place, including one created earlier
+	// by the internal registry controller and one deployed by GitOps.
+	// On OpenShift, set this field to true for KonfluxCertManager to adopt and
+	// keep managing an existing Bundle.
+	// Copied to the KonfluxCertManager CR by the operator.
+	// +optional
+	DistributeClusterCABundle *bool `json:"distributeClusterCABundle,omitempty"`
 }
 
 // InternalRegistryConfig defines the configuration for the internal registry component.
-// Enabling internal registry requires trust-manager to be deployed.
 type InternalRegistryConfig struct {
 	// Enabled controls whether internal registry resources are deployed.
 	// Defaults to false if not specified.
@@ -161,6 +248,26 @@ type DefaultTenantConfig struct {
 	// Defaults to true if not specified.
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// ComponentMetricsConfig controls Prometheus scrape resources for underlying services.
+type ComponentMetricsConfig struct {
+	// Enabled controls whether scrape resources are deployed for metrics-enabled components
+	// (see operator/docs/component-monitoring.md#scope). HTTPS operands on the operator
+	// scrape-token model use reconciler-managed prometheus-scrape-token; legacy interim
+	// operands use static-token HTTP scraping until migrated.
+	// Defaults to true when unset.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// IsEnabled reports whether component metrics scraping resources should be deployed.
+// Defaults to true when c is nil or Enabled is unset.
+func (c *ComponentMetricsConfig) IsEnabled() bool {
+	if c == nil || c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
 }
 
 // TelemetryConfig defines the user-facing telemetry configuration.
@@ -179,12 +286,25 @@ type TelemetryConfig struct {
 }
 
 // KonfluxInfoConfig defines the configuration for the info component.
+// Info is deployed in both standard and spoke installation types.
 // The Spec field is the runtime configuration passed to the component.
 type KonfluxInfoConfig struct {
 	// Spec configures the info component.
 	// +optional
 	Spec *KonfluxInfoSpec `json:"spec,omitempty"`
 }
+
+// ApplicationAPIConfig defines the configuration for the application-api component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
+type ApplicationAPIConfig struct{}
+
+// RBACConfig defines the configuration for the RBAC component.
+// RBAC is deployed in both standard and spoke installation types.
+type RBACConfig struct{}
+
+// CLIConfig defines the configuration for the CLI component.
+// Deployment is controlled by the installationType field on KonfluxSpec.
+type CLIConfig struct{}
 
 // ComponentStatus represents the status of a Konflux component.
 type ComponentStatus struct {
@@ -249,6 +369,21 @@ func (k *Konflux) SetConditions(conditions []metav1.Condition) {
 	k.Status.Conditions = conditions
 }
 
+// IsReady reports whether the Konflux Ready condition is True.
+func (k *Konflux) IsReady() bool {
+	cond := apimeta.FindStatusCondition(k.Status.Conditions, "Ready")
+	return cond != nil && cond.Status == metav1.ConditionTrue
+}
+
+// ReadyConditionMessage returns a diagnostic string for the Ready condition.
+func (k *Konflux) ReadyConditionMessage() string {
+	cond := apimeta.FindStatusCondition(k.Status.Conditions, "Ready")
+	if cond == nil {
+		return "konflux Ready condition not found in status"
+	}
+	return fmt.Sprintf("konflux Ready=%s reason=%s message=%s", cond.Status, cond.Reason, cond.Message)
+}
+
 // IsImageControllerEnabled returns true if image-controller is enabled.
 // Defaults to false if not specified.
 func (k *KonfluxSpec) IsImageControllerEnabled() bool {
@@ -267,9 +402,26 @@ func (k *KonfluxSpec) IsInternalRegistryEnabled() bool {
 	return *k.InternalRegistry.Enabled
 }
 
-// IsDefaultTenantEnabled returns true if the default tenant is enabled.
-// Defaults to true if not specified.
+// GetInstallationType returns the effective installation type.
+// Defaults to InstallationTypeStandard when not specified.
+func (k *KonfluxSpec) GetInstallationType() InstallationType {
+	if k.InstallationType == "" {
+		return InstallationTypeStandard
+	}
+	return k.InstallationType
+}
+
+// IsStandard returns true when the installation type is standard.
+func (k *KonfluxSpec) IsStandard() bool {
+	return k.GetInstallationType() == InstallationTypeStandard
+}
+
+// IsDefaultTenantEnabled returns true if the default tenant should be deployed.
+// Deployed only in standard installation type; defaults to true if not specified.
 func (k *KonfluxSpec) IsDefaultTenantEnabled() bool {
+	if !k.IsStandard() {
+		return false
+	}
 	if k.DefaultTenant == nil || k.DefaultTenant.Enabled == nil {
 		return true
 	}
@@ -277,13 +429,80 @@ func (k *KonfluxSpec) IsDefaultTenantEnabled() bool {
 }
 
 // IsTelemetryEnabled returns true if telemetry is enabled.
-// Defaults to false if not specified.
-// NOTE: OpenShift console telemetry flag detection is deferred to a future iteration.
-// Once implemented, unspecified will match the OpenShift console telemetry state.
+// Defaults to false if not specified. Independently toggleable regardless of installation type.
 func (k *KonfluxSpec) IsTelemetryEnabled() bool {
 	return k.Telemetry != nil && k.Telemetry.Enabled != nil && *k.Telemetry.Enabled
 }
 
-func init() {
-	SchemeBuilder.Register(&Konflux{}, &KonfluxList{})
+// IsApplicationAPIEnabled returns true if application-api should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsApplicationAPIEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsUIEnabled returns true if the UI component should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsUIEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsIntegrationServiceEnabled returns true if integration-service should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsIntegrationServiceEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsReleaseServiceEnabled returns true if release-service should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsReleaseServiceEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsBuildServiceEnabled returns true if build-service should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsBuildServiceEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsNamespaceListerEnabled returns true if namespace-lister should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsNamespaceListerEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsInfoEnabled returns true if the info component should be deployed.
+// Deployed in both standard and spoke installation types.
+func (k *KonfluxSpec) IsInfoEnabled() bool {
+	return true
+}
+
+// IsEnterpriseContractEnabled returns true if enterprise-contract should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsEnterpriseContractEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsCertManagerEnabled returns true if the cert-manager component should be deployed.
+// Spoke installations also need its PKI when the internal registry or image
+// controller is enabled.
+func (k *KonfluxSpec) IsCertManagerEnabled() bool {
+	return k.IsStandard() || k.IsInternalRegistryEnabled() || k.IsImageControllerEnabled()
+}
+
+// IsRBACEnabled returns true if the RBAC component should be deployed.
+// Deployed in both standard and spoke installation types.
+func (k *KonfluxSpec) IsRBACEnabled() bool {
+	return true
+}
+
+// IsCLIEnabled returns true if the CLI component should be deployed.
+// Deployed only in standard installation type.
+func (k *KonfluxSpec) IsCLIEnabled() bool {
+	return k.IsStandard()
+}
+
+// IsComponentMetricsEnabled returns true if component metrics scraping resources should be deployed.
+// Defaults to true when unset.
+func (k *KonfluxSpec) IsComponentMetricsEnabled() bool {
+	return k.ComponentMetrics.IsEnabled()
 }

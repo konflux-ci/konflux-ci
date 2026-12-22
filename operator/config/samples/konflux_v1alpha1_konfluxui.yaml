@@ -12,7 +12,9 @@ spec:
   ingress:
     enabled: true
     ingressClassName: "nginx"
-    host: "konflux-ui.example.com"
+    fqdn: "konflux-ui.example.com"
+    # Or on OpenShift, set a short label instead of the full name:
+    # hostname: konflux-ui
     annotations:
       cert-manager.io/cluster-issuer: "letsencrypt-prod"
       nginx.ingress.kubernetes.io/ssl-redirect: "true"
@@ -20,10 +22,38 @@ spec:
       nginx.ingress.kubernetes.io/proxy-body-size: "10m"
     tlsSecretName: "konflux-ui-tls"
 
+  # Frontend runtime configuration (injected as window.KONFLUX_RUNTIME properties)
+  runtimeConfig:
+    chatBot:
+      enabled: false
+    monitoring:
+      enabled: true
+      dsn: "https://example@sentry.io/123456"
+      environment: "staging"
+      cluster: "stone-stage-p01"
+      sampleRateErrors: "1.0"
+
   # Proxy deployment configuration
   proxy:
     replicas: 3
-    nginx:
+    # Core Tekton Results backend (enabled by default via DNS discovery at proxy init).
+    # Set hostname to pin the Results API service and avoid init-time DNS probing.
+    # tektonResults:
+    #   hostname: tekton-results-api-service.openshift-pipelines.svc.cluster.local
+    # Optional plugin endpoints proxied by the UI reverse proxy
+    endpoints:
+      kite:
+        enabled: true
+        # hostname: "custom-kite.namespace.svc.cluster.local"  # optional override
+      kubearchive:
+        enabled: true
+        # hostname: "kubearchive-api-server.product-kubearchive.svc.cluster.local"
+      watson: {}
+        # To enable Watson chatbot, set:
+        # enabled: true
+        # hostname: "api.us-east.assistant.watson.cloud.ibm.com"
+        # secretName: "watson-config"  # Secret with API_KEY; required when enabled
+    reverseProxy:
       resources:
         requests:
           cpu: 100m
@@ -31,13 +61,6 @@ spec:
         limits:
           cpu: 500m
           memory: 512Mi
-      env:
-        - name: NGINX_WORKER_PROCESSES
-          value: "4"
-        - name: NGINX_WORKER_CONNECTIONS
-          value: "1024"
-        - name: NGINX_KEEPALIVE_TIMEOUT
-          value: "65"
     oauth2Proxy:
       resources:
         requests:
@@ -128,19 +151,36 @@ spec:
               userMatchers:
                 - userAttr: "DN"
                   groupAttr: "member"
+      # staticPasswords is a local user database, intended for development and
+      # testing only. Prefer an OIDC connector (above) for any real deployment.
+      #
+      # Every "hash" below is the placeholder literal REDACTED, not a credential.
+      # This sample is illustrative and is not applied by any script; as written it
+      # cannot authenticate anyone. To use it, replace each placeholder with a real
+      # bcrypt hash, for example:
+      #   echo <password> | htpasswd -BinC 10 <user> | cut -d: -f2
       staticPasswords:
         - email: "user1@konflux.dev"
-          # bcrypt hash of the string "password": $(echo password | htpasswd -BinC 10 admin | cut -d: -f2)
+          # Placeholder, not a bcrypt hash. Replace before use.
           hash: REDACTED
           username: "user1"
           userID: "7138d2fe-724e-4e86-af8a-db7c4b080e20"
+          groups:
+            - "konflux-users"
+            - "team-alpha"
         - email: "user2@konflux.dev"
-          # bcrypt hash of the string "password": $(echo password | htpasswd -BinC 10 admin | cut -d: -f2)
+          # Placeholder, not a bcrypt hash. Replace before use.
           hash: REDACTED
           username: "user2"
           userID: "ea8e8ee1-2283-4e03-83d4-b00f8b821b64"
+          groups:
+            - "konflux-users"
+            - "team-beta"
         - email: "admin@konflux.dev"
-          # bcrypt hash of the string "admin": $(echo admin | htpasswd -BinC 10 admin | cut -d: -f2)
+          # Placeholder, not a bcrypt hash. Replace before use.
           hash: REDACTED
           username: "admin"
           userID: "admin-12345-67890-abcdef"
+          groups:
+            - "konflux-users"
+            - "konflux-admins"

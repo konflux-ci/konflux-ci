@@ -35,9 +35,13 @@ type KonfluxInfoSpec struct {
 	PublicInfo *PublicInfo `json:"publicInfo,omitempty"`
 
 	// Banner defines the configuration for the banner-content.yaml ConfigMap.
-	// If not specified, an empty banner array will be used.
 	// +optional
 	Banner *Banner `json:"banner,omitempty"`
+
+	// BannerOverride defines a runtime banner rendered before the configured banners.
+	// If not specified, only the configured banners are rendered.
+	// +optional
+	BannerOverride *BannerItem `json:"bannerOverride,omitempty"`
 
 	// ClusterConfig defines cluster-wide key-value configuration.
 	// The key-value pairs will be stored in a ConfigMap named "cluster-config"
@@ -73,6 +77,10 @@ type PublicInfo struct {
 	// StatusPageUrl is the URL to the status page
 	// +optional
 	StatusPageUrl string `json:"statusPageUrl,omitempty"`
+
+	// HelpPortalUrl is the URL to the help portal shown in the UI.
+	// +optional
+	HelpPortalUrl string `json:"helpPortalUrl,omitempty"`
 
 	// RBAC contains RBAC role definitions
 	// +optional
@@ -157,7 +165,15 @@ type RBACRole struct {
 	DisplayName string `json:"displayName,omitempty"`
 }
 
+// The rules below match the banner validation in konflux-ui, which skips
+// banners that fail it. konflux-ui only requires the times when the first set
+// field of year, month, dayOfWeek and dayOfMonth is non-zero, so a Sunday
+// (dayOfWeek 0) banner does not need them. An empty time is omitted from the
+// banner ConfigMap, so it counts as unset.
+
 // BannerItem contains individual banner configuration
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month) || (has(self.dayOfWeek) ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime) && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime) > 0)",message="startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month)) || has(self.dayOfMonth)",message="dayOfMonth is required when year or month is set"
 type BannerItem struct {
 	// Summary is the banner text (5-500 chars, supports Markdown)
 	// +kubebuilder:validation:MinLength=5
@@ -169,10 +185,12 @@ type BannerItem struct {
 	Type string `json:"type"`
 
 	// StartTime is the start time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	StartTime string `json:"startTime,omitempty"`
 
 	// EndTime is the end time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	EndTime string `json:"endTime,omitempty"`
 
@@ -181,6 +199,8 @@ type BannerItem struct {
 	TimeZone string `json:"timeZone,omitempty"`
 
 	// Year is the year for one-time banners
+	// +kubebuilder:validation:Minimum=1970
+	// +kubebuilder:validation:Maximum=9999
 	// +optional
 	Year *int `json:"year,omitempty"`
 
@@ -274,11 +294,130 @@ type ClusterConfigData struct {
 	// the signature of attestations produced by Tekton Chains.
 	// +optional
 	TektonChainsIdentity string `json:"tektonChainsIdentity,omitempty"`
+
+	// AllowCacheProxy enables the HTTP caching proxy for builds.
+	// When true, the "allow-cache-proxy" key is set to "true" in the cluster-config ConfigMap.
+	// When false, the key is set to "false". When nil (omitted), the key is absent.
+	// +optional
+	AllowCacheProxy *bool `json:"allowCacheProxy,omitempty"`
+
+	// HTTPProxy is the HTTP proxy URL for builds (e.g., "squid.caching.svc.cluster.local:3128").
+	// Written as "http-proxy" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	HTTPProxy string `json:"httpProxy,omitempty"`
+
+	// NoProxy is a comma-separated list of hosts that should bypass the proxy.
+	// Written as "no-proxy" in the cluster-config ConfigMap.
+	// An empty string is a valid value meaning no hosts are excluded from proxying.
+	// When nil (omitted), the key is absent from the ConfigMap.
+	// +optional
+	NoProxy *string `json:"noProxy,omitempty"`
+
+	// AllowPackageRegistryProxy enables the package registry proxy for builds.
+	// When true, the "allow-package-registry-proxy" key is set to "true" in the cluster-config ConfigMap.
+	// When false, the key is set to "false". When nil (omitted), the key is absent.
+	// +optional
+	AllowPackageRegistryProxy *bool `json:"allowPackageRegistryProxy,omitempty"`
+
+	// PackageRegistryProxyNpmURL is the URL of the npm package registry proxy.
+	// Written as "package-registry-proxy-npm-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyNpmURL string `json:"packageRegistryProxyNpmUrl,omitempty"`
+
+	// PackageRegistryProxyYarnURL is the URL of the yarn package registry proxy.
+	// Written as "package-registry-proxy-yarn-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyYarnURL string `json:"packageRegistryProxyYarnUrl,omitempty"`
+
+	// PackageRegistryProxyGomodURL is the URL of the Go module proxy.
+	// Written as "package-registry-proxy-gomod-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyGomodURL string `json:"packageRegistryProxyGomodUrl,omitempty"`
+
+	// PackageRegistryProxyPipURL is the URL of the pip (Python) package registry proxy.
+	// Written as "package-registry-proxy-pip-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyPipURL string `json:"packageRegistryProxyPipUrl,omitempty"`
+
+	// PackageRegistryProxyPnpmURL is the URL of the pnpm package registry proxy.
+	// Written as "package-registry-proxy-pnpm-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyPnpmURL string `json:"packageRegistryProxyPnpmUrl,omitempty"`
+
+	// PackageRegistryProxyBundlerURL is the URL of the RubyGems (Bundler) package registry proxy.
+	// Written as "package-registry-proxy-bundler-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyBundlerURL string `json:"packageRegistryProxyBundlerUrl,omitempty"`
+
+	// PackageRegistryProxyCargoURL is the URL of the Cargo (Rust crates) package registry proxy.
+	// Written as "package-registry-proxy-cargo-url" in the cluster-config ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
+	PackageRegistryProxyCargoURL string `json:"packageRegistryProxyCargoUrl,omitempty"`
+
+	// EnableCBOMGenerationTask enables the task which generates a CBOM in build pipelines.
+	// When true, the "enable-cbom-generation-task" key is set to "true" in the cluster-config ConfigMap.
+	// When false, the key is set to "false". When nil (omitted), the key is absent.
+	// +optional
+	EnableCBOMGenerationTask *bool `json:"enableCBOMGenerationTask,omitempty"`
+
+	// AdditionalCBOMGenerationRulesImage is the image used by the CBOM generation task
+	// for loading additional rules.
+	// Written as "additional-cbom-generation-rules-image" in the cluster-config ConfigMap.
+	// +optional
+	AdditionalCBOMGenerationRulesImage string `json:"additionalCBOMGenerationRulesImage,omitempty"`
+
+	// KFPGitURL is the Git repository URL for Known False Positives.
+	// Written as "kfp-git-url" in the cluster-config ConfigMap.
+	// When empty or omitted, the key is absent from the ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// Query parameters and fragments are not allowed because they can contain credentials.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@') && !self.contains('?') && !self.contains('#')",message="URL must not contain credentials (userinfo), query parameters, or fragments."
+	KFPGitURL string `json:"kfpGitUrl,omitempty"`
 }
+
+// ConfigMap key constants for cluster-config fields.
+// These are the kebab-case keys written to the ConfigMap, mapped from camelCase CRD fields.
+const (
+	ClusterConfigKeyAllowCacheProxy                    = "allow-cache-proxy"
+	ClusterConfigKeyHTTPProxy                          = "http-proxy"
+	ClusterConfigKeyNoProxy                            = "no-proxy"
+	ClusterConfigKeyAllowPackageRegistryProxy          = "allow-package-registry-proxy"
+	ClusterConfigKeyPackageRegistryProxyNpmURL         = "package-registry-proxy-npm-url"
+	ClusterConfigKeyPackageRegistryProxyYarnURL        = "package-registry-proxy-yarn-url"
+	ClusterConfigKeyPackageRegistryProxyGomodURL       = "package-registry-proxy-gomod-url"
+	ClusterConfigKeyPackageRegistryProxyPipURL         = "package-registry-proxy-pip-url"
+	ClusterConfigKeyPackageRegistryProxyPnpmURL        = "package-registry-proxy-pnpm-url"
+	ClusterConfigKeyPackageRegistryProxyBundlerURL     = "package-registry-proxy-bundler-url"
+	ClusterConfigKeyPackageRegistryProxyCargoURL       = "package-registry-proxy-cargo-url"
+	ClusterConfigKeyEnableCBOMGenerationTask           = "enable-cbom-generation-task"
+	ClusterConfigKeyAdditionalCBOMGenerationRulesImage = "additional-cbom-generation-rules-image"
+	ClusterConfigKeyKFPGitURL                          = "kfp-git-url"
+)
 
 // All is an iterator that yields all non-empty key-value pairs from ClusterConfigData.
 // This enables using maps.Collect to convert the struct to a map[string]string.
 // The keys match the ConfigMap keys used in the cluster-config ConfigMap.
+// Note: CRD fields use camelCase but some ConfigMap keys use kebab-case for backward
+// compatibility with consumers (PipelineRuns).
+//
+//nolint:gocyclo // Linear field-by-field iteration; complexity is proportional to field count, not logic depth.
 func (d ClusterConfigData) All(yield func(key, value string) bool) {
 	if d.DefaultOIDCIssuer != "" {
 		if !yield("defaultOIDCIssuer", d.DefaultOIDCIssuer) {
@@ -342,6 +481,76 @@ func (d ClusterConfigData) All(yield func(key, value string) bool) {
 	}
 	if d.TektonChainsIdentity != "" {
 		if !yield("tektonChainsIdentity", d.TektonChainsIdentity) {
+			return
+		}
+	}
+	if d.AllowCacheProxy != nil {
+		if !yield(ClusterConfigKeyAllowCacheProxy, strconv.FormatBool(*d.AllowCacheProxy)) {
+			return
+		}
+	}
+	if d.HTTPProxy != "" {
+		if !yield(ClusterConfigKeyHTTPProxy, d.HTTPProxy) {
+			return
+		}
+	}
+	if d.NoProxy != nil {
+		if !yield(ClusterConfigKeyNoProxy, *d.NoProxy) {
+			return
+		}
+	}
+	if d.AllowPackageRegistryProxy != nil {
+		if !yield(ClusterConfigKeyAllowPackageRegistryProxy, strconv.FormatBool(*d.AllowPackageRegistryProxy)) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyNpmURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyNpmURL, d.PackageRegistryProxyNpmURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyYarnURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyYarnURL, d.PackageRegistryProxyYarnURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyGomodURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyGomodURL, d.PackageRegistryProxyGomodURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyPipURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyPipURL, d.PackageRegistryProxyPipURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyPnpmURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyPnpmURL, d.PackageRegistryProxyPnpmURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyBundlerURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyBundlerURL, d.PackageRegistryProxyBundlerURL) {
+			return
+		}
+	}
+	if d.PackageRegistryProxyCargoURL != "" {
+		if !yield(ClusterConfigKeyPackageRegistryProxyCargoURL, d.PackageRegistryProxyCargoURL) {
+			return
+		}
+	}
+	if d.EnableCBOMGenerationTask != nil {
+		if !yield(ClusterConfigKeyEnableCBOMGenerationTask, strconv.FormatBool(*d.EnableCBOMGenerationTask)) {
+			return
+		}
+	}
+	if d.AdditionalCBOMGenerationRulesImage != "" {
+		if !yield(ClusterConfigKeyAdditionalCBOMGenerationRulesImage, d.AdditionalCBOMGenerationRulesImage) {
+			return
+		}
+	}
+	if d.KFPGitURL != "" {
+		if !yield(ClusterConfigKeyKFPGitURL, d.KFPGitURL) {
 			return
 		}
 	}
@@ -414,8 +623,4 @@ func (s *KonfluxInfoSpec) GetClusterConfigData() ClusterConfigData {
 		return ClusterConfigData{}
 	}
 	return *s.ClusterConfig.Data
-}
-
-func init() {
-	SchemeBuilder.Register(&KonfluxInfo{}, &KonfluxInfoList{})
 }

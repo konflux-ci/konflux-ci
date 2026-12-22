@@ -30,6 +30,7 @@ They run against an upstream Konflux instance deployed via scripts in the [konfl
    1. The PipelineRun completes successfully
    1. The integration test PipelineRun is created and completes successfully
    1. The release pipeline succeeds and the release is marked as successful
+   1. A build retrigger is validated (PipelineRun is triggered via annotation, spec/labels are verified, without waiting for completion)
 
 ### How to run
 
@@ -38,12 +39,33 @@ They run against an upstream Konflux instance deployed via scripts in the [konfl
    ```bash
    ./test/e2e/run-e2e.sh
    ```
-   This deploys test resources and runs the conformance suite.
+   This runs proxy integration tests (`test/go-tests`), then this conformance suite.
+   Demo-user fixtures (`deploy-test-resources.sh`) run only when
+   `E2E_DEPLOY_TEST_RESOURCES=true` (required for Kind Dex `proxy-dex` tests; set in
+   `test/e2e/e2e.env` — see `test/e2e/e2e.env.template`).
 
    You can also run `go test . -v` directly from this directory, but that
-   skips test resource deployment — you must ensure resources are already
-   deployed (e.g. via `deploy-test-resources.sh`).
+   skips the proxy suite and fixture deployment — deploy fixtures first if needed
+   (e.g. `E2E_DEPLOY_TEST_RESOURCES=true ./test/e2e/run-e2e.sh` or `./deploy-test-resources.sh`).
 
 ### Configuration
 
 The test scenarios are defined in [scenarios.go](./config/scenarios.go). Update `UpstreamAppSpecs` to test your own component/repository.
+
+#### Pre-provisioned (staging) mode
+
+By default the conformance tests create and tear down their own namespaces on a
+local Kind cluster. To run against a pre-provisioned cluster (e.g. staging) where
+namespaces are managed externally:
+
+| Environment Variable | Purpose |
+|---|---|
+| `E2E_APPLICATIONS_NAMESPACE` | Tenant namespace (e.g. `conformance-tenant`) |
+| `E2E_MANAGED_NAMESPACE` | Managed namespace for release resources (e.g. `conformance-managed-tenant`). **Setting this enables pre-provisioned mode.** |
+
+When `E2E_MANAGED_NAMESPACE` is set:
+- Setup adapts `setup-release.sh` to tolerate pre-existing namespaces and RBAC
+- Cleanup deletes only test-created resources (filtered by application label) instead of deleting the namespace
+- `verifyECPPatched`, `verifyPreProvisionedRBAC`, and `verifyReleasePrerequisites` assert that the environment is correctly configured before tests run
+
+See `test/e2e/e2e.env.template` for full environment variable documentation.

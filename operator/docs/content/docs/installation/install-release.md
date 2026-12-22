@@ -1,7 +1,7 @@
 ---
 title: "Installing from Release"
 linkTitle: "Installing from Release"
-weight: 4
+weight: 5
 description: "Step-by-step guide for installing Konflux from a pre-built release bundle."
 ---
 
@@ -22,7 +22,7 @@ This guide covers deploying Konflux on any Kubernetes cluster using the pre-buil
   - Tekton (or OpenShift Pipelines when using OpenShift)
   - cert-manager
   - trust-manager
-  - Kyverno
+  - MutatingAdmissionPolicies (Kubernetes 1.36+; skipped if the API is unavailable)
   - Pipelines-as-Code
 
 ## Setup
@@ -44,11 +44,11 @@ in a single step.
 
 ```bash
 # Generic Kubernetes
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true ./deploy-deps.sh
+SKIP_SMEE=true ./deploy-deps.sh
 
 # OpenShift - use native operators instead of upstream ones
 USE_OPENSHIFT_PIPELINES=true USE_OPENSHIFT_CERTMANAGER=true \
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true \
+SKIP_TRUST_MANAGER=true SKIP_SMEE=true \
 ./deploy-deps.sh
 ```
 

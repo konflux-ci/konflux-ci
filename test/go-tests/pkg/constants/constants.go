@@ -7,18 +7,21 @@ type BuildPipelineType string
 const (
 	GITHUB_TOKEN_ENV            string = "GITHUB_TOKEN"            // #nosec
 	GITHUB_E2E_ORGANIZATION_ENV string = "MY_GITHUB_ORG"           // #nosec
+	GITHUB_E2E_REPO_ENV         string = "E2E_REPO"               // #nosec
+	GITHUB_E2E_ITS_REPO_ENV     string = "E2E_ITS_REPO"           // #nosec
+	DefaultGitHubE2EOrganization string = "konflux-ci"
 	QUAY_E2E_ORGANIZATION_ENV   string = "QUAY_E2E_ORGANIZATION"   // #nosec
-	DEFAULT_QUAY_ORG_ENV        string = "DEFAULT_QUAY_ORG"        // #nosec
+
+	// DefaultIntegrationSRepo is the public repo used by the IntegrationTestScenario git resolver.
+	// If changed to a private repo, a secret must be created in the namespace and token/tokenKey
+	// params added to the resolver — see Konflux docs on accessing private repos in ITS.
+	DefaultIntegrationSRepo string = "testrepo"
 
 	TEKTON_CHAINS_NS string = "openshift-pipelines" // #nosec
 
 	E2E_APPLICATIONS_NAMESPACE_ENV string = "E2E_APPLICATIONS_NAMESPACE"
 
 	SKIP_PAC_TESTS_ENV = "SKIP_PAC_TESTS"
-
-	GITLAB_BOT_TOKEN_ENV string = "GITLAB_BOT_TOKEN" // #nosec
-	GITLAB_QE_ORG_ENV    string = "GITLAB_QE_ORG"
-	GITLAB_API_URL_ENV   string = "GITLAB_API_URL" // #nosec
 
 
 	// Custom pipeline bundle overrides
@@ -37,19 +40,12 @@ const (
 	TenantLabelValue string = "tenant"
 	WorkspaceLabelKey string = "appstudio.redhat.com/workspace_name"
 
-	DefaultQuayOrg        = "redhat-appstudio-qe"
-	DefaultGitLabAPIURL   = "https://gitlab.com/api/v4"
-	DefaultGitLabQEOrg    = "konflux-qe"
 
 	RegistryAuthSecretName = "redhat-appstudio-registry-pull-secret"
 	ComponentSecretName    = "comp-secret"
 
 	QuayRepositorySecretName      = "quay-repository"
 	QuayRepositorySecretNamespace = "e2e-secrets"
-
-	BuildPipelineConfigConfigMapYamlURL = "https://raw.githubusercontent.com/redhat-appstudio/infra-deployments/main/components/build-service/base/build-pipeline-config/build-pipeline-config.yaml"
-
-	DefaultImagePushRepo = "quay.io/" + DefaultQuayOrg + "/test-images"
 
 	TektonTaskTestOutputName     = "TEST_OUTPUT"
 	DefaultPipelineServiceAccount = "konflux-integration-runner"
@@ -81,7 +77,6 @@ const (
 	DefaultKonfluxAdminRoleBindingName     = "user2-konflux-admin"
 	DefaultKonfluxCIUserName               = "user2@konflux.dev"
 
-	DefaultGilabGroupId = "85150202"
 )
 
 var (

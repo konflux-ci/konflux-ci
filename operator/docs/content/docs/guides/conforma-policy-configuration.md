@@ -25,6 +25,13 @@ The operator deploys an `EnterpriseContractPolicy` CR into the
 `enterprise-contract-service` namespace. This is publicly readable by any
 authenticated cluster user and can be referenced directly without creating your own.
 
+> **Note:** If you manage policies externally, you can disable the operator-managed
+> policy deployment by setting `spec.skipPolicies: true` on the
+> `KonfluxEnterpriseContract` CR (or `spec.enterpriseContract.skipPolicies: true` on
+> the top-level `Konflux` CR). When enabled, the operator still deploys CRDs,
+> namespace, RBAC, and ConfigMap — only `EnterpriseContractPolicy` resources are
+> skipped. Previously deployed policies are cleaned up automatically.
+
 | CR name | Display name | Rule collection(s) | Description |
 |---------|-------------|--------------------|-------------|
 | `default` | Default | `@redhat` | Used for new Konflux applications. Includes most Red Hat rules, excluding hermetic builds. |
@@ -45,8 +52,8 @@ kubectl get enterprisecontractpolicy default -n enterprise-contract-service -o y
 
 When you create an application through the Konflux UI, an `IntegrationTestScenario`
 that runs the Conforma pipeline is created automatically. It references the
-[enterprise-contract pipeline](https://github.com/konflux-ci/build-definitions/blob/main/pipelines/enterprise-contract.yaml)
-from the `konflux-ci/build-definitions` repository and uses the `default` policy.
+[enterprise-contract pipeline](https://github.com/conforma/tekton-catalog/blob/main/pipelines/enterprise-contract/0.1/enterprise-contract.yaml)
+from the `conforma/tekton-catalog` repository and uses the `default` policy.
 
 You can inspect the integration test scenarios in your namespace:
 
@@ -171,13 +178,12 @@ spec:
   sources:
     - name: Release policies
       policy:
-        - oci::quay.io/conforma/release-policy:konflux
+        - oci::quay.io/conforma/release-policy:latest
       data:
-        - oci::quay.io/konflux-ci/tekton-catalog/data-acceptable-bundles:latest
-        - github.com/release-engineering/rhtap-ec-policy//data
+        - github.com/konflux-ci/konflux-operator-trusted-sources//data
       config:
         include:
-          - "@slsa3"
+          - "@redhat"
         exclude:
           - hermetic_build_task.*
 ```
@@ -187,6 +193,13 @@ Apply it to the cluster:
 ```bash
 kubectl apply -f policy.yaml
 ```
+
+**Trusted task rules** — the data source above includes trusted task rules that
+determine which Tekton tasks are trusted based on OCI registry patterns. If you
+need to customize trust rules (e.g. trust tasks from your own registry), you can
+add a `ruleData` section to your source with `trusted_task_rules`. See
+[ADR 0053](https://github.com/konflux-ci/architecture/blob/main/ADR/0053-trusted-task-model.md)
+for details on the trust model.
 
 **Integration tests** — reference it as `<your-namespace>/my-custom-policy` in the
 `POLICY_CONFIGURATION` parameter of your `IntegrationTestScenario`.

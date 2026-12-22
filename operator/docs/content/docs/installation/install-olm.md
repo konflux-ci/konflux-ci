@@ -1,7 +1,7 @@
 ---
 title: "Installing from OLM"
 linkTitle: "Installing from OLM"
-weight: 5
+weight: 6
 description: "Installing the Konflux Operator through the Operator Lifecycle Manager (OLM)."
 ---
 
@@ -35,7 +35,7 @@ Substitute the appropriate stream (e.g. `v0.2`) when a newer stream is available
   - Tekton (or OpenShift Pipelines when using OpenShift)
   - cert-manager
   - trust-manager
-  - Kyverno
+  - MutatingAdmissionPolicies (Kubernetes 1.36+; skipped if the API is unavailable)
   - Pipelines-as-Code
 
 {{< alert color="info" >}}
@@ -57,11 +57,11 @@ cd konflux-ci
 
 ```bash
 # Generic Kubernetes
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true ./deploy-deps.sh
+SKIP_SMEE=true ./deploy-deps.sh
 
 # OpenShift - use native operators instead of upstream ones
 USE_OPENSHIFT_PIPELINES=true USE_OPENSHIFT_CERTMANAGER=true \
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true \
+SKIP_TRUST_MANAGER=true SKIP_SMEE=true \
 ./deploy-deps.sh
 ```
 

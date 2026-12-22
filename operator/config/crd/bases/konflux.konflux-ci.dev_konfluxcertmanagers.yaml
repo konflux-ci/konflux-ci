@@ -47,6 +47,22 @@ spec:
                   Defaults to true if not specified.
                   The cluster-Issuer will be used for generating certificates for the Konflux components
                 type: boolean
+              distributeClusterCABundle:
+                description: |-
+                  DistributeClusterCABundle controls whether the operator applies the
+                  trust-manager Bundle that populates cluster-wide trusted-ca ConfigMaps.
+                  When nil, the effective default is platform-aware:
+                    - OpenShift: false (native per-namespace CA injection is used instead)
+                    - Non-OpenShift (Kind, upstream): true (trust-manager Bundle needed
+                      for Tekton git resolver and similar consumers)
+                  Set explicitly to override the platform detection.
+                  When distribution is disabled, this controller does not apply the Bundle.
+                  Orphan cleanup removes a trusted-ca Bundle owned by this controller.
+                  A Bundle it does not own is left in place, including one created earlier
+                  by the internal registry controller and one deployed by GitOps.
+                  On OpenShift, set this field to true for KonfluxCertManager to adopt and
+                  keep managing an existing Bundle.
+                type: boolean
             type: object
           status:
             description: KonfluxCertManagerStatus defines the observed state of KonfluxCertManager.

@@ -26,11 +26,83 @@ Authentication in Konflux works as follows:
 The `spec.ui.spec.dex.config` section controls which identity providers are available
 and how Dex is configured.
 
+## CLI and kubectl login
+
+The operator registers a public Dex OAuth client with id `cli` (no client secret)
+and configures oauth2-proxy to accept ID tokens with that audience. kubectl,
+kubelogin, and other OIDC CLIs can use this client.
+
+Point kubectl at the **UI proxy** Kubernetes API prefix, not the cluster API
+server:
+
+```
+https://<konflux-host>/api/k8s
+```
+
+The proxy validates the Dex ID token and impersonates that user (email) with
+the `system:authenticated` group only — identity-provider groups are not
+forwarded onto Kubernetes API or backend requests. You only see resources
+that identity can access. `kubectl oidc-login setup` also prints
+kube-apiserver `--oidc-*` flags and a `clusterrolebinding`; **ignore those**.
+They assume the API server is the OIDC client. Konflux authenticates at the
+proxy instead. `setup` only prints kubeconfig snippets — you still need to run
+`kubectl config set-credentials` / `set-cluster` yourself.
+
+Configure kubectl with [kubelogin](https://github.com/int128/kubelogin)
+(`kubectl oidc-login`) as an exec credential plugin. `set-credentials` does
+not log in; it records that kubectl should run `oidc-login get-token` when it
+needs a token. Login happens on the first `kubectl` call (or when the cached
+token expires).
+
+```bash
+kubectl config set-credentials oidc \
+  --exec-api-version=client.authentication.k8s.io/v1beta1 \
+  --exec-command=kubectl \
+  --exec-arg=oidc-login \
+  --exec-arg=get-token \
+  --exec-arg=--oidc-issuer-url=https://<konflux-host>/idp/ \
+  --exec-arg=--oidc-client-id=cli \
+  --exec-arg=--oidc-extra-scope=email \
+  --exec-arg=--oidc-extra-scope=profile \
+  --exec-arg=--oidc-extra-scope=groups \
+  --exec-arg=--oidc-extra-scope=offline_access
+# The groups scope is requested for future use; group-based RoleBindings are
+# not enforced through the proxy today (proxied auth uses the user plus
+# system:authenticated only).
+
+kubectl config set-cluster konflux-ui \
+  --server=https://<konflux-host>/api/k8s
+
+kubectl config set-context konflux-ui --cluster=konflux-ui --user=oidc
+kubectl --context=konflux-ui get ns
+```
+
+kubectl sends the Dex **ID token** as `Authorization: Bearer`. Opaque access
+tokens are not accepted by oauth2-proxy.
+
+To test Dex without kubeconfig, you can run `kubectl oidc-login get-token` with
+the same issuer, client id, and scopes; that is the command the exec plugin
+invokes.
+
+**Browser (default):** auth-code + PKCE. kubelogin opens a local browser and
+listens on ports 8000 or 18000 (`http://localhost` and `http://127.0.0.1`, with
+or without a trailing slash). Use this when kubectl and a browser run on the
+same machine.
+
+**Headless:** add `--exec-arg=--grant-type=device-code` to `set-credentials`.
+kubectl prints a URL; complete login on another device that has a browser.
+Requires [kubelogin v1.26 or later](https://github.com/int128/kubelogin/releases).
+The `cli` client already registers Dex's device callback (`/device/callback`).
+
 {{< alert color="warning" >}}
-The static-password configuration included in the default sample CR (and used in local
-Kind deployments) is intended for <strong>development and CI only</strong>. Remove
-<code>staticPasswords</code> and configure an OIDC connector before deploying to
-production.
+The static-password configuration in the Kind sample CRs
+(<code>konflux_v1alpha1_konflux.yaml</code>, <code>konflux-e2e.yaml</code>) is intended
+for <strong>development and CI only</strong>. Those demo users have a password that is
+published in this repository. Never apply those samples to a cluster reachable from the
+internet. On OpenShift use <code>konflux-openshift.yaml</code> (or
+<code>konflux-openshift-e2e.yaml</code> in Prow), which have no demo users;
+elsewhere, remove <code>staticPasswords</code>, set
+<code>enablePasswordDB: false</code>, and configure an OIDC connector.
 {{< /alert >}}
 
 ## GitHub OAuth
@@ -49,8 +121,9 @@ https://<your-konflux-hostname>/idp/callback
 ```
 
 Dex is not exposed at a separate hostname — it runs behind the Konflux proxy at the `/idp/`
-path of your Konflux UI URL. The operator derives this URL automatically from `ingress.host`
-(or the OpenShift default ingress domain if not explicitly set).
+path of your Konflux UI URL. The operator derives this URL automatically from `ingress.fqdn`
+(or `ingress.hostname` composed with the OpenShift ingress domain, or the OpenShift
+default ingress naming if neither is set).
 
 Once created, note the **Client ID** and generate a **Client Secret** — you will need both in the next step.
 
@@ -158,8 +231,8 @@ spec:
           configureLoginWithOpenShift: true
 ```
 
-When the operator detects OpenShift and this value is unset or `true`, it creates a
-`ServiceAccount` and `Secret` in the `konflux-ui` namespace and registers the
+When the operator detects OpenShift and this value is unset or `true`, it annotates the
+dex `ServiceAccount` for redirection in the `konflux-ui` namespace and registers the
 cluster's OAuth server as a Dex connector automatically - no additional secrets or
 connector configuration is required.
 
@@ -250,6 +323,76 @@ kubectl create secret generic ldap-bind \
 Refer to the [Dex LDAP connector documentation](https://dexidp.io/docs/connectors/ldap/)
 for the complete reference.
 
+## Group Support
+
+Identity providers can return group memberships, and Dex still includes them
+in the ID token when the `groups` scope is requested. The Konflux proxy does
+**not** forward those groups onto Kubernetes API or backend requests.
+Proxied authorization uses the authenticated user plus `system:authenticated`
+only. That group ceiling is a blast-radius control on the proxy service
+account. It is independent of
+[constrained impersonation](https://kubernetes.io/docs/reference/access-authn-authz/user-impersonation/#constrained-impersonation),
+which limits which actions an impersonator may perform while impersonating a
+given identity and does not put identity-provider groups on proxy traffic.
+
+RoleBindings whose subject is an identity-provider Group therefore do not
+grant access through the UI, kubectl-via-proxy, WebSocket, namespace-lister,
+or in-cluster backends. Bind individual Users for access that must work
+through the proxy.
+
+### How It Works
+
+1. The identity provider (GitHub orgs/teams, LDAP groups, OIDC groups claim, etc.)
+   returns the user's group memberships to Dex.
+2. Dex includes the groups in the ID token when the `groups` scope is requested.
+3. oauth2-proxy may expose groups on `X-Auth-Request-Groups` during
+   `forward_auth`; the proxy does not copy that header onto upstream requests.
+4. The proxy sets `Impersonate-User` from the email and
+   `Impersonate-Group: system:authenticated` only (or `X-User` /
+   `X-Group: system:authenticated` for namespace-lister).
+
+### Enabling Groups
+
+The proxy still requests the `groups` scope from Dex so group claims remain
+available in the ID token if a future change starts applying them under a
+tighter impersonation model. For most connectors (GitHub, LDAP, OIDC),
+groups are returned as long as the connector is configured to fetch them.
+
+For **GitHub**, teams within configured orgs are returned as groups automatically
+when `orgs` are specified in the connector config.
+
+For **LDAP**, configure a `groupSearch` section in the connector (see the
+[LDAP Connector](#ldap-connector) section above).
+
+For **OIDC**, ensure your identity provider includes a `groups` claim in the
+ID token and that Dex is configured to request it (most OIDC connectors do this
+by default).
+
+For **static passwords** (local development), groups can be set directly on
+each user entry (requires Dex v2.45.0+):
+
+```yaml
+        config:
+          staticPasswords:
+            - email: user1@konflux.dev
+              hash: "..."
+              username: user1
+              userID: "..."
+              groups:
+                - team-alpha
+                - team-beta
+```
+
+### Limitations
+
+- **Identity-provider groups are not applied on proxy requests.** Proxied
+  requests are authorized as the user plus `system:authenticated` only.
+  Bind Users — not IdP Groups — for access through the proxy.
+- **Group claims in the ID token do not affect proxied RBAC.** Memberships
+  stay in the token until the next login, but the proxy does not forward
+  them onto Kubernetes API or backend requests, so a re-login refreshes
+  the token without changing proxied authorization.
+
 ## Static Passwords (Local Development Only)
 
 For local development and CI testing, Dex supports a built-in password database. Enable
@@ -270,8 +413,14 @@ it with `enablePasswordDB: true` and define users in `staticPasswords`:
 {{< alert color="warning" >}}
 Static passwords are stored as bcrypt hashes in the Konflux CR, but the CR itself is
 visible to anyone with read access to the cluster. <strong>Never use this configuration
-in production.</strong> Use an OIDC connector instead.
+in production.</strong> Use an OIDC connector instead. The hash shown above is the one
+used by the Kind samples and corresponds to a password published in this repository, so
+it grants access to anyone who finds the cluster.
 {{< /alert >}}
+
+Static passwords only take effect while the password database is enabled. If
+`enablePasswordDB` is `false`, or it is unset and at least one connector is configured,
+the operator omits `staticPasswords` from the rendered Dex configuration entirely.
 
 ## Combining Multiple Connectors
 

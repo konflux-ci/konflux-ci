@@ -1,18 +1,16 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-- https://github.com/konflux-ci/integration-service/config/default?ref=bac20dc3f1f7d5ee89f5ad24a7ad599762f77d5c
-- https://github.com/konflux-ci/integration-service/config/snapshotgc?ref=bac20dc3f1f7d5ee89f5ad24a7ad599762f77d5c
+- https://github.com/konflux-ci/integration-service/config/default?ref=c95a321911cd3a2d6818c7bb2994b266f1b5a660
+- https://github.com/konflux-ci/integration-service/config/snapshotgc?ref=c95a321911cd3a2d6818c7bb2994b266f1b5a660
 - konflux-integration-runner.yaml
-- kyverno-background-controller-binding.yaml
-- bootstrap-namespace.yaml
 
 namespace: integration-service
 
 images:
 - name: quay.io/konflux-ci/integration-service
   newName: quay.io/konflux-ci/integration-service
-  newTag: bac20dc3f1f7d5ee89f5ad24a7ad599762f77d5c
+  newTag: c95a321911cd3a2d6818c7bb2994b266f1b5a660
 
 patches:
   - target:
@@ -51,9 +49,3 @@ patches:
       kind: ClusterRole
       name: integration-service-prometheus-viewer-role
     path: remove-prometheus-viewer-cluster-role.yaml
-  - target:
-      group: batch
-      version: v1
-      kind: CronJob
-      name: integration-service-snapshot-garbage-collector
-    path: snapshot-gc-resource-patch.yaml

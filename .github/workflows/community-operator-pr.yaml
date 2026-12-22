@@ -22,24 +22,29 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'release'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: Determine release tag
         id: release
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG_FROM_EVENT: ${{ github.event.release.tag_name }}
+          RELEASE_TAG_FROM_INPUT: ${{ inputs.release_tag }}
         run: |
-          if [ "${{ github.event_name }}" == "release" ]; then
-            RELEASE_TAG="${{ github.event.release.tag_name }}"
+          if [ "${EVENT_NAME}" == "release" ]; then
+            RELEASE_TAG="${RELEASE_TAG_FROM_EVENT}"
           else
-            RELEASE_TAG="${{ inputs.release_tag }}"
+            RELEASE_TAG="${RELEASE_TAG_FROM_INPUT}"
           fi
-          echo "tag=${RELEASE_TAG}" >> $GITHUB_OUTPUT
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "Using release tag: ${RELEASE_TAG}"
 
       - name: Create Community Operator PR
         env:
           GITHUB_TOKEN: ${{ secrets.KONFLUX_CI_BOT_PAT }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
-          .github/scripts/create-community-operator-pr.sh "${{ steps.release.outputs.tag }}" --draft
+          .github/scripts/create-community-operator-pr.sh "${RELEASE_TAG}" --draft
 
       - name: Create issue on failure
         if: failure()

@@ -18,138 +18,66 @@ package internalregistry
 
 import (
 	"context"
-	"fmt"
-	"time"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
-	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
+	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 )
 
+const internalRegistryNamespace = "kind-registry"
+
 var _ = Describe("KonfluxInternalRegistry Controller", func() {
-	Context("When reconciling a resource", func() {
-		ctx := context.Background()
+	Context("When reconciling a resource", Ordered, func() {
+		BeforeAll(func() {
+			Expect(k8sClient.Create(ctx, &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			})).To(Succeed())
 
-		typeNamespacedName := types.NamespacedName{
-			Name: CRName,
-		}
-
-		var reconciler *KonfluxInternalRegistryReconciler
-
-		BeforeEach(func() {
-			// Ensure cleanup of any existing resource from previous test runs
-			resource := &konfluxv1alpha1.KonfluxInternalRegistry{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			if err == nil {
-				By("Cleanup existing resource from previous test")
-				Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-
-				// Wait for the resource to be fully deleted
-				Eventually(func() bool {
-					err := k8sClient.Get(ctx, typeNamespacedName, &konfluxv1alpha1.KonfluxInternalRegistry{})
-					return errors.IsNotFound(err)
-				}, 10*time.Second, 250*time.Millisecond).Should(BeTrue(), "Resource should be deleted before test starts")
-			}
-
-			reconciler = &KonfluxInternalRegistryReconciler{
-				Client:      k8sClient,
-				Scheme:      k8sClient.Scheme(),
-				ObjectStore: objectStore,
-			}
+			// Wait for Deployment existence as proof of successful reconciliation.
+			// Ready=True is not achievable in envtest (no kubelet → pods never start).
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      "registry",
+					Namespace: internalRegistryNamespace,
+				}, dep)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		AfterEach(func() {
-			// Cleanup the resource instance
-			resource := &konfluxv1alpha1.KonfluxInternalRegistry{}
-			err := k8sClient.Get(ctx, typeNamespacedName, resource)
-			if err == nil {
-				By("Cleanup the specific resource instance KonfluxInternalRegistry")
-				Expect(k8sClient.Delete(ctx, resource)).To(Succeed())
-
-				// Wait for the resource to be fully deleted
-				Eventually(func() bool {
-					err := k8sClient.Get(ctx, typeNamespacedName, &konfluxv1alpha1.KonfluxInternalRegistry{})
-					return errors.IsNotFound(err)
-				}, 10*time.Second, 250*time.Millisecond).Should(BeTrue(), "Resource should be deleted")
-			}
+		AfterAll(func() {
+			testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxInternalRegistry{ObjectMeta: metav1.ObjectMeta{Name: CRName}})
 		})
 
 		It("should successfully reconcile the resource", func() {
-			By("creating the custom resource")
-			resource := &konfluxv1alpha1.KonfluxInternalRegistry{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: CRName,
-				},
-				Spec: konfluxv1alpha1.KonfluxInternalRegistrySpec{},
-			}
-			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-
-			By("Reconciling the created resource")
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Verifying the status condition exists")
-			updatedResource := &konfluxv1alpha1.KonfluxInternalRegistry{}
-			Expect(k8sClient.Get(ctx, typeNamespacedName, updatedResource)).To(Succeed())
-
-			// Check for Ready condition - in test environment deployments may not be ready
-			// because Certificate CRD is not installed, so we just verify the condition exists
-			conditions := updatedResource.Status.Conditions
-			Expect(conditions).NotTo(BeEmpty())
-
-			var readyCondition *metav1.Condition
-			for i := range conditions {
-				if conditions[i].Type == condition.TypeReady {
-					readyCondition = &conditions[i]
-					break
-				}
-			}
-			Expect(readyCondition).NotTo(BeNil(), "Ready condition should be present")
-			// In test environment, deployment may not be ready due to missing Certificate Secret
-			// We verify reconcile completed without error, condition is set
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxInternalRegistry{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				g.Expect(updated.Status.Conditions).NotTo(BeEmpty())
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil(), "Ready condition should be present")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
 		It("should set ownership labels on applied resources", func() {
-			By("creating the custom resource")
-			resource := &konfluxv1alpha1.KonfluxInternalRegistry{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: CRName,
-				},
-				Spec: konfluxv1alpha1.KonfluxInternalRegistrySpec{},
-			}
-			Expect(k8sClient.Create(ctx, resource)).To(Succeed())
-
-			By("Reconciling the created resource")
-			_, err := reconciler.Reconcile(ctx, reconcile.Request{
-				NamespacedName: typeNamespacedName,
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			By("Verifying ownership labels are set on the namespace")
 			namespace := &corev1.Namespace{}
-			Eventually(func() error {
-				return k8sClient.Get(ctx, types.NamespacedName{Name: "kind-registry"}, namespace)
-			}, 10*time.Second, 250*time.Millisecond).Should(Succeed())
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: internalRegistryNamespace}, namespace)).To(Succeed())
 
 			labels := namespace.GetLabels()
 			Expect(labels).NotTo(BeNil())
 			Expect(labels[constant.KonfluxOwnerLabel]).To(Equal(CRName))
 			Expect(labels[constant.KonfluxComponentLabel]).To(Equal("registry"))
 
-			By("Verifying owner reference is set on the namespace")
 			ownerRefs := namespace.GetOwnerReferences()
 			Expect(ownerRefs).NotTo(BeEmpty())
 			found := false
@@ -165,28 +93,393 @@ var _ = Describe("KonfluxInternalRegistry Controller", func() {
 		})
 	})
 
-	Context("tracking.IsNoKindMatchError helper function", func() {
-		It("should correctly identify NoKindMatchError", func() {
-			noKindErr := &meta.NoKindMatchError{
-				GroupKind: schema.GroupKind{Group: "cert-manager.io", Kind: "Certificate"},
+	Context("Self-healing", func() {
+		It("recreates Deployment when deleted", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
 			}
-			Expect(tracking.IsNoKindMatchError(noKindErr)).To(BeTrue())
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
 
-			otherErr := fmt.Errorf("some other error")
-			Expect(tracking.IsNoKindMatchError(otherErr)).To(BeFalse())
+			deploymentNN := types.NamespacedName{
+				Name:      "registry",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Deployment creation")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, deploymentNN, &appsv1.Deployment{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("deleting the Deployment")
+			Expect(k8sClient.Delete(ctx, &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: deploymentNN.Name, Namespace: deploymentNN.Namespace},
+			})).To(Succeed())
+
+			By("verifying the Deployment is recreated with correct spec")
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, deploymentNN, dep)).To(Succeed())
+				g.Expect(dep.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+				container := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, "registry")
+				g.Expect(container).NotTo(BeNil(), "registry container should exist")
+				g.Expect(container.Image).NotTo(BeEmpty(), "container image should be set")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("should return false for wrapped errors that are not NoKindMatchError", func() {
-			wrappedErr := fmt.Errorf("wrapped: %w", fmt.Errorf("inner error"))
-			Expect(tracking.IsNoKindMatchError(wrappedErr)).To(BeFalse())
+		It("recreates ConfigMap when deleted", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			cmNN := types.NamespacedName{
+				Name:      "zot-config",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial ConfigMap creation")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, cmNN, &corev1.ConfigMap{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("deleting the ConfigMap")
+			Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: cmNN.Name, Namespace: cmNN.Namespace},
+			})).To(Succeed())
+
+			By("verifying the ConfigMap is recreated with ownership labels")
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+				g.Expect(cm.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("should return true for wrapped NoKindMatchError", func() {
-			noKindErr := &meta.NoKindMatchError{
-				GroupKind: schema.GroupKind{Group: "trust.cert-manager.io", Kind: "Bundle"},
+		It("recreates Service when deleted", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
 			}
-			wrappedErr := fmt.Errorf("failed to list resources: %w", noKindErr)
-			Expect(tracking.IsNoKindMatchError(wrappedErr)).To(BeTrue())
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			svcNN := types.NamespacedName{
+				Name:      "registry-service",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Service creation")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, svcNN, &corev1.Service{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("deleting the Service")
+			Expect(k8sClient.Delete(ctx, &corev1.Service{
+				ObjectMeta: metav1.ObjectMeta{Name: svcNN.Name, Namespace: svcNN.Namespace},
+			})).To(Succeed())
+
+			By("verifying the Service is recreated with ownership labels")
+			Eventually(func(g Gomega) {
+				svc := &corev1.Service{}
+				g.Expect(k8sClient.Get(ctx, svcNN, svc)).To(Succeed())
+				g.Expect(svc.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("recreates Secret when deleted", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			secretNN := types.NamespacedName{
+				Name:      HtpasswdSecretName,
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Secret creation")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, secretNN, &corev1.Secret{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("deleting the Secret")
+			Expect(k8sClient.Delete(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: secretNN.Name, Namespace: secretNN.Namespace},
+			})).To(Succeed())
+
+			By("verifying the Secret is recreated with ownership labels")
+			Eventually(func(g Gomega) {
+				secret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
+				g.Expect(secret.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("recreates Certificate when deleted", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			certNN := types.NamespacedName{
+				Name:      "registry-cert",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Certificate creation")
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, certNN, &certmanagerv1.Certificate{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("deleting the Certificate")
+			Expect(k8sClient.Delete(ctx, &certmanagerv1.Certificate{
+				ObjectMeta: metav1.ObjectMeta{Name: certNN.Name, Namespace: certNN.Namespace},
+			})).To(Succeed())
+
+			By("verifying the Certificate is recreated with ownership labels")
+			Eventually(func(g Gomega) {
+				cert := &certmanagerv1.Certificate{}
+				g.Expect(k8sClient.Get(ctx, certNN, cert)).To(Succeed())
+				g.Expect(cert.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+	})
+
+	Context("Drift correction", func() {
+		It("restores Deployment image when modified", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			deploymentNN := types.NamespacedName{
+				Name:      "registry",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Deployment creation")
+			var originalImage string
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, deploymentNN, dep)).To(Succeed())
+				container := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, "registry")
+				g.Expect(container).NotTo(BeNil())
+				originalImage = container.Image
+				g.Expect(originalImage).NotTo(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("modifying the Deployment image")
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, deploymentNN, dep)).To(Succeed())
+				container := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, "registry")
+				g.Expect(container).NotTo(BeNil())
+				container.Image = "tampered-image:latest"
+				g.Expect(k8sClient.Update(ctx, dep)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Deployment image is restored")
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, deploymentNN, dep)).To(Succeed())
+				container := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, "registry")
+				g.Expect(container).NotTo(BeNil())
+				g.Expect(container.Image).To(Equal(originalImage))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("restores ConfigMap data when modified", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			cmNN := types.NamespacedName{
+				Name:      "zot-config",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial ConfigMap creation")
+			var originalData map[string]string
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+				g.Expect(cm.Data).NotTo(BeEmpty())
+				originalData = cm.Data
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("modifying the ConfigMap data")
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+				cm.Data = map[string]string{"config.json": "tampered"}
+				g.Expect(k8sClient.Update(ctx, cm)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the ConfigMap data is restored")
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+				g.Expect(cm.Data).To(Equal(originalData))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("restores Service spec when modified", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			svcNN := types.NamespacedName{
+				Name:      "registry-service",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Service creation")
+			var originalTargetPort int32
+			Eventually(func(g Gomega) {
+				svc := &corev1.Service{}
+				g.Expect(k8sClient.Get(ctx, svcNN, svc)).To(Succeed())
+				g.Expect(svc.Spec.Ports).NotTo(BeEmpty())
+				originalTargetPort = svc.Spec.Ports[0].TargetPort.IntVal
+				g.Expect(originalTargetPort).NotTo(BeZero())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("modifying the Service target port")
+			Eventually(func(g Gomega) {
+				svc := &corev1.Service{}
+				g.Expect(k8sClient.Get(ctx, svcNN, svc)).To(Succeed())
+				svc.Spec.Ports[0].TargetPort.IntVal = 9999
+				g.Expect(k8sClient.Update(ctx, svc)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Service target port is restored")
+			Eventually(func(g Gomega) {
+				svc := &corev1.Service{}
+				g.Expect(k8sClient.Get(ctx, svcNN, svc)).To(Succeed())
+				g.Expect(svc.Spec.Ports).NotTo(BeEmpty())
+				g.Expect(svc.Spec.Ports[0].TargetPort.IntVal).To(Equal(originalTargetPort))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("restores Certificate spec when modified", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			certNN := types.NamespacedName{
+				Name:      "registry-cert",
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Certificate creation")
+			var originalDNSNames []string
+			Eventually(func(g Gomega) {
+				cert := &certmanagerv1.Certificate{}
+				g.Expect(k8sClient.Get(ctx, certNN, cert)).To(Succeed())
+				g.Expect(cert.Spec.DNSNames).NotTo(BeEmpty())
+				originalDNSNames = cert.Spec.DNSNames
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("modifying the Certificate DNS names")
+			Eventually(func(g Gomega) {
+				cert := &certmanagerv1.Certificate{}
+				g.Expect(k8sClient.Get(ctx, certNN, cert)).To(Succeed())
+				cert.Spec.DNSNames = []string{"tampered.example.com"}
+				g.Expect(k8sClient.Update(ctx, cert)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Certificate DNS names are restored")
+			Eventually(func(g Gomega) {
+				cert := &certmanagerv1.Certificate{}
+				g.Expect(k8sClient.Get(ctx, certNN, cert)).To(Succeed())
+				g.Expect(cert.Spec.DNSNames).To(Equal(originalDNSNames))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("rotates credentials when htpasswd is cleared", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			secretNN := types.NamespacedName{
+				Name:      HtpasswdSecretName,
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Secret creation")
+			var originalData []byte
+			Eventually(func(g Gomega) {
+				secret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
+				g.Expect(secret.Data).To(HaveKey("htpasswd"))
+				originalData = secret.Data["htpasswd"]
+				g.Expect(originalData).NotTo(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("clearing the Secret data to trigger credential rotation")
+			Eventually(func(g Gomega) {
+				secret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
+				secret.Data["htpasswd"] = []byte{}
+				g.Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Secret data is repopulated")
+			Eventually(func(g Gomega) {
+				secret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
+				g.Expect(secret.Data).To(HaveKey("htpasswd"))
+				g.Expect(secret.Data["htpasswd"]).NotTo(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("restores Namespace labels when stripped", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			nsNN := types.NamespacedName{
+				Name: internalRegistryNamespace,
+			}
+
+			By("waiting for initial Namespace creation with ownership labels")
+			Eventually(func(g Gomega) {
+				ns := &corev1.Namespace{}
+				g.Expect(k8sClient.Get(ctx, nsNN, ns)).To(Succeed())
+				g.Expect(ns.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("stripping ownership labels from the Namespace")
+			Eventually(func(g Gomega) {
+				ns := &corev1.Namespace{}
+				g.Expect(k8sClient.Get(ctx, nsNN, ns)).To(Succeed())
+				delete(ns.Labels, constant.KonfluxOwnerLabel)
+				delete(ns.Labels, constant.KonfluxComponentLabel)
+				g.Expect(k8sClient.Update(ctx, ns)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Namespace labels are restored")
+			Eventually(func(g Gomega) {
+				ns := &corev1.Namespace{}
+				g.Expect(k8sClient.Get(ctx, nsNN, ns)).To(Succeed())
+				g.Expect(ns.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
+				g.Expect(ns.Labels).To(HaveKey(constant.KonfluxComponentLabel))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
+
 })

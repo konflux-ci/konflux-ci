@@ -19,34 +19,16 @@ Each `operator/upstream-kustomizations/<component>/core/kustomization.yaml` pins
 | integration | `konflux-ci/integration-service` |
 | release | `konflux-ci/release-service` |
 | image-controller | `konflux-ci/image-controller` |
-| application-api | `redhat-appstudio/application-api` |
+| application-api | `konflux-ci/application-api` |
 | enterprise-contract | `conforma/crds` |
 
 Other components (cli, ui, registry, namespace-lister, etc.) have local-only configs or different structures.
 
 ## Update Methods
 
-### Automated (daily)
+### Automated
 
-`.github/workflows/update-upstream-manifests.yaml` runs at 2:00 UTC.
-
-Renovate also proposes ref/tag bumps via `renovate.json`.
-
-### Single Component (local)
-
-Requires: `gh` CLI authenticated, `kustomize`
-
-```bash
-./operator/pkg/manifests/process-component.sh build-service "$(pwd)"
-```
-
-In local mode: updates refs, rebuilds manifests, reports changes.
-
-### All Components
-
-```bash
-./operator/pkg/manifests/process-all-components.sh "$(pwd)"
-```
+Renovate proposes ref/tag bumps via `renovate.json`. MintMaker/Renovate pin-only PRs may spawn a manifest companion PR — see [companion-pr-review](../companion-pr-review/SKILL.md) for review/skip rules (agents); see `CONTRIBUTING.md` for maintainer merge guidance.
 
 ### Manual
 
@@ -64,9 +46,26 @@ In local mode: updates refs, rebuilds manifests, reports changes.
 
 | Script | Purpose |
 |--------|---------|
-| `operator/pkg/manifests/update-upstream-refs.sh` | Resolves latest SHA |
-| `operator/pkg/manifests/process-component.sh` | Single component update |
-| `operator/pkg/manifests/process-all-components.sh` | All components |
+| `operator/pkg/manifests/rebuild-upstream-manifests.sh` | Rebuilds all embedded manifests and envtest CRDs |
+
+## Regenerating Manifests After Source Changes
+
+Files under `operator/upstream-kustomizations/<component>/` are **source inputs** to `kustomize build`. The rendered output lives at `operator/pkg/manifests/<component>/manifests.yaml`. After modifying any file in the `upstream-kustomizations/` tree (scripts, patches, `kustomization.yaml`, etc.) you **must** regenerate the corresponding rendered manifests before committing.
+
+**Rebuild a single component** (same command as the Manual method above):
+
+```bash
+kustomize build operator/upstream-kustomizations/<component> \
+  > operator/pkg/manifests/<component>/manifests.yaml
+```
+
+**Rebuild all components** (when changes span multiple components):
+
+```bash
+./operator/pkg/manifests/rebuild-upstream-manifests.sh "$(pwd)"
+```
+
+The CI check **`verify-manifests-in-sync`** will fail if rendered manifests are out of sync with their source kustomizations.
 
 ## Note: Pipeline Bundles
 

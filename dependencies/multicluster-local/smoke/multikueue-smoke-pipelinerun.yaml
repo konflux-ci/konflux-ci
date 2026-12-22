@@ -1,0 +1,77 @@
+# Long-running MultiKueue smoke PipelineRun for local Kind hub+spoke.
+# Apply on the HUB only via the sibling kustomization (pins the step image):
+#
+#   kustomize build dependencies/multicluster-local/smoke \
+#     | kubectl --context kind-konflux-hub create -f -
+#
+# Watch assignment (hub):
+#   kubectl --context kind-konflux-hub -n multikueue-smoke get pipelineruns,workloads -w
+#   kubectl --context kind-konflux-hub -n multikueue-smoke get workload \
+#     -o jsonpath='{range .items[*]}{.metadata.name}{" -> "}{.status.admissionChecks[*].message}{"\n"}{end}'
+#
+# Confirm pods run on a spoke (not hub):
+#   kubectl --context kind-konflux-spoke-1 -n multikueue-smoke get pods,pipelineruns
+#   kubectl --context kind-konflux-spoke-2 -n multikueue-smoke get pods,pipelineruns
+#   kubectl --context kind-konflux-hub -n multikueue-smoke get pods
+#
+# Logs (from the spoke that has the pod):
+#   kubectl --context kind-konflux-spoke-N -n multikueue-smoke logs -l tekton.dev/pipelineRun --all-containers -f
+---
+apiVersion: tekton.dev/v1
+kind: PipelineRun
+metadata:
+  # Fixed name so kustomize can load the resource; Go smoke clears Name and
+  # sets generateName before Create. Manual re-runs: delete the PR first.
+  name: multikueue-smoke
+  namespace: multikueue-smoke
+  labels:
+    kueue.x-k8s.io/queue-name: pipelines-queue
+spec:
+  # Leave managedBy unset so hub admission (MultiKueue / tekton-kueue) must set
+  # spec.managedBy: kueue.x-k8s.io/multikueue. The Go smoke asserts that.
+  timeouts:
+    pipeline: "15m"
+  params:
+    - name: sleep-seconds
+      value: "300"
+  pipelineSpec:
+    params:
+      - name: sleep-seconds
+        type: string
+        default: "300"
+    tasks:
+      - name: long-sleep
+        params:
+          - name: sleep-seconds
+            value: $(params.sleep-seconds)
+        taskSpec:
+          params:
+            - name: sleep-seconds
+              type: string
+          steps:
+            - name: sleep
+              image: registry.access.redhat.com/ubi10/ubi-minimal
+              env:
+                - name: POD_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.name
+                - name: POD_NAMESPACE
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.namespace
+                - name: NODE_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: spec.nodeName
+              script: |
+                #!/bin/sh
+                set -eu
+                echo "=== MultiKueue smoke step ==="
+                echo "pod=${POD_NAME}"
+                echo "namespace=${POD_NAMESPACE}"
+                echo "node=${NODE_NAME}"
+                echo "hostname=$(hostname)"
+                echo "sleeping $(params.sleep-seconds)s (watch which spoke has this pod)..."
+                sleep "$(params.sleep-seconds)"
+                echo "done"

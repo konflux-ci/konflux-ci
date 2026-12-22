@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 )
 
 var testOwnerRef = metav1.OwnerReference{
@@ -405,4 +406,124 @@ func TestKonfluxUIIngressStatusChangedPredicate_GenericFunc(t *testing.T) {
 
 	result := KonfluxUIIngressStatusChangedPredicate.GenericFunc(e)
 	g.Expect(result).To(gomega.BeTrue())
+}
+
+func TestIgnoreStatusUpdatesPredicate_NonUpdateFuncs(t *testing.T) {
+	g := gomega.NewWithT(t)
+	g.Expect(IgnoreStatusUpdatesPredicate.CreateFunc(event.CreateEvent{})).To(gomega.BeTrue())
+	g.Expect(IgnoreStatusUpdatesPredicate.DeleteFunc(event.DeleteEvent{})).To(gomega.BeTrue())
+	g.Expect(IgnoreStatusUpdatesPredicate.GenericFunc(event.GenericEvent{})).To(gomega.BeTrue())
+}
+
+func TestDeploymentReadinessPredicate_ReadinessChange(t *testing.T) {
+	g := gomega.NewWithT(t)
+	e := event.UpdateEvent{
+		ObjectOld: &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 1},
+			Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+		ObjectNew: &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 1},
+			Status:     appsv1.DeploymentStatus{ReadyReplicas: 2},
+		},
+	}
+	g.Expect(DeploymentReadinessPredicate.UpdateFunc(e)).To(gomega.BeTrue())
+}
+
+func TestDeploymentReadinessPredicate_NonDeploymentObjects(t *testing.T) {
+	g := gomega.NewWithT(t)
+	e := event.UpdateEvent{
+		ObjectOld: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+		ObjectNew: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+	}
+	g.Expect(DeploymentReadinessPredicate.UpdateFunc(e)).To(gomega.BeTrue())
+}
+
+func TestDeploymentReadinessPredicate_NonUpdateFuncs(t *testing.T) {
+	g := gomega.NewWithT(t)
+	g.Expect(DeploymentReadinessPredicate.CreateFunc(event.CreateEvent{})).To(gomega.BeTrue())
+	g.Expect(DeploymentReadinessPredicate.DeleteFunc(event.DeleteEvent{})).To(gomega.BeTrue())
+	g.Expect(DeploymentReadinessPredicate.GenericFunc(event.GenericEvent{})).To(gomega.BeTrue())
+}
+
+func TestPrometheusScrapeTokenSecretPredicate(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	g.Expect(PrometheusScrapeTokenSecretPredicate.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "other"}},
+	})).To(gomega.BeFalse())
+	g.Expect(PrometheusScrapeTokenSecretPredicate.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.ScrapeTokenSecretName,
+			Namespace: "build-service",
+		}},
+	})).To(gomega.BeTrue())
+	g.Expect(PrometheusScrapeTokenSecretPredicate.Delete(event.DeleteEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.ScrapeTokenSecretName,
+			Namespace: "build-service",
+		}},
+	})).To(gomega.BeTrue())
+}
+
+func TestMetricsTLSSecretPredicate(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	g.Expect(MetricsTLSSecretPredicate.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.ScrapeTokenSecretName,
+			Namespace: "build-service",
+		}},
+	})).To(gomega.BeFalse())
+	g.Expect(MetricsTLSSecretPredicate.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.MetricsCASecretName,
+			Namespace: "build-service",
+		}},
+	})).To(gomega.BeTrue())
+	g.Expect(MetricsTLSSecretPredicate.Update(event.UpdateEvent{
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.MetricsServerCertSecretName,
+			Namespace: "image-controller",
+		}},
+	})).To(gomega.BeTrue())
+}
+
+func TestMetricsTLSSecretNamedPredicate(t *testing.T) {
+	g := gomega.NewWithT(t)
+	const custom = "operand-tls"
+	pred := MetricsTLSSecretNamedPredicate(custom)
+
+	g.Expect(pred.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.MetricsServerCertSecretName,
+			Namespace: "operand-ns",
+		}},
+	})).To(gomega.BeFalse())
+	g.Expect(pred.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      custom,
+			Namespace: "operand-ns",
+		}},
+	})).To(gomega.BeTrue())
+	g.Expect(pred.Update(event.UpdateEvent{
+		ObjectNew: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      custom,
+			Namespace: "operand-ns",
+		}},
+	})).To(gomega.BeTrue())
+
+	defaultPred := MetricsTLSSecretNamedPredicate("")
+	g.Expect(defaultPred.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      kubernetes.MetricsServerCertSecretName,
+			Namespace: "operand-ns",
+		}},
+	})).To(gomega.BeTrue())
+	g.Expect(defaultPred.Create(event.CreateEvent{
+		Object: &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+			Name:      custom,
+			Namespace: "operand-ns",
+		}},
+	})).To(gomega.BeFalse(), "empty config name must not watch custom secrets")
 }

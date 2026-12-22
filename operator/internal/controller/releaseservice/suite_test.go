@@ -48,5 +48,7 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
-	testutil.TeardownTestEnv(testEnv)
+	if testEnv != nil {
+		testutil.TeardownTestEnv(testEnv)
+	}
 })

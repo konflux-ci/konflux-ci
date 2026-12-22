@@ -1,7 +1,7 @@
 ---
 title: "Installing on OpenShift"
 linkTitle: "Installing on OpenShift"
-weight: 2
+weight: 3
 description: "Deploying Konflux on an existing OpenShift cluster using the automated deployment script."
 ---
 
@@ -26,10 +26,29 @@ This is not the only way to install Konflux on OpenShift. You can also use:
 | `oc` or [kubectl](https://kubernetes.io/docs/tasks/tools/) | v1.31.4 |
 | [git](https://git-scm.com/) | v2.46 |
 | [make](https://www.gnu.org/software/make/) | — |
-| [Go](https://go.dev/) | v1.25.0 |
+| [Go](https://go.dev/) | v1.26.0 |
 | [openssl](https://www.openssl.org/) | v3.0.13 |
 
-- `cluster-admin` permissions
+- `cluster-admin` permissions on the target OpenShift cluster.
+- **GitHub App (Required for Build Pipelines)**: Konflux uses a GitHub App with [Pipelines-as-Code](https://pipelinesascode.com/) to receive webhook events, trigger build pipelines on pull requests, and report status back to GitHub.
+  - Follow the [GitHub Application Secrets]({{< relref "github-secrets" >}}) guide to create your GitHub App.
+  - Export your GitHub App credentials before running the deployment script. The script validates these credentials before starting and deploys the integration secrets into the cluster.
+
+### Understanding Smee Webhook Proxy
+
+{{< alert color="warning" >}}
+The script skips the Smee webhook proxy unless <code>SMEE_CHANNEL</code> is provided. For GitHub
+to deliver webhook events (triggering build pipelines on pull requests), your cluster
+must be reachable from the internet, or you must configure Smee as described below and in
+<a href="{{< relref "github-secrets" >}}">GitHub Application Secrets</a>.
+{{< /alert >}}
+
+Smee is an open-source webhook payload delivery service that forwards GitHub webhook events to a client running inside your cluster.
+
+The deployment script skips the Smee webhook proxy by default (`SKIP_SMEE=true`). Smee is unnecessary when your OpenShift cluster has a publicly accessible router or ingress that GitHub can reach directly.
+
+If your cluster is private, behind a corporate firewall, or lacks public ingress, configure a Smee channel URL using `SMEE_CHANNEL="https://smee.io/<channel-id>"` so webhook events can reach your cluster.
+
 
 ## Setup
 
@@ -40,12 +59,19 @@ git clone https://github.com/konflux-ci/konflux-ci.git
 cd konflux-ci
 ```
 
-2. Run the deployment script:
+To customise the operator image or Konflux CR before running, see [Script configuration](#script-configuration).
+
+2. Export your GitHub App credentials and run the deployment script:
 
 ```bash
+export GITHUB_APP_ID="<your-github-app-id>"
+export WEBHOOK_SECRET="<your-webhook-secret>"
+export GITHUB_PRIVATE_KEY_PATH="/path/to/your-private-key.pem"
+# Optional: If your cluster lacks public ingress, provide your Smee channel URL:
+# export SMEE_CHANNEL="https://smee.io/<channel-id>"
+
 ./deploy-konflux-on-ocp.sh
 ```
-To customise the operator image or Konflux CR before running, see [Script configuration](#script-configuration).
 
 The script performs all of the following automatically:
 
@@ -53,7 +79,8 @@ The script performs all of the following automatically:
 - Installs the Konflux CRDs
 - Deploys the Konflux Operator into the `konflux-operator` namespace
 - Waits for the Operator to be ready
-- Applies the default Konflux CR and waits for all components to reach `Ready`
+- Applies the OpenShift Konflux CR and waits for all components to reach `Ready`
+- Deploys GitHub integration secrets
 
 ## What gets deployed
 
@@ -63,8 +90,7 @@ The script performs all of the following automatically:
 |-----------|---------|
 | OpenShift Pipelines | Installed via OLM (Red Hat's productized Tekton) |
 | cert-manager | Installed via the Red Hat cert-manager OLM operator |
-| trust-manager | Deployed into the `cert-manager` namespace |
-| Kyverno | Policy engine for namespace and RBAC automation |
+| MutatingAdmissionPolicies | CI/local: reduce Tekton TaskRun pod requests when the API is available (Kubernetes 1.36+) |
 | Pipelines-as-Code | GitHub-triggered pipeline automation |
 | Tekton Chains RBAC | RBAC for supply-chain signing using OpenShift namespaces |
 
@@ -72,17 +98,9 @@ The following components are not deployed by `deploy-deps.sh` in this configurat
 
 | Skipped | Reason |
 |---------|--------|
-| Dex | Managed by the Konflux Operator as part of the Konflux CR reconciliation |
+| trust-manager | Not needed — OpenShift has native CA bundle injection via `config.openshift.io/inject-trusted-cabundle` |
 | Internal OCI registry | OpenShift has its own integrated registry |
-| Smee webhook proxy | Not needed when the cluster is internet-reachable |
-
-{{< alert color="warning" >}}
-The script skips the Smee webhook proxy (<code>SKIP_SMEE=true</code>). For GitHub
-to deliver webhook events (triggering build pipelines on pull requests), your cluster
-must be reachable from the internet. If it is not, you will need to configure Smee
-manually after installation. See
-<a href="{{< relref "github-secrets" >}}">GitHub Application Secrets</a> for details.
-{{< /alert >}}
+| Smee webhook proxy | Skipped by default (`SKIP_SMEE=true`). Not needed when the cluster has a public ingress URL. |
 
 ### Operator and Konflux
 
@@ -90,7 +108,16 @@ manually after installation. See
 |-----------|---------|
 | Konflux CRDs | `Konflux` custom resource definition |
 | Konflux Operator | Deployed in the `konflux-operator` namespace |
-| Konflux instance | All Konflux components managed by the default sample CR |
+| Konflux instance | All Konflux components managed by `konflux-openshift.yaml` |
+
+## Verify the Konflux CR is ready
+
+See [Applying the Konflux Custom Resource]({{< relref "apply-konflux-cr" >}}) for instructions
+on verifying the Konflux CR status and accessing the UI URL.
+
+```bash
+kubectl wait --for=condition=Ready=True konflux konflux --timeout=15m
+```
 
 ## Script configuration
 
@@ -114,35 +141,49 @@ OPERATOR_IMAGE=<your-registry>/konflux-operator:<tag> ./deploy-konflux-on-ocp.sh
 
 ### Konflux Custom Resource
 
-The script applies `operator/config/samples/konflux_v1alpha1_konflux.yaml` by default.
+The script applies `operator/config/samples/konflux-openshift.yaml` by default. That CR
+contains no demo users and disables the Dex password database. Users sign in with their
+existing cluster credentials through the OpenShift OAuth server, which the operator
+configures automatically on OpenShift.
+
+In OpenShift CI (Prow), `OPENSHIFT_CI=true` selects
+`operator/config/samples/konflux-openshift-e2e.yaml` instead: the same passwordless
+OpenShift login, with image-controller and PaC webhook TLS skip that the e2e suite
+needs. That file still has no Dex demo users.
+
+To use a different CR, set `KONFLUX_CR` before running the script:
+
+```bash
+KONFLUX_CR=operator/config/samples/konflux-with-github-auth.yaml ./deploy-konflux-on-ocp.sh
+```
 
 {{< alert color="warning" >}}
-The default CR contains demo users with static passwords intended for local testing
-only. Never use this configuration in a production environment. Use OIDC authentication
-instead. See <a href="{{< relref "../examples" >}}">Examples</a> for alternative sample
-configurations.
+Do not apply the Kind samples (<code>konflux_v1alpha1_konflux.yaml</code>,
+<code>konflux-e2e.yaml</code>) on OpenShift. They enable demo users whose password is
+published in this repository, and they pin a Kind-specific NodePort. An OpenShift
+cluster is usually reachable from the internet, so applying one of them grants
+authenticated tenant access to anyone who finds it.
 {{< /alert >}}
 
-To use a different CR, apply it after the script completes:
+The script refuses to apply any CR containing `staticPasswords`. If you are working on a
+deliberately throwaway cluster and accept the exposure, override it:
+
+```bash
+ALLOW_DEV_STATIC_PASSWORDS=true ./deploy-konflux-on-ocp.sh
+```
+
+See <a href="{{< relref "../examples" >}}">Examples</a> for alternative sample
+configurations and the
+[OIDC configuration guide]({{< relref "../guides/oidc-configuration" >}}) for connecting
+GitHub, Google, or LDAP.
+
+To swap the CR after the script completes:
 
 ```bash
 kubectl delete konflux konflux
 kubectl apply -f <your-konflux-cr>.yaml
 kubectl wait --for=condition=Ready=True konflux konflux --timeout=15m
 ```
-
-## Verify the Konflux CR is ready
-
-See [Applying the Konflux Custom Resource]({{< relref "apply-konflux-cr" >}}) for instructions
-on verifying the Konflux CR status and accessing the UI URL.
-
-
-
-## Create GitHub integration secrets
-
-After the script completes, follow the
-[GitHub Application Secrets]({{< relref "github-secrets" >}}) guide to create a
-GitHub App and deploy its credentials into the cluster.
 
 ## Uninstall
 

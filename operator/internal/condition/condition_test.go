@@ -17,14 +17,22 @@ limitations under the License.
 package condition
 
 import (
+	"context"
 	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 )
 
 var _ = Describe("Conditions Helper Functions", func() {
@@ -247,13 +255,14 @@ var _ = Describe("Conditions Helper Functions", func() {
 			Expect(notReadyReasons).To(ContainElement("component-3 is not ready"))
 		})
 
-		It("should handle empty sub-CR list", func() {
+		It("should return not ready when sub-CR list is empty", func() {
 			subCRStatuses := []SubCRStatus{}
 
 			allReady, notReadyReasons := AggregateReadiness(subCRStatuses)
 
-			Expect(allReady).To(BeTrue())
-			Expect(notReadyReasons).To(BeEmpty())
+			Expect(allReady).To(BeFalse())
+			Expect(notReadyReasons).To(HaveLen(1))
+			Expect(notReadyReasons[0]).To(Equal("no components are enabled"))
 		})
 	})
 
@@ -369,6 +378,18 @@ var _ = Describe("Conditions Helper Functions", func() {
 			Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse))
 			Expect(readyCondition.Reason).To(Equal("DependencyMissing"))
 			Expect(readyCondition.Message).To(Equal("Required dependency is not installed"))
+		})
+
+		It("should set Ready to False with NoComponentsEnabled when sub-CR list is empty", func() {
+			subCRStatuses := []SubCRStatus{}
+
+			SetAggregatedReadyCondition(testObject, subCRStatuses)
+
+			readyCondition := apimeta.FindStatusCondition(testObject.GetConditions(), TypeReady)
+			Expect(readyCondition).NotTo(BeNil())
+			Expect(readyCondition.Status).To(Equal(metav1.ConditionFalse))
+			Expect(readyCondition.Reason).To(Equal("NoComponentsEnabled"))
+			Expect(readyCondition.Message).To(Equal("No components are enabled"))
 		})
 	})
 
@@ -758,5 +779,291 @@ var _ = Describe("Conditions Helper Functions", func() {
 			// other-component.Ready should still exist
 			Expect(apimeta.FindStatusCondition(parent.GetConditions(), "other-component.Ready")).NotTo(BeNil())
 		})
+	})
+
+	Describe("UpdateComponentStatuses with WithExtraConditions", func() {
+		var (
+			testCR *konfluxv1alpha1.KonfluxCertManager
+			scheme *runtime.Scheme
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			Expect(appsv1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+			testCR = &konfluxv1alpha1.KonfluxCertManager{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:       "test-cert-manager",
+					Generation: 1,
+				},
+			}
+		})
+
+		It("should set extra conditions on the CR", func() {
+			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			extraCond := metav1.Condition{
+				Type:    constant.ConditionTypeClusterCABundleDistributed,
+				Status:  metav1.ConditionTrue,
+				Reason:  ReasonBundleDistributed,
+				Message: "Trust-manager Bundle applied successfully",
+			}
+
+			err := UpdateComponentStatuses(context.Background(), cl, testCR, WithExtraConditions(extraCond))
+			Expect(err).NotTo(HaveOccurred())
+
+			cond := apimeta.FindStatusCondition(testCR.GetConditions(), constant.ConditionTypeClusterCABundleDistributed)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(cond.Reason).To(Equal(ReasonBundleDistributed))
+		})
+
+		It("should preserve extra conditions across stale-condition cleanup", func() {
+			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			// Pre-set a stale condition that should be cleaned up
+			testCR.Status.Conditions = []metav1.Condition{
+				{
+					Type:               "old-namespace/old-deployment",
+					Status:             metav1.ConditionTrue,
+					Reason:             "DeploymentReady",
+					LastTransitionTime: metav1.Now(),
+				},
+			}
+
+			extraCond := metav1.Condition{
+				Type:    constant.ConditionTypeClusterCABundleDistributed,
+				Status:  metav1.ConditionFalse,
+				Reason:  ReasonBundleDistributionDisabled,
+				Message: "Distribution is disabled by configuration",
+			}
+
+			err := UpdateComponentStatuses(context.Background(), cl, testCR, WithExtraConditions(extraCond))
+			Expect(err).NotTo(HaveOccurred())
+
+			// Extra condition should be preserved
+			bundleCond := apimeta.FindStatusCondition(testCR.GetConditions(), constant.ConditionTypeClusterCABundleDistributed)
+			Expect(bundleCond).NotTo(BeNil())
+			Expect(bundleCond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(bundleCond.Reason).To(Equal(ReasonBundleDistributionDisabled))
+
+			// Stale deployment condition should be removed
+			staleCond := apimeta.FindStatusCondition(testCR.GetConditions(), "old-namespace/old-deployment")
+			Expect(staleCond).To(BeNil(), "stale deployment condition should be cleaned up")
+
+			// Ready condition should be set
+			readyCond := apimeta.FindStatusCondition(testCR.GetConditions(), TypeReady)
+			Expect(readyCond).NotTo(BeNil())
+		})
+
+		It("should preserve LastTransitionTime of extra conditions when status is unchanged", func() {
+			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			originalTime := metav1.NewTime(metav1.Now().Add(-1 * 60 * 60 * 1000000000))
+
+			// Pre-set the extra condition with an old timestamp
+			testCR.Status.Conditions = []metav1.Condition{
+				{
+					Type:               constant.ConditionTypeClusterCABundleDistributed,
+					Status:             metav1.ConditionTrue,
+					Reason:             ReasonBundleDistributed,
+					Message:            "Trust-manager Bundle applied successfully",
+					LastTransitionTime: originalTime,
+					ObservedGeneration: 1,
+				},
+			}
+
+			// Call with the same status (True -> True)
+			extraCond := metav1.Condition{
+				Type:    constant.ConditionTypeClusterCABundleDistributed,
+				Status:  metav1.ConditionTrue,
+				Reason:  ReasonBundleDistributed,
+				Message: "Trust-manager Bundle applied successfully",
+			}
+
+			err := UpdateComponentStatuses(context.Background(), cl, testCR, WithExtraConditions(extraCond))
+			Expect(err).NotTo(HaveOccurred())
+
+			cond := apimeta.FindStatusCondition(testCR.GetConditions(), constant.ConditionTypeClusterCABundleDistributed)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(cond.LastTransitionTime).To(Equal(originalTime),
+				"LastTransitionTime should be preserved when status hasn't changed")
+		})
+
+		It("should work with no extra conditions (backward compatibility)", func() {
+			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			err := UpdateComponentStatuses(context.Background(), cl, testCR)
+			Expect(err).NotTo(HaveOccurred())
+
+			readyCond := apimeta.FindStatusCondition(testCR.GetConditions(), TypeReady)
+			Expect(readyCond).NotTo(BeNil())
+			Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(readyCond.Message).To(Equal("Component ready (no deployments to track)"))
+		})
+
+		It("should handle extra conditions alongside real deployments", func() {
+			deployment := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-deployment",
+					Namespace: "cert-manager",
+					Labels:    map[string]string{constant.KonfluxOwnerLabel: "test-cert-manager"},
+				},
+				Status: appsv1.DeploymentStatus{
+					Replicas:        1,
+					ReadyReplicas:   1,
+					UpdatedReplicas: 1,
+				},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(deployment).Build()
+
+			extraCond := metav1.Condition{
+				Type:    constant.ConditionTypeClusterCABundleDistributed,
+				Status:  metav1.ConditionTrue,
+				Reason:  ReasonBundleDistributed,
+				Message: "Bundle applied",
+			}
+
+			err := UpdateComponentStatuses(context.Background(), cl, testCR, WithExtraConditions(extraCond))
+			Expect(err).NotTo(HaveOccurred())
+
+			// Deployment condition should be set
+			deployCond := apimeta.FindStatusCondition(testCR.GetConditions(), "cert-manager/test-deployment")
+			Expect(deployCond).NotTo(BeNil())
+			Expect(deployCond.Status).To(Equal(metav1.ConditionTrue))
+
+			// Extra condition should be set
+			bundleCond := apimeta.FindStatusCondition(testCR.GetConditions(), constant.ConditionTypeClusterCABundleDistributed)
+			Expect(bundleCond).NotTo(BeNil())
+			Expect(bundleCond.Status).To(Equal(metav1.ConditionTrue))
+
+			// Ready should be true (deployment ready)
+			readyCond := apimeta.FindStatusCondition(testCR.GetConditions(), TypeReady)
+			Expect(readyCond).NotTo(BeNil())
+			Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(readyCond.Message).To(Equal("All 1 deployments are ready"))
+		})
+	})
+
+	Describe("UpdateComponentStatuses with WithAllowedUnavailableReplicas", func() {
+		dexKey := client.ObjectKey{Namespace: "konflux-ui", Name: "dex"}
+		dexAllowance := WithAllowedUnavailableReplicas(dexKey, 1)
+		var (
+			ui     *konfluxv1alpha1.KonfluxUI
+			scheme *runtime.Scheme
+		)
+
+		BeforeEach(func() {
+			scheme = runtime.NewScheme()
+			Expect(appsv1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+			ui = &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: "test-ui"}}
+		})
+
+		newDeployment := func(key client.ObjectKey, desired *int32, current, ready, updated int32) *appsv1.Deployment {
+			return &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      key.Name,
+					Namespace: key.Namespace,
+					Labels:    map[string]string{constant.KonfluxOwnerLabel: ui.Name},
+				},
+				Spec: appsv1.DeploymentSpec{Replicas: desired},
+				Status: appsv1.DeploymentStatus{
+					Replicas:        current,
+					ReadyReplicas:   ready,
+					UpdatedReplicas: updated,
+				},
+			}
+		}
+
+		DescribeTable("sets Deployment and overall readiness from the desired and ready replica counts",
+			func(desired *int32, current, ready, updated int32, want metav1.ConditionStatus) {
+				dex := newDeployment(dexKey, desired, current, ready, updated)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), dexKey.String(), want)).To(BeTrue())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), TypeReady, want)).To(BeTrue())
+			},
+			Entry("accepts three of three ready", ptr.To(int32(3)), int32(3), int32(3), int32(3), metav1.ConditionTrue),
+			Entry("accepts two of three ready", ptr.To(int32(3)), int32(3), int32(2), int32(3), metav1.ConditionTrue),
+			Entry("rejects one of three ready", ptr.To(int32(3)), int32(3), int32(1), int32(3), metav1.ConditionFalse),
+			Entry("rejects zero of three ready", ptr.To(int32(3)), int32(3), int32(0), int32(3), metav1.ConditionFalse),
+			Entry("accepts one of two ready", ptr.To(int32(2)), int32(2), int32(1), int32(2), metav1.ConditionTrue),
+			Entry("accepts one of one ready", ptr.To(int32(1)), int32(1), int32(1), int32(1), metav1.ConditionTrue),
+			Entry("rejects zero of one ready", ptr.To(int32(1)), int32(1), int32(0), int32(1), metav1.ConditionFalse),
+			Entry("rejects zero desired even with a remaining ready replica", ptr.To(int32(0)), int32(1), int32(1), int32(1), metav1.ConditionFalse),
+			Entry("counts ready replicas during a rollout", ptr.To(int32(3)), int32(3), int32(2), int32(1), metav1.ConditionTrue),
+			Entry("defaults to one desired replica", nil, int32(1), int32(1), int32(1), metav1.ConditionTrue),
+		)
+
+		DescribeTable("evaluates readiness against configured replicas when fewer exist",
+			func(current int32, wantReady metav1.ConditionStatus, wantReason, wantMessage string) {
+				dex := newDeployment(dexKey, ptr.To(int32(3)), current, current, current)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionPresentAndEqual(ui.GetConditions(), TypeReady, wantReady)).To(BeTrue())
+				cond := apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+				Expect(cond).NotTo(BeNil())
+				Expect(cond.Status).To(Equal(wantReady))
+				Expect(cond.Reason).To(Equal(wantReason))
+				Expect(cond.Message).To(Equal(wantMessage))
+			},
+			Entry("one current and ready out of three configured", int32(1), metav1.ConditionFalse, ReasonDeploymentNotReady,
+				"Ready: 1/3, Minimum ready: 2, Current: 1, Updated: 1"),
+			Entry("two current and ready out of three configured", int32(2), metav1.ConditionTrue, ReasonDeploymentReady,
+				"Ready: 2/3, Minimum ready: 2, Current: 2, Updated: 2"),
+		)
+
+		It("reports rollout diagnostics when Dex is below the readiness threshold", func() {
+			dex := newDeployment(dexKey, ptr.To(int32(3)), 3, 1, 3)
+			dex.Status.Conditions = []appsv1.DeploymentCondition{
+				{
+					Type:    appsv1.DeploymentProgressing,
+					Status:  corev1.ConditionFalse,
+					Reason:  "ProgressDeadlineExceeded",
+					Message: "ReplicaSet did not progress",
+				},
+				{
+					Type:    appsv1.DeploymentReplicaFailure,
+					Status:  corev1.ConditionTrue,
+					Reason:  "FailedCreate",
+					Message: "Pod creation failed",
+				},
+			}
+			const diagnostics = " - ProgressDeadlineExceeded: ReplicaSet did not progress - ReplicaFailure: Pod creation failed"
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex).Build()
+
+			Expect(UpdateComponentStatuses(context.Background(), cl, ui)).To(Succeed())
+			Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			cond := apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Message).To(Equal("Ready: 1/3, Updated: 3/3" + diagnostics))
+
+			Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+			Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			cond = apimeta.FindStatusCondition(ui.GetConditions(), dexKey.String())
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Message).To(Equal("Ready: 1/3, Minimum ready: 2, Current: 3, Updated: 3" + diagnostics))
+		})
+
+		DescribeTable("requires other Deployments to meet the strict readiness check",
+			func(otherKey client.ObjectKey) {
+				dex := newDeployment(dexKey, ptr.To(int32(3)), 3, 2, 3)
+				other := newDeployment(otherKey, ptr.To(int32(3)), 3, 2, 3)
+				cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dex, other).Build()
+
+				Expect(UpdateComponentStatuses(context.Background(), cl, ui, dexAllowance)).To(Succeed())
+				Expect(apimeta.IsStatusConditionTrue(ui.GetConditions(), dexKey.String())).To(BeTrue())
+				Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), otherKey.String())).To(BeTrue())
+				Expect(apimeta.IsStatusConditionFalse(ui.GetConditions(), TypeReady)).To(BeTrue())
+			},
+			Entry("an unready proxy", client.ObjectKey{Namespace: "konflux-ui", Name: "proxy"}),
+			Entry("another Deployment named Dex", client.ObjectKey{Namespace: "other-namespace", Name: "dex"}),
+		)
 	})
 })

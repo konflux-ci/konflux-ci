@@ -21,7 +21,14 @@ linters:
     - unconvert
     - unparam
     - unused
+    - gosec
   settings:
+    goconst:
+      ignore-tests: true
+      # Env flag values and URL schemes are clearer as literals than named consts.
+      ignore-string-values:
+        - "^true$"
+        - "^https$"
     revive:
       rules:
         - name: comment-spacings
@@ -36,6 +43,14 @@ linters:
           - dupl
           - lll
         path: internal/*
+      - linters:
+          - gosec
+        text: "G101:"
+        path: _test\.go$
+      - linters:
+          - gosec
+        text: "G301:|G304:|G306:"
+        path: (_test\.go$|^test/)
     paths:
       - third_party$
       - builtin$

@@ -106,6 +106,11 @@ type OAuth2 struct {
 	// ResponseTypes specifies the allowed OAuth2 response types.
 	ResponseTypes []string `json:"responseTypes,omitempty"`
 
+	// GrantTypes specifies the allowed OAuth2 grant types.
+	// When set, this replaces Dex defaults. Include PasswordGrantType only when
+	// the local password DB is enabled (Kind/local Dex password-grant tests).
+	GrantTypes []string `json:"grantTypes,omitempty"`
+
 	// SkipApprovalScreen skips the user approval screen during authorization.
 	SkipApprovalScreen bool `json:"skipApprovalScreen,omitempty"`
 
@@ -258,6 +263,8 @@ type Client struct {
 	LogoURL string `json:"logoURL,omitempty"`
 }
 
+// +kubebuilder:object:generate=true
+
 // Password represents a static user password entry.
 type Password struct {
 	// Email is the user's email address (used as the login identifier).
@@ -271,6 +278,11 @@ type Password struct {
 
 	// UserID is a unique identifier for the user.
 	UserID string `json:"userID,omitempty"`
+
+	// Groups is a list of groups the user belongs to.
+	// Requires Dex v2.45.0+. Groups are included in the ID token
+	// when the "groups" scope is requested.
+	Groups []string `json:"groups,omitempty"`
 }
 
 // ToYAML serializes the Config to YAML format.

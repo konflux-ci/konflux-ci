@@ -32,6 +32,9 @@ const (
 	// ReasonComponentsNotReady indicates one or more components are not ready.
 	ReasonComponentsNotReady = "ComponentsNotReady"
 
+	// ReasonNoComponentsEnabled indicates no components are enabled.
+	ReasonNoComponentsEnabled = "NoComponentsEnabled"
+
 	// ReasonDeploymentReady indicates a deployment is ready.
 	ReasonDeploymentReady = "DeploymentReady"
 
@@ -52,6 +55,10 @@ const (
 
 	// ReasonEndpointDeterminationFailed indicates that endpoint URL determination failed.
 	ReasonEndpointDeterminationFailed = "EndpointDeterminationFailed"
+
+	// ReasonInvalidIngressFQDN indicates ingress.fqdn includes a :port while ingress is
+	// effectively enabled (managed Ingress cannot carry a port in its host rule).
+	ReasonInvalidIngressFQDN = "InvalidIngressFQDN"
 
 	// ReasonConfigMapFailed indicates that ConfigMap reconciliation failed.
 	ReasonConfigMapFailed = "ConfigMapFailed"
@@ -76,4 +83,15 @@ const (
 
 	// ReasonCertManagerInstalled indicates that cert-manager CRDs are installed.
 	ReasonCertManagerInstalled = "CertManagerInstalled"
+
+	// ReasonBundleDistributed indicates that the trust-manager Bundle was applied successfully.
+	ReasonBundleDistributed = "BundleDistributed"
+
+	// ReasonBundleNotDistributed indicates that the trust-manager Bundle has not been applied
+	// (e.g. because the trust-manager CRD is not yet installed).
+	ReasonBundleNotDistributed = "BundleNotDistributed"
+
+	// ReasonBundleDistributionDisabled indicates that cluster CA bundle distribution is
+	// intentionally disabled (either explicitly or via platform default).
+	ReasonBundleDistributionDisabled = "BundleDistributionDisabled"
 )

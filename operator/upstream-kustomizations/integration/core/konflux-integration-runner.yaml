@@ -1,5 +1,5 @@
 ---
-# Based on https://raw.githubusercontent.com/redhat-appstudio/infra-deployments/main/components/konflux-rbac/base/konflux-integration-runner.yaml
+# ClusterRole for the konflux-integration-runner service account.
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
@@ -17,12 +17,30 @@ rules:
     resources:
       - secrets
   - verbs:
+      - use
+    apiGroups:
+      - security.openshift.io
+    resources:
+      - securitycontextconstraints
+    resourceNames:
+      - appstudio-pipelines-scc
+  - verbs:
       - get
       - list
     apiGroups:
       - appstudio.redhat.com
     resources:
       - enterprisecontractpolicies
+  - verbs:
+      - get
+      - create
+      - delete
+      - list
+      - watch
+    apiGroups:
+      - eaas.konflux-ci.dev
+    resources:
+      - namespaces
   - verbs:
       - get
       - list
@@ -35,3 +53,20 @@ rules:
     resources:
       - pipelineruns
       - taskruns
+  - verbs:
+      - get
+      - list
+      - create
+      - watch
+      - update
+      - patch
+    apiGroups:
+      - appstudio.redhat.com
+    resources:
+      - snapshots
+  - verbs:
+      - "*"
+    apiGroups:
+      - ci.openshift.org
+    resources:
+      - testplatformclusters

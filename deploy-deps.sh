@@ -2,6 +2,9 @@
 
 script_path="$(dirname -- "${BASH_SOURCE[0]}")"
 
+RETRY_COUNT="${RETRY_COUNT:-3}"
+RETRY_SLEEP="${RETRY_SLEEP:-3}"
+
 # Track deployment progress for failure reporting
 COMPLETED_STEPS=()
 CURRENT_STEP=""
@@ -97,6 +100,11 @@ deploy() {
     deploy_cert_manager
     COMPLETED_STEPS+=("$CURRENT_STEP")
 
+    CURRENT_STEP="Prometheus Operator CRDs"
+    echo "📊 Deploying Prometheus Operator CRDs..." >&2
+    deploy_prometheus_operator_crds
+    COMPLETED_STEPS+=("$CURRENT_STEP")
+
     CURRENT_STEP="Trust Manager"
     echo "🤝 Deploying Trust Manager..." >&2
     deploy_trust_manager
@@ -112,24 +120,14 @@ deploy() {
     deploy_tekton
     COMPLETED_STEPS+=("$CURRENT_STEP")
 
-    CURRENT_STEP="Dex"
-    echo "🔑 Deploying Dex..." >&2
-    deploy_dex
-    COMPLETED_STEPS+=("$CURRENT_STEP")
-
-    CURRENT_STEP="Registry"
-    echo "📦 Deploying Registry..." >&2
-    deploy_registry
-    COMPLETED_STEPS+=("$CURRENT_STEP")
-
     CURRENT_STEP="Smee"
     echo "🔄 Deploying Smee..." >&2
     deploy_smee
     COMPLETED_STEPS+=("$CURRENT_STEP")
 
-    CURRENT_STEP="Kyverno"
-    echo "🛡️  Deploying Kyverno..." >&2
-    deploy_kyverno
+    CURRENT_STEP="Admission policies"
+    echo "🛡️  Deploying admission policies..." >&2
+    deploy_admission_policies
     COMPLETED_STEPS+=("$CURRENT_STEP")
 
     CURRENT_STEP="Konflux Info"
@@ -186,11 +184,14 @@ test_pvc_binding(){
     collect_storage_diagnostics "(Initial State)" "false"
 
     sleep 10  # Retries are not enough to ensure the default SA is created, see https://github.com/konflux-ci/konflux-ci/issues/161
-    retry "kubectl apply -k ${pvc_resources}" "Error while creating pre-deployment-pvc-binding"
+    retry "Error while creating pre-deployment-pvc-binding" kubectl apply -k "${pvc_resources}"
 
     # Try to wait for PVC binding, capture full diagnostics on failure
-    if ! retry "kubectl wait --for=jsonpath={status.phase}=Bound pvc/test-pvc -n test-pvc-ns --timeout=20s" \
-          "Test PVC unable to bind on default storage class"; then
+    # The {status.phase} below is a literal jsonpath expression, not brace expansion
+    # (no comma/range inside the braces, so bash leaves it untouched).
+    # shellcheck disable=SC1083
+    if ! retry "Test PVC unable to bind on default storage class" \
+          kubectl wait --for=jsonpath={status.phase}=Bound pvc/test-pvc -n test-pvc-ns --timeout=20s; then
         collect_storage_diagnostics "(Failure State)" "true"
         # Clean up before exiting
         kubectl delete -k "$pvc_resources" 2>/dev/null || true
@@ -199,6 +200,16 @@ test_pvc_binding(){
 
     kubectl delete -k "$pvc_resources"
     echo "PVC binding successfull"
+}
+
+wait_for_chains_signing_secret() {
+    local namespace="$1"
+    echo "  ⏳ Waiting for tekton-chains-signing-secret Job in ${namespace}..." >&2
+    if ! retry "tekton-chains-signing-secret Job did not complete in ${namespace}" \
+          kubectl wait --for=condition=complete job/tekton-chains-signing-secret -n "${namespace}" --timeout=120s; then
+        kubectl logs -n "${namespace}" -l job-name=tekton-chains-signing-secret --tail=50 >&2 || true
+        return 1
+    fi
 }
 
 deploy_tekton() {
@@ -212,9 +223,135 @@ deploy_tekton() {
     fi
 }
 
+_osp_installplan_csvs() {
+    local sub_ns="$1"
+    local plan_name="$2"
+    kubectl get installplan "${plan_name}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.clusterServiceVersionNames[*]}' 2>/dev/null || true
+}
+
+_osp_installplan_targets_csv() {
+    local sub_ns="$1"
+    local plan_name="$2"
+    local expected_csv="$3"
+    local csvs
+    csvs="$(_osp_installplan_csvs "${sub_ns}" "${plan_name}")"
+    [[ " ${csvs} " == *" ${expected_csv} "* ]]
+}
+
+_osp_dump_install_diagnostics() {
+    local sub_ns="$1"
+    local sub_name="$2"
+    echo "ERROR: Subscription ${sub_ns}/${sub_name}:" >&2
+    kubectl get subscription "${sub_name}" -n "${sub_ns}" -o yaml >&2 || true
+    echo "ERROR: InstallPlans in ${sub_ns}:" >&2
+    kubectl get installplan -n "${sub_ns}" -o wide >&2 || true
+}
+
+_osp_installplan_heartbeat() {
+    local sub_ns="$1"
+    local sub_name="$2"
+    local waited="$3"
+    local timeout="$4"
+    local ref state cond_type cond_reason cond_msg
+    ref="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)"
+    state="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.state}' 2>/dev/null || true)"
+    cond_type="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].type}' 2>/dev/null || true)"
+    cond_reason="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].reason}' 2>/dev/null || true)"
+    cond_msg="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].message}' 2>/dev/null || true)"
+    echo "  ⏳ Still waiting for InstallPlan (${waited}s/${timeout}s):" \
+         "installPlanRef=${ref:-<none>} state=${state:-<none>}" \
+         "condition=${cond_type:-<none>}/${cond_reason:-<none>}: ${cond_msg:-<none>}" >&2
+}
+
+approve_openshift_pipelines_installplan() {
+    # With installPlanApproval: Manual, OLM leaves the InstallPlan unapproved.
+    # Only approve the plan that installs Subscription.spec.startingCSV.
+    local sub_ns=openshift-operators
+    local sub_name=openshift-pipelines-operator
+    local timeout=300
+    local heartbeat_every=30
+    local waited=0
+    local expected_csv
+    local plan=""
+
+    expected_csv="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.startingCSV}' 2>/dev/null || true)"
+    if [[ -z "${expected_csv}" ]]; then
+        echo "ERROR: Subscription ${sub_ns}/${sub_name} has no spec.startingCSV;" \
+             "refusing to approve an unbound InstallPlan" >&2
+        return 1
+    fi
+    echo "  ✅ Approving OpenShift Pipelines InstallPlan for startingCSV=${expected_csv}..." >&2
+
+    until [[ -n "${plan}" ]]; do
+        if [[ $waited -ge $timeout ]]; then
+            echo "ERROR: Timed out after ${timeout}s waiting for an InstallPlan" \
+                 "targeting startingCSV=${expected_csv}" >&2
+            _osp_dump_install_diagnostics "${sub_ns}" "${sub_name}"
+            return 1
+        fi
+
+        local ref
+        ref="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+            -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)"
+        if [[ -n "${ref}" ]]; then
+            if _osp_installplan_targets_csv "${sub_ns}" "${ref}" "${expected_csv}"; then
+                plan="${ref}"
+                break
+            fi
+
+            local csvs
+            csvs="$(_osp_installplan_csvs "${sub_ns}" "${ref}")"
+            if [[ -n "${csvs}" ]]; then
+                echo "ERROR: Subscription ${sub_name} InstallPlan ${ref} targets" \
+                     "[${csvs}], expected startingCSV=${expected_csv}" >&2
+                _osp_dump_install_diagnostics "${sub_ns}" "${sub_name}"
+                return 1
+            fi
+        fi
+
+        sleep 5
+        waited=$((waited + 5))
+        if (( waited % heartbeat_every == 0 )); then
+            _osp_installplan_heartbeat "${sub_ns}" "${sub_name}" "${waited}" "${timeout}"
+        fi
+    done
+
+    local approved
+    approved="$(kubectl get installplan "${plan}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.approved}')"
+    if [[ "${approved}" == "true" ]]; then
+        echo "  ℹ️  InstallPlan ${plan} already approved for ${expected_csv}" >&2
+        return 0
+    fi
+
+    echo "  ✅ Approving InstallPlan ${plan} for ${expected_csv}" >&2
+    if ! kubectl patch installplan "${plan}" -n "${sub_ns}" \
+          --type merge -p '{"spec":{"approved":true}}'; then
+        echo "ERROR: Failed to patch InstallPlan ${plan} to approved=true" \
+             "(startingCSV=${expected_csv})" >&2
+        return 1
+    fi
+
+    approved="$(kubectl get installplan "${plan}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.approved}')"
+    if [[ "${approved}" != "true" ]]; then
+        echo "ERROR: InstallPlan ${plan} still not approved after patch" \
+             "(startingCSV=${expected_csv})" >&2
+        return 1
+    fi
+}
+
 deploy_openshift_pipelines() {
     # Install OpenShift Pipelines Operator via OLM
     kubectl apply -k "${script_path}/dependencies/openshift-pipelines-subscription"
+    approve_openshift_pipelines_installplan
 
     # Wait for TektonConfig CRD to be available (timeout: 10 minutes)
     echo "  ⏳ Waiting for TektonConfig CRD..." >&2
@@ -241,8 +378,8 @@ deploy_openshift_pipelines() {
         sleep 10
         config_waited=$((config_waited + 10))
     done
-    retry "kubectl wait --for=condition=Ready tektonconfig/config --timeout=600s" \
-          "TektonConfig did not become ready within the allocated time"
+    retry "TektonConfig did not become ready within the allocated time" \
+          kubectl wait --for=condition=Ready tektonconfig/config --timeout=600s
 
     # Wait for Tekton webhook services (timeout: 5 minutes)
     echo "  ⏳ Waiting for Tekton webhook services..." >&2
@@ -256,12 +393,13 @@ deploy_openshift_pipelines() {
         sleep 10
         webhook_waited=$((webhook_waited + 10))
     done
-    retry "kubectl wait --for=condition=Available deployment/tekton-operator-proxy-webhook -n openshift-pipelines --timeout=120s" \
-          "Tekton webhook did not become available within the allocated time"
+    retry "Tekton webhook did not become available within the allocated time" \
+          kubectl wait --for=condition=Available deployment/tekton-operator-proxy-webhook -n openshift-pipelines --timeout=120s
 
     # Apply Tekton Chains RBAC for OpenShift Pipelines (uses openshift-pipelines namespace)
     echo "  🔐 Setting up Tekton Chains RBAC..." >&2
     kubectl apply -k "${script_path}/dependencies/tekton-chains-rbac-ocp"
+    wait_for_chains_signing_secret openshift-pipelines
 
     echo "  ✅ OpenShift Pipelines is ready!" >&2
 }
@@ -269,23 +407,26 @@ deploy_openshift_pipelines() {
 deploy_upstream_tekton() {
     # Operator
     kubectl apply -k "${script_path}/dependencies/tekton-operator"
-    retry "kubectl wait --for=condition=Ready -l app=tekton-operator -n tekton-operator pod --timeout=240s" \
-          "Tekton Operator did not become available within the allocated time"
+    retry "Tekton Operator did not become available within the allocated time" \
+          kubectl wait --for=condition=Ready -l app=tekton-operator -n tekton-operator pod --timeout=240s
     # Wait for the operator to create configs for the first time before applying configs
-    retry "kubectl wait --for=condition=Ready tektonconfig/config --timeout=360s" \
-          "Tekton Config resource was not created within the allocated time"
+    retry "Tekton Config resource was not created within the allocated time" \
+          kubectl wait --for=condition=Ready tektonconfig/config --timeout=360s
     echo "  ⚙️  Configuring Tekton..." >&2
-    retry "kubectl apply -k ${script_path}/dependencies/tekton-config" \
-          "The Tekton Config resource was not updated within the allocated time"
+    retry "The Tekton Config resource was not updated within the allocated time" \
+          kubectl apply -k "${script_path}/dependencies/tekton-config"
 
-    echo "  🔄 Setting up Pipeline As Code..." >&2
-    kubectl apply -k "${script_path}/dependencies/pipelines-as-code"
-
-    # Wait for the operator to reconcile after applying the configs
-    kubectl wait --for=condition=Ready tektonconfig/config --timeout=60s
+    # Wait for the operator to reconcile after applying the configs.
+    # PAC is deployed by the Tekton operator via TektonConfig pipelinesAsCode.enable: true;
+    # on a cold image cache the new pods may take longer than 60s to start.
+    retry "TektonConfig did not become ready after config update" \
+          kubectl wait --for=condition=Ready tektonconfig/config --timeout=120s
 
     echo "  🔐 Setting up Tekton Chains RBAC..." >&2
     kubectl apply -k "${script_path}/dependencies/tekton-chains-rbac"
+    wait_for_chains_signing_secret tekton-pipelines
+    # Results TLS from konflux-issuer runs after Konflux Ready (issuer is
+    # operator-managed; see scripts/ensure-tekton-results-tls.sh).
 }
 
 deploy_cert_manager() {
@@ -327,8 +468,8 @@ deploy_openshift_certmanager() {
         sleep 10
         deploy_waited=$((deploy_waited + 10))
     done
-    retry "kubectl wait --for=condition=Available --timeout=300s deployment -l app.kubernetes.io/instance=cert-manager -n cert-manager" \
-          "cert-manager did not become available within the allocated time"
+    retry "cert-manager did not become available within the allocated time" \
+          kubectl wait --for=condition=Available --timeout=300s deployment -l app.kubernetes.io/instance=cert-manager -n cert-manager
 
     # Wait for CA bundle to be injected into webhook configuration
     # The x509 errors occur when the API server doesn't have the CA bundle to verify the webhook's certificate.
@@ -365,16 +506,35 @@ deploy_openshift_certmanager() {
 
 deploy_upstream_certmanager() {
     kubectl apply -k "${script_path}/dependencies/cert-manager"
-    sleep 5
-    retry "kubectl wait --for=condition=Available --timeout=120s deployment -l app.kubernetes.io/instance=cert-manager -n cert-manager" \
-          "Cert manager did not become available within the allocated time"
+    sleep 5  # Allow cert-manager Deployments to be created before kubectl wait
+    retry "Cert manager did not become available within the allocated time" \
+          kubectl wait --for=condition=Available --timeout=120s deployment -l app.kubernetes.io/instance=cert-manager -n cert-manager
+}
+
+deploy_prometheus_operator_crds() {
+    if kubectl get crd servicemonitors.monitoring.coreos.com &>/dev/null; then
+        echo "⏭️  Skipping Prometheus Operator CRDs (ServiceMonitor CRD already present)" >&2
+        return 0
+    fi
+    : "${SKIP_PROMETHEUS_OPERATOR_CRDS:=false}"
+    if [[ "${SKIP_PROMETHEUS_OPERATOR_CRDS}" == "true" ]]; then
+        echo "⏭️  Skipping Prometheus Operator CRDs (SKIP_PROMETHEUS_OPERATOR_CRDS=true)" >&2
+        return 0
+    fi
+    echo "📊 Installing Prometheus Operator ServiceMonitor CRD..." >&2
+    kubectl apply -k "${script_path}/dependencies/prometheus-operator-crds"
 }
 
 deploy_trust_manager() {
+    : "${SKIP_TRUST_MANAGER:=false}"
+    if [[ "${SKIP_TRUST_MANAGER}" == "true" ]]; then
+        echo "⏭️  Skipping Trust Manager deployment (not needed on OpenShift)" >&2
+        return 0
+    fi
     kubectl apply -k "${script_path}/dependencies/trust-manager"
-    sleep 5
-    retry "kubectl wait --for=condition=Ready --timeout=60s -l app.kubernetes.io/instance=trust-manager -n cert-manager pod" \
-          "Trust manager did not become available within the allocated time"
+    sleep 5  # Allow trust-manager Pods to be created before kubectl wait
+    retry "Trust manager did not become available within the allocated time" \
+          kubectl wait --for=condition=Ready --timeout=60s -l app.kubernetes.io/instance=trust-manager -n cert-manager pod
 }
 
 deploy_cluster_issuer() {
@@ -384,34 +544,6 @@ deploy_cluster_issuer() {
         return 0
     fi
     kubectl apply -k "${script_path}/dependencies/cluster-issuer"
-}
-
-deploy_dex() {
-    : "${SKIP_DEX:=false}"
-    if [[ "${SKIP_DEX}" == "true" ]]; then
-        echo "⏭️  Skipping Dex deployment (managed by operator)" >&2
-        return 0
-    fi
-    kubectl apply -k "${script_path}/dependencies/dex"
-    if ! kubectl get secret oauth2-proxy-client-secret -n dex; then
-        echo "🔑 Creating secret oauth2-proxy-client-secret" >&2
-        local client_secret
-        client_secret="$(openssl rand -base64 20 | tr '+/' '-_' | tr -d '\n' | tr -d '=')"
-        kubectl create secret generic oauth2-proxy-client-secret \
-            --namespace=dex \
-            --from-literal=client-secret="$client_secret"
-    fi
-}
-
-deploy_registry() {
-    : "${SKIP_INTERNAL_REGISTRY:=false}"
-    if [[ "${SKIP_INTERNAL_REGISTRY}" == "true" ]]; then
-        echo "⏭️  Skipping Internal Registry deployment (managed by operator)" >&2
-        return 0
-    fi
-    kubectl apply -k "${script_path}/dependencies/registry"
-    retry "kubectl wait --for=condition=Ready --timeout=240s -n kind-registry -l run=registry pod" \
-          "The local registry did not become available within the allocated time"
 }
 
 deploy_smee() {
@@ -438,16 +570,25 @@ deploy_smee() {
     fi
 }
 
-deploy_kyverno() {
-    kubectl apply -k "${script_path}/dependencies/kyverno" --server-side
-    # Policies are validated/mutated by the Kyverno admission webhook. The webhook is served
-    # by kyverno-admission-controller; if we apply policies before that deployment is ready,
-    # the API server gets "connection refused" from the webhook. Wait for it to be Available.
-    echo "  ⏳ Waiting for Kyverno admission controller..." >&2
-    retry "kubectl wait --for=condition=Available deployment/kyverno-admission-controller -n kyverno --timeout=30s" \
-          "Kyverno admission controller did not become available within the allocated time"
-    retry "kubectl apply -k ${script_path}/dependencies/kyverno/policy" \
-          "Failed to apply Kyverno policies (webhook may not be ready yet)"
+deploy_admission_policies() {
+    # In-process MutatingAdmissionPolicy (stable in Kubernetes 1.36+; Kind 0.32 default).
+    # Older clusters (e.g. some OpenShift minors) may lack the API — skip with a warning.
+    if ! kubectl api-resources --api-group=admissionregistration.k8s.io 2>/dev/null | grep -q '^mutatingadmissionpolicies'; then
+        echo "  ⚠️  MutatingAdmissionPolicy API not available; skipping CI admission policies" >&2
+        # So COMPLETED_STEPS does not look like policies were applied.
+        CURRENT_STEP="Admission policies (skipped)"
+        return 0
+    fi
+    # Default SET_SKIP_CHECKS=false: reduce-tekton only (pipeline security checks remain on).
+    # SET_SKIP_CHECKS=true also applies set-skip-checks-parameter (e.g. GHA operator e2e).
+    : "${SET_SKIP_CHECKS:=false}"
+    local policy_dir="${script_path}/dependencies/admission-policies/policy"
+    if [[ "${SET_SKIP_CHECKS}" == "true" ]]; then
+        policy_dir="${script_path}/dependencies/admission-policies/policy-with-skip-checks-mutation"
+    fi
+    echo "  🛡️  Applying MutatingAdmissionPolicies from ${policy_dir}" >&2
+    retry "Failed to apply MutatingAdmissionPolicies" \
+          kubectl apply -k "${policy_dir}"
 }
 
 deploy_konflux_info() {
@@ -493,12 +634,12 @@ deploy_quay() {
             --from-literal=config.yaml="$config"
     fi
 
-    retry "kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay-postgres pod" \
-          "Quay Postgres did not become available within the allocated time"
-    retry "kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay-redis pod" \
-          "Quay Redis did not become available within the allocated time"
-    retry "kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay pod" \
-          "Quay did not become available within the allocated time"
+    retry "Quay Postgres did not become available within the allocated time" \
+          kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay-postgres pod
+    retry "Quay Redis did not become available within the allocated time" \
+          kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay-redis pod
+    retry "Quay did not become available within the allocated time" \
+          kubectl wait --for=condition=Ready --timeout=240s -n quay -l app=quay pod
 
     init_quay_admin
 }
@@ -574,19 +715,22 @@ init_quay_admin() {
 }
 
 retry() {
-    for i in {1..3}; do
+    local msg="$1"
+    local i
+    shift
+    for ((i = 1; i <= RETRY_COUNT; i++)); do
         local ret=0
-        $1 || ret="$?"
+        "$@" || ret="$?"
         if [[ "$ret" -eq 0 ]]; then
             return 0
         fi
-        if [[ "$i" -lt 3 ]]; then
-            echo "🔄 Retrying command (attempt $((i+1))/3)..." >&2
-            sleep 3
+        if [[ "$i" -lt "${RETRY_COUNT}" ]]; then
+            echo "🔄 Retrying command (attempt $((i+1))/${RETRY_COUNT})..." >&2
+            sleep "${RETRY_SLEEP}"
         fi
     done
 
-    echo "$1": "$2."
+    echo "$*: ${msg}."
     return "$ret"
 }
 

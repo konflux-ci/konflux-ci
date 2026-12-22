@@ -17,6 +17,8 @@ limitations under the License.
 package buildservice
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
 	"github.com/onsi/gomega"
@@ -25,13 +27,23 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/version"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/contenthash"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/hashedconfigmap"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 )
 
@@ -60,14 +72,13 @@ func getBuildServiceDeployment(t *testing.T) *appsv1.Deployment {
 	return nil
 }
 
-// findPaCWebhookURLEnvValue returns the last PAC_WEBHOOK_URL env var value.
-// Returns the value and whether the env var was found. Checks the last match
-// to match Kubernetes behavior where later env entries override earlier ones.
-func findPaCWebhookURLEnvValue(envs []corev1.EnvVar) (string, bool) {
+// findEnvValue returns the last value of the named env var.
+// Checks the last match to match Kubernetes behavior where later entries override earlier ones.
+func findEnvValue(envs []corev1.EnvVar, name string) (string, bool) {
 	var value string
 	var found bool
 	for _, env := range envs {
-		if env.Name == pacWebhookURLEnvName {
+		if env.Name == name {
 			value = env.Value
 			found = true
 		}
@@ -75,16 +86,21 @@ func findPaCWebhookURLEnvValue(envs []corev1.EnvVar) (string, bool) {
 	return value, found
 }
 
+// findPaCWebhookURLEnvValue returns the last PAC_WEBHOOK_URL env var value.
+func findPaCWebhookURLEnvValue(envs []corev1.EnvVar) (string, bool) {
+	return findEnvValue(envs, pacWebhookURLEnvName)
+}
+
 func TestBuildBuildControllerManagerOverlay(t *testing.T) {
 	t.Run("empty spec returns overlay", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		overlay := buildBuildControllerManagerOverlay(konfluxv1alpha1.KonfluxBuildServiceSpec{}, nil, "")
+		overlay := buildBuildControllerManagerOverlay(konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}, nil, "")
 		g.Expect(overlay).NotTo(gomega.BeNil())
 	})
 
 	t.Run("manager resources are applied", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -106,7 +122,7 @@ func TestBuildBuildControllerManagerOverlay(t *testing.T) {
 		err := overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("500m"))
 		g.Expect(managerContainer.Resources.Limits.Memory().String()).To(gomega.Equal("256Mi"))
@@ -116,7 +132,7 @@ func TestBuildBuildControllerManagerOverlay(t *testing.T) {
 
 	t.Run("preserves existing container fields", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -129,7 +145,7 @@ func TestBuildBuildControllerManagerOverlay(t *testing.T) {
 		}
 
 		deployment := getBuildServiceDeployment(t)
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil(), "manager container must exist in controller-manager deployment")
 		originalImage := managerContainer.Image
 
@@ -137,16 +153,280 @@ func TestBuildBuildControllerManagerOverlay(t *testing.T) {
 		err := overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer = testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Image).To(gomega.Equal(originalImage))
+	})
+
+	t.Run("logEncoder=console sets zap-encoder arg", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			LogEncoder: konfluxv1alpha1.LogEncoderConsole,
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		baseArgCount := len(managerContainer.Args)
+
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		g.Expect(managerContainer.Args).To(gomega.HaveLen(baseArgCount + 1))
+		g.Expect(managerContainer.Args).To(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderConsole)))
+	})
+
+	t.Run("logEncoder=json sets zap-encoder arg", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			LogEncoder: konfluxv1alpha1.LogEncoderJSON,
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		g.Expect(managerContainer.Args).To(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderJSON)))
+	})
+
+	t.Run("empty logEncoder does not add zap-encoder arg", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
+
+		deployment := getBuildServiceDeployment(t)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		baseArgs := make([]string, len(managerContainer.Args))
+		copy(baseArgs, managerContainer.Args)
+
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		g.Expect(managerContainer.Args).To(gomega.Equal(baseArgs))
+	})
+
+	t.Run("logEncoder with buildControllerManager preserves base args and adds zap-encoder", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			LogEncoder: konfluxv1alpha1.LogEncoderConsole,
+			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
+				Manager: &konfluxv1alpha1.ContainerSpec{
+					Resources: &corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU: resource.MustParse("500m"),
+						},
+					},
+				},
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		baseArgs := make([]string, len(managerContainer.Args))
+		copy(baseArgs, managerContainer.Args)
+
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		for _, arg := range baseArgs {
+			g.Expect(managerContainer.Args).To(gomega.ContainElement(arg))
+		}
+		g.Expect(managerContainer.Args).To(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderConsole)))
+		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("500m"))
+	})
+
+	t.Run("logEncoder replaces existing base zap-encoder arg", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			LogEncoder: konfluxv1alpha1.LogEncoderConsole,
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		managerContainer.Args = append(managerContainer.Args, konfluxv1alpha1.ZapEncoderArg+"="+string(konfluxv1alpha1.LogEncoderJSON))
+
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		g.Expect(managerContainer.Args).To(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderConsole)))
+		g.Expect(managerContainer.Args).NotTo(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderJSON)))
+	})
+
+	t.Run("pacWebhookInsecureSSL=true injects PAC_WEBHOOK_INSECURE_SSL env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			PACWebhookInsecureSSL: boolPtr(true),
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		val, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeTrue())
+		g.Expect(val).To(gomega.Equal("1"))
+	})
+
+	t.Run("pacWebhookInsecureSSL omitted does not inject PAC_WEBHOOK_INSECURE_SSL env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		_, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeFalse())
+	})
+
+	t.Run("pacWebhookInsecureSSL=false removes PAC_WEBHOOK_INSECURE_SSL env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			PACWebhookInsecureSSL: boolPtr(false),
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		_, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeFalse(), "explicit false should remove the env var entirely")
+	})
+
+	t.Run("pacWebhookInsecureSSL with logEncoder and resources", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			PACWebhookInsecureSSL: boolPtr(true),
+			LogEncoder:            konfluxv1alpha1.LogEncoderConsole,
+			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
+				Manager: &konfluxv1alpha1.ContainerSpec{
+					Resources: &corev1.ResourceRequirements{
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU: resource.MustParse("500m"),
+						},
+					},
+				},
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		val, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeTrue())
+		g.Expect(val).To(gomega.Equal("1"))
+		g.Expect(managerContainer.Args).To(gomega.ContainElement(konfluxv1alpha1.ZapEncoderArg + "=" + string(konfluxv1alpha1.LogEncoderConsole)))
+		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("500m"))
+	})
+
+	t.Run("pacWebhookInsecureSSL=true takes precedence over manager.env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			PACWebhookInsecureSSL: boolPtr(true),
+			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
+				Manager: &konfluxv1alpha1.ContainerSpec{
+					Env: []corev1.EnvVar{
+						{Name: "PAC_WEBHOOK_INSECURE_SSL", Value: "0"},
+					},
+				},
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		val, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeTrue())
+		g.Expect(val).To(gomega.Equal("1"), "typed CRD field should take precedence over manager.env")
+	})
+
+	t.Run("pacWebhookInsecureSSL=false takes precedence over manager.env", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			PACWebhookInsecureSSL: boolPtr(false),
+			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
+				Manager: &konfluxv1alpha1.ContainerSpec{
+					Env: []corev1.EnvVar{
+						{Name: "PAC_WEBHOOK_INSECURE_SSL", Value: "1"},
+					},
+				},
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		_, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeFalse(), "explicit false should remove env var even if set in manager.env")
+	})
+
+	t.Run("pacWebhookInsecureSSL omitted lets manager.env pass through", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
+				Manager: &konfluxv1alpha1.ContainerSpec{
+					Env: []corev1.EnvVar{
+						{Name: "PAC_WEBHOOK_INSECURE_SSL", Value: "1"},
+					},
+				},
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		overlay := buildBuildControllerManagerOverlay(spec, nil, "")
+		err := overlay.ApplyToDeployment(deployment)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+		val, found := findEnvValue(managerContainer.Env, "PAC_WEBHOOK_INSECURE_SSL")
+		g.Expect(found).To(gomega.BeTrue())
+		g.Expect(val).To(gomega.Equal("1"), "env var should pass through when typed field is omitted")
 	})
 }
 
 func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 	t.Run("applies customizations to controller-manager deployment", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -162,14 +442,14 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("1"))
 	})
 
 	t.Run("ignores unknown deployment names", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -203,7 +483,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 
 	t.Run("handles nil controller-manager spec", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: nil,
 		}
 
@@ -212,13 +492,13 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Should not panic
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 	})
 
 	t.Run("handles empty spec", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
@@ -230,7 +510,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 
 	t.Run("applies replicas to controller-manager deployment", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Replicas: 3,
 			},
@@ -246,7 +526,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 
 	t.Run("applies default replicas when using default value", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Replicas: 1, // default value
 			},
@@ -262,7 +542,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 
 	t.Run("does not modify replicas when controller-manager spec is nil", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: nil,
 		}
 
@@ -276,7 +556,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 
 	t.Run("applies replicas together with container resources", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Replicas: 5,
 				Manager: &konfluxv1alpha1.ContainerSpec{
@@ -298,7 +578,7 @@ func TestApplyBuildServiceDeploymentCustomizations(t *testing.T) {
 		g.Expect(*deployment.Spec.Replicas).To(gomega.Equal(int32(5)))
 
 		// Check container resources
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("2"))
 	})
@@ -346,13 +626,13 @@ func (m *mockDiscoveryClient) ServerVersion() (*version.Info, error) {
 func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 	t.Run("sets PAC_WEBHOOK_URL on non-OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newDefaultClusterInfo(t), "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		pacURL, found := findPaCWebhookURLEnvValue(managerContainer.Env)
@@ -362,13 +642,13 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 
 	t.Run("does not set PAC_WEBHOOK_URL on OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newOpenShiftClusterInfo(t), "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		_, found := findPaCWebhookURLEnvValue(managerContainer.Env)
@@ -378,7 +658,7 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 	t.Run("CR env override takes precedence on non-OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		customURL := testCustomPaCURL
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Env: []corev1.EnvVar{
@@ -392,7 +672,7 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newDefaultClusterInfo(t), "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		pacURL, found := findPaCWebhookURLEnvValue(managerContainer.Env)
@@ -403,7 +683,7 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 	t.Run("CR env override works on OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		customURL := testCustomPaCURL
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Env: []corev1.EnvVar{
@@ -417,7 +697,7 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newOpenShiftClusterInfo(t), "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		pacURL, found := findPaCWebhookURLEnvValue(managerContainer.Env)
@@ -427,65 +707,89 @@ func TestApplyBuildServiceDeploymentCustomizations_PaCWebhookURL(t *testing.T) {
 
 	t.Run("nil ClusterInfo sets non-OpenShift default", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		pacURL, found := findPaCWebhookURLEnvValue(managerContainer.Env)
 		g.Expect(found).To(gomega.BeTrue(), "nil ClusterInfo should be treated as non-OpenShift")
 		g.Expect(pacURL).To(gomega.Equal(pacWebhookURLNonOpenShift))
 	})
 }
 
+func TestApplyBuildServiceDeploymentCustomizations_PaCNamespace(t *testing.T) {
+	t.Run("sets PAC_NAMESPACE on non-OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
+
+		deployment := getBuildServiceDeployment(t)
+		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newDefaultClusterInfo(t), "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+
+		val, found := findEnvValue(managerContainer.Env, pacNamespaceEnvName)
+		g.Expect(found).To(gomega.BeTrue(), "PAC_NAMESPACE should be set on non-OpenShift")
+		g.Expect(val).To(gomega.Equal(pacNamespaceNonOpenShift))
+	})
+
+	t.Run("does not set PAC_NAMESPACE on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
+
+		deployment := getBuildServiceDeployment(t)
+		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newOpenShiftClusterInfo(t), "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(managerContainer).NotTo(gomega.BeNil())
+
+		_, found := findEnvValue(managerContainer.Env, pacNamespaceEnvName)
+		g.Expect(found).To(gomega.BeFalse(), "PAC_NAMESPACE should NOT be set on OpenShift")
+	})
+}
+
 func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 	t.Run("updates volume reference to hashed ConfigMap", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 		configMapName := testWebhookConfigMapName
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, configMapName)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		var volFound bool
-		for _, vol := range deployment.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName && vol.ConfigMap != nil && vol.ConfigMap.Name == configMapName {
-				volFound = true
-				break
-			}
-		}
-		g.Expect(volFound).To(gomega.BeTrue(), "webhook-config volume should reference the hashed ConfigMap")
+		vol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol).NotTo(gomega.BeNil(), "webhook-config volume should exist")
+		g.Expect(vol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap.Name).To(gomega.Equal(configMapName), "webhook-config volume should reference the hashed ConfigMap")
 	})
 
 	t.Run("keeps placeholder name when webhook config is empty", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		deployment := getBuildServiceDeployment(t)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Volume should exist from the manifest with the placeholder name
-		var volFound bool
-		for _, vol := range deployment.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName && vol.ConfigMap != nil {
-				g.Expect(vol.ConfigMap.Name).To(gomega.Equal(webhookConfigBaseName),
-					"volume should keep the placeholder ConfigMap name")
-				g.Expect(*vol.ConfigMap.Optional).To(gomega.BeTrue(),
-					"volume should be optional so the pod starts without a ConfigMap")
-				volFound = true
-				break
-			}
-		}
-		g.Expect(volFound).To(gomega.BeTrue(), "webhook-config volume should be present from manifest")
+		vol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol).NotTo(gomega.BeNil(), "webhook-config volume should exist")
+		g.Expect(vol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap.Name).To(gomega.Equal(webhookConfigBaseName),
+			"volume should keep the placeholder ConfigMap name")
+		g.Expect(*vol.ConfigMap.Optional).To(gomega.BeTrue(),
+			"volume should be optional so the pod starts without a ConfigMap")
 	})
 
 	t.Run("different hashed names produce different volume references", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		content1 := `{"https://github.com":"https://smee.example.com/hook1"}`
 		content2 := `{"https://github.com":"https://smee.example.com/hook2"}`
@@ -502,24 +806,17 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		err = applyBuildServiceDeploymentCustomizations(deployment2, spec, nil, name2)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		var vol1Name, vol2Name string
-		for _, vol := range deployment1.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName {
-				vol1Name = vol.ConfigMap.Name
-			}
-		}
-		for _, vol := range deployment2.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName {
-				vol2Name = vol.ConfigMap.Name
-			}
-		}
-		g.Expect(vol1Name).To(gomega.Equal(name1))
-		g.Expect(vol2Name).To(gomega.Equal(name2))
+		vol1 := kubernetes.FindVolume(deployment1.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol1).NotTo(gomega.BeNil())
+		vol2 := kubernetes.FindVolume(deployment2.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol2).NotTo(gomega.BeNil())
+		g.Expect(vol1.ConfigMap.Name).To(gomega.Equal(name1))
+		g.Expect(vol2.ConfigMap.Name).To(gomega.Equal(name2))
 	})
 
 	t.Run("re-applying with new hashed name does not duplicate volumes", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 
 		content1 := `{"https://github.com":"https://smee.example.com/hook1"}`
 		content2 := `{"https://github.com":"https://smee.example.com/hook2"}`
@@ -550,7 +847,7 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 
 	t.Run("webhook config works with nil spec on OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{}
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{}
 		configMapName := testWebhookConfigMapName
 
 		deployment := getBuildServiceDeployment(t)
@@ -558,17 +855,13 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		// Volume should reference the hashed ConfigMap
-		var volFound bool
-		for _, vol := range deployment.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName && vol.ConfigMap != nil && vol.ConfigMap.Name == configMapName {
-				volFound = true
-				break
-			}
-		}
-		g.Expect(volFound).To(gomega.BeTrue(), "webhook-config volume should reference the hashed ConfigMap")
+		vol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol).NotTo(gomega.BeNil(), "webhook-config volume should exist")
+		g.Expect(vol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap.Name).To(gomega.Equal(configMapName), "webhook-config volume should reference the hashed ConfigMap")
 
 		// PAC_WEBHOOK_URL should NOT be set on OpenShift
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		_, found := findPaCWebhookURLEnvValue(managerContainer.Env)
 		g.Expect(found).To(gomega.BeFalse())
@@ -576,7 +869,7 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 
 	t.Run("does not set PAC_WEBHOOK_URL when webhookURLs configured on non-OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			WebhookURLs: map[string]string{
 				"https://gitlab.com": "https://smee.example.com/hook",
 			},
@@ -587,7 +880,7 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newDefaultClusterInfo(t), configMapName)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		_, found := findPaCWebhookURLEnvValue(managerContainer.Env)
@@ -597,7 +890,7 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 	t.Run("user PAC_WEBHOOK_URL override with webhookURLs on non-OpenShift", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		customURL := testCustomPaCURL
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Env: []corev1.EnvVar{
@@ -615,7 +908,7 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, newDefaultClusterInfo(t), configMapName)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 
 		// User-specified PAC_WEBHOOK_URL is set even when webhookURLs are configured
@@ -624,14 +917,10 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		g.Expect(pacURL).To(gomega.Equal(customURL))
 
 		// Webhook config volume should reference the hashed ConfigMap
-		var volFound bool
-		for _, vol := range deployment.Spec.Template.Spec.Volumes {
-			if vol.Name == webhookConfigVolName && vol.ConfigMap != nil && vol.ConfigMap.Name == configMapName {
-				volFound = true
-				break
-			}
-		}
-		g.Expect(volFound).To(gomega.BeTrue())
+		vol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(vol).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap.Name).To(gomega.Equal(configMapName))
 	})
 }
 
@@ -641,14 +930,14 @@ func TestApplyBuildServiceDeploymentCustomizations_ResourceMerging(t *testing.T)
 
 		// Get deployment and set existing requests
 		deployment := getBuildServiceDeployment(t)
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil(), "manager container must exist")
 		managerContainer.Resources.Requests = corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("50m"),
 			corev1.ResourceMemory: resource.MustParse("64Mi"),
 		}
 
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -663,7 +952,7 @@ func TestApplyBuildServiceDeploymentCustomizations_ResourceMerging(t *testing.T)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer = testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("500m"))
 		g.Expect(managerContainer.Resources.Requests.Cpu().String()).To(gomega.Equal("50m"))
@@ -675,14 +964,14 @@ func TestApplyBuildServiceDeploymentCustomizations_ResourceMerging(t *testing.T)
 
 		// Get deployment and set existing limits
 		deployment := getBuildServiceDeployment(t)
-		managerContainer := testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil(), "manager container must exist")
 		managerContainer.Resources.Limits = corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("1"),
 			corev1.ResourceMemory: resource.MustParse("512Mi"),
 		}
 
-		spec := konfluxv1alpha1.KonfluxBuildServiceSpec{
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
 			BuildControllerManager: &konfluxv1alpha1.ControllerManagerDeploymentSpec{
 				Manager: &konfluxv1alpha1.ContainerSpec{
 					Resources: &corev1.ResourceRequirements{
@@ -697,10 +986,162 @@ func TestApplyBuildServiceDeploymentCustomizations_ResourceMerging(t *testing.T)
 		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
-		managerContainer = testutil.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		managerContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
 		g.Expect(managerContainer).NotTo(gomega.BeNil())
 		g.Expect(managerContainer.Resources.Limits.Cpu().String()).To(gomega.Equal("1"))
 		g.Expect(managerContainer.Resources.Limits.Memory().String()).To(gomega.Equal("512Mi"))
 		g.Expect(managerContainer.Resources.Requests.Cpu().String()).To(gomega.Equal("100m"))
 	})
 }
+
+func TestApplyTrustedCAMount(t *testing.T) {
+	findTrustedCAVolume := func(deployment *appsv1.Deployment) *corev1.Volume {
+		t.Helper()
+		return kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, common.TrustedCAVolumeName)
+	}
+	findTrustedCAMount := func(deployment *appsv1.Deployment) *corev1.VolumeMount {
+		t.Helper()
+		manager := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		if manager == nil {
+			return nil
+		}
+		return kubernetes.FindVolumeMount(manager.VolumeMounts, common.TrustedCAVolumeName)
+	}
+
+	t.Run("deployment customization retargets trusted-ca and stamps the hash", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			TrustedCA: &konfluxv1alpha1.TrustedCAConfigMap{
+				Name: "custom-ca-bundle",
+				Key:  "tls.pem",
+			},
+		}
+		hash := contenthash.String("-----BEGIN CERTIFICATE-----\nnew\n-----END CERTIFICATE-----\n")
+		deployment := getBuildServiceDeployment(t)
+		err := applyBuildServiceDeploymentCustomizationsWithHash(deployment, spec, nil, "", hash)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		mount := findTrustedCAMount(deployment)
+		g.Expect(mount).NotTo(gomega.BeNil())
+		g.Expect(mount.MountPath).To(gomega.Equal(common.TrustedCADefaultFileMountPath))
+		g.Expect(mount.SubPath).To(gomega.Equal(common.TrustedCADefaultFileVolumePath))
+
+		vol := findTrustedCAVolume(deployment)
+		g.Expect(vol).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(vol.ConfigMap.Name).To(gomega.Equal(spec.TrustedCA.Name))
+		g.Expect(vol.ConfigMap.Optional).NotTo(gomega.BeNil())
+		g.Expect(*vol.ConfigMap.Optional).To(gomega.BeFalse())
+		g.Expect(vol.ConfigMap.Items).To(gomega.ConsistOf(corev1.KeyToPath{
+			Key:  spec.TrustedCA.Key,
+			Path: common.TrustedCADefaultFileVolumePath,
+		}))
+		g.Expect(deployment.Spec.Template.Annotations).To(gomega.HaveKeyWithValue(common.TrustedCAHashAnnotation, hash))
+	})
+
+	t.Run("preserves other volumes when trustedCA is set", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		spec := konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+			TrustedCA: &konfluxv1alpha1.TrustedCAConfigMap{
+				Name: "custom-ca-bundle",
+				Key:  "tls.pem",
+			},
+		}
+
+		deployment := getBuildServiceDeployment(t)
+		originalVolNames := make([]string, len(deployment.Spec.Template.Spec.Volumes))
+		for i, v := range deployment.Spec.Template.Spec.Volumes {
+			originalVolNames[i] = v.Name
+		}
+		manager := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(manager).NotTo(gomega.BeNil())
+		originalMountNames := make([]string, len(manager.VolumeMounts))
+		for i, m := range manager.VolumeMounts {
+			originalMountNames[i] = m.Name
+		}
+		webhookBefore := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(webhookBefore).NotTo(gomega.BeNil())
+		g.Expect(webhookBefore.ConfigMap).NotTo(gomega.BeNil())
+		webhookCMName := webhookBefore.ConfigMap.Name
+		webhookItems := append([]corev1.KeyToPath(nil), webhookBefore.ConfigMap.Items...)
+		metricsBefore := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, "metrics-certs")
+		g.Expect(metricsBefore).NotTo(gomega.BeNil())
+		g.Expect(metricsBefore.Secret).NotTo(gomega.BeNil())
+		metricsSecretName := metricsBefore.Secret.SecretName
+
+		err := applyBuildServiceDeploymentCustomizations(deployment, spec, nil, "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		gotVolNames := make([]string, len(deployment.Spec.Template.Spec.Volumes))
+		for i, v := range deployment.Spec.Template.Spec.Volumes {
+			gotVolNames[i] = v.Name
+		}
+		g.Expect(gotVolNames).To(gomega.ConsistOf(originalVolNames))
+
+		manager = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, buildManagerContainerName)
+		g.Expect(manager).NotTo(gomega.BeNil())
+		gotMountNames := make([]string, len(manager.VolumeMounts))
+		for i, m := range manager.VolumeMounts {
+			gotMountNames[i] = m.Name
+		}
+		g.Expect(gotMountNames).To(gomega.ConsistOf(originalMountNames))
+
+		webhookVol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, webhookConfigVolName)
+		g.Expect(webhookVol).NotTo(gomega.BeNil())
+		g.Expect(webhookVol.ConfigMap).NotTo(gomega.BeNil())
+		g.Expect(webhookVol.ConfigMap.Name).To(gomega.Equal(webhookCMName))
+		g.Expect(webhookVol.ConfigMap.Items).To(gomega.Equal(webhookItems))
+
+		metricsVol := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, "metrics-certs")
+		g.Expect(metricsVol).NotTo(gomega.BeNil())
+		g.Expect(metricsVol.Secret).NotTo(gomega.BeNil())
+		g.Expect(metricsVol.Secret.SecretName).To(gomega.Equal(metricsSecretName))
+	})
+}
+
+func TestReconcileEnsureTrustedCAConfigMapError(t *testing.T) {
+	scheme := runtime.NewScheme()
+	g := gomega.NewWithT(t)
+	g.Expect(clientgoscheme.AddToScheme(scheme)).To(gomega.Succeed())
+	g.Expect(konfluxv1alpha1.AddToScheme(scheme)).To(gomega.Succeed())
+
+	bs := &konfluxv1alpha1.KonfluxBuildService{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "konflux.konflux-ci.dev/v1alpha1",
+			Kind:       "KonfluxBuildService",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: CRName,
+			UID:  "test-uid",
+		},
+		Spec: konfluxv1alpha1.NewKonfluxBuildServiceSpec(
+			konfluxv1alpha1.KonfluxBuildServiceConfigSpec{},
+			testutil.DefaultComponentMetricsConfig(),
+		),
+	}
+
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(bs).WithStatusSubresource(bs).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+				cm, ok := obj.(*corev1.ConfigMap)
+				if ok && cm.Name == common.TrustedCAConfigMapName {
+					return fmt.Errorf("simulated trusted-ca apply failure")
+				}
+				return nil
+			},
+		}).Build()
+
+	r := &KonfluxBuildServiceReconciler{
+		Client:      c,
+		Scheme:      scheme,
+		ObjectStore: testutil.GetTestObjectStore(t),
+		ClusterInfo: newOpenShiftClusterInfo(t),
+	}
+
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}})
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("failed to apply trusted-ca ConfigMap in " + webhookConfigNamespace))
+	g.Expect(err.Error()).To(gomega.ContainSubstring("simulated trusted-ca apply failure"))
+}
+
+func boolPtr(b bool) *bool { return &b }

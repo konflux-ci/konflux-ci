@@ -21,24 +21,35 @@ import (
 	"fmt"
 	"path/filepath"
 
+	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/clock"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/common"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	crdhandler "github.com/konflux-ci/konflux-ci/operator/internal/controller/handler"
 	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
@@ -58,40 +69,63 @@ const (
 	quayCABundleMountPath      = "/etc/ssl/certs/quay-ca"
 	quayAdditionalCAEnvVar     = "QUAY_ADDITIONAL_CA"
 	defaultQuayCAConfigMapName = "quay-ca-bundle"
+
+	imagePrunerCronJobName            = "image-controller-image-pruner-cronjob"
+	imagePrunerContainerName          = "image-pruner"
+	notificationResetterCronJobName   = "image-controller-notification-resetter-cronjob"
+	notificationResetterContainerName = "notification-resetter"
+
+	imageControllerNamespace = "image-controller"
 )
 
 // ImageControllerCleanupGVKs defines which resource types should be cleaned up when they are
-// no longer part of the desired state. All resources managed by this controller are always
-// applied, so no cleanup GVKs are needed (they're always tracked and never become orphans).
-var ImageControllerCleanupGVKs = []schema.GroupVersionKind{}
+// no longer part of the desired state. Metrics scrape resources may be skipped during apply
+// (componentMetrics disabled) or removed across releases while metrics stay enabled.
+var ImageControllerCleanupGVKs = append([]schema.GroupVersionKind(nil), kubernetes.ComponentMetricsOrphanCleanupGVKs...)
 
 // ImageControllerClusterScopedAllowList restricts which cluster-scoped resources can be deleted
-// during orphan cleanup. All cluster-scoped resources managed by this controller are always
-// applied, so no allow list is needed (they're always tracked and never become orphans).
-var ImageControllerClusterScopedAllowList tracking.ClusterScopedAllowList = nil
+// during orphan cleanup. Only metrics scrape ClusterRoles and ClusterRoleBindings are listed;
+// other cluster-scoped RBAC managed by this controller is always applied and stays tracked.
+var ImageControllerClusterScopedAllowList = tracking.ClusterScopedAllowList{
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}: sets.New(
+		"image-controller-metrics-reader",
+	),
+	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}: sets.New(
+		"prometheus-image-controller-metrics-reader",
+	),
+}
 
 // KonfluxImageControllerReconciler reconciles a KonfluxImageController object
 type KonfluxImageControllerReconciler struct {
 	client.Client
-	Scheme      *runtime.Scheme
-	ObjectStore *manifests.ObjectStore
+	Scheme              *runtime.Scheme
+	ObjectStore         *manifests.ObjectStore
+	ClusterInfo         *clusterinfo.Info
+	TokenCreator        kubernetes.TokenCreator
+	Clock               clock.Clock
+	TokenRotationEvents <-chan event.TypedGenericEvent[client.Object]
+	// SecretReader loads metrics TLS Secrets; prefer mgr.GetAPIReader() to avoid stale cache.
+	SecretReader client.Reader
 }
 
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluximagecontrollers,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluximagecontrollers/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluximagecontrollers/finalizers,verbs=update
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=services;secrets;serviceaccounts,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=cronjobs,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=services;serviceaccounts,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=serviceaccounts/token,verbs=create
 // +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,resourceNames=image-controller-leader-election-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=image-controller-leader-election-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=image-controller-imagerepository-editor-role;image-controller-imagerepository-viewer-role;image-controller-manager-role;image-controller-metrics-auth-role,verbs=bind;escalate
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=image-controller-manager-rolebinding;image-controller-metrics-auth-rolebinding,verbs=bind
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=image-controller-imagerepository-editor-role;image-controller-imagerepository-viewer-role;image-controller-manager-role;image-controller-metrics-auth-role;image-controller-metrics-reader,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=image-controller-manager-rolebinding;image-controller-metrics-auth-rolebinding;prometheus-image-controller-metrics-reader,verbs=bind
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;patch
-// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;patch
+// +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
@@ -127,6 +161,43 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
+	scrapeResult := reconcile.Result{}
+	if imageController.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
+		// Deferred ServiceMonitor apply: mint scrape token, wait for metrics TLS, apply SM.
+		scraper := kubernetes.OperandMetricsScraperSA(imageControllerNamespace)
+		var scrapeErr error
+		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
+			Client:             r.Client,
+			SecretReader:       r.SecretReader,
+			Clock:              r.Clock,
+			TokenCreator:       r.TokenCreator,
+			Scraper:            scraper,
+			OperandNamespace:   imageControllerNamespace,
+			ServiceMonitorName: "image-controller",
+			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
+				return tc.ApplyOwned(applyCtx, secret)
+			},
+			ApplyServiceMonitor: func(applyCtx context.Context) error {
+				objects, storeErr := r.ObjectStore.GetForComponent(manifests.ImageController)
+				if storeErr != nil {
+					return fmt.Errorf("get manifests for ServiceMonitor apply: %w", storeErr)
+				}
+				sm, ok := common.OperandServiceMonitorFromObjects(objects, imageControllerNamespace, "image-controller")
+				if !ok {
+					return fmt.Errorf("operand ServiceMonitor %s/%s not found in embedded manifests",
+						imageControllerNamespace, "image-controller")
+				}
+				if err := common.ApplyMetricsScraperBindingSubjects(imageControllerNamespace, sm); err != nil {
+					return fmt.Errorf("apply metrics scraper binding subjects for ServiceMonitor: %w", err)
+				}
+				return tc.ApplyOwned(applyCtx, sm)
+			},
+		})
+		if scrapeErr != nil {
+			return errHandler.HandleWithReason(ctx, scrapeErr, condition.ReasonApplyFailed, "reconcile prometheus scrape token")
+		}
+	}
+
 	// Cleanup orphaned resources
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, imageController.Name, ImageControllerCleanupGVKs,
 		tracking.WithClusterScopedAllowList(ImageControllerClusterScopedAllowList)); err != nil {
@@ -145,22 +216,64 @@ func (r *KonfluxImageControllerReconciler) Reconcile(ctx context.Context, req ct
 	}
 
 	log.Info("Successfully reconciled KonfluxImageController")
-	return ctrl.Result{}, nil
+	return scrapeResult, nil
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
 func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.KonfluxImageController) error {
+	log := logf.FromContext(ctx)
+
+	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
+	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
+
 	objects, err := r.ObjectStore.GetForComponent(manifests.ImageController)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for ImageController: %w", err)
 	}
 
 	for _, obj := range objects {
+		// Deferred ServiceMonitor apply: skip operand SM until ReconcilePrometheusScrapeToken
+		// applies it after prometheus-scrape-token is readable.
+		if deferServiceMonitor && kubernetes.IsComponentMetricsServiceMonitor(obj) {
+			log.V(2).Info("Deferring operand ServiceMonitor apply until scrape token and metrics TLS are ready",
+				"kind", tracking.GetKind(obj),
+				"name", obj.GetName(),
+				"namespace", obj.GetNamespace(),
+			)
+			continue
+		}
+		if !metricsEnabled && kubernetes.IsComponentMetricsScrapeResource(obj) {
+			log.V(1).Info("Skipping component metrics scrape resource",
+				"kind", tracking.GetKind(obj),
+				"name", obj.GetName(),
+				"namespace", obj.GetNamespace(),
+			)
+			continue
+		}
+
 		if deployment, ok := obj.(*appsv1.Deployment); ok {
-			if err := applyImageControllerDeploymentCustomizations(deployment, owner.Spec); err != nil {
+			if err := applyImageControllerDeploymentCustomizations(deployment, owner.Spec.KonfluxImageControllerConfigSpec); err != nil {
 				return fmt.Errorf("failed to apply customizations to deployment %s: %w", deployment.Name, err)
 			}
+		}
+
+		if cronJob, ok := obj.(*batchv1.CronJob); ok {
+			var cronErr error
+			switch cronJob.Name {
+			case imagePrunerCronJobName:
+				cronErr = applyImagePrunerCustomizations(cronJob, owner.Spec.KonfluxImageControllerConfigSpec)
+			case notificationResetterCronJobName:
+				cronErr = applyNotificationResetterCustomizations(cronJob, owner.Spec.KonfluxImageControllerConfigSpec)
+			default:
+			}
+			if cronErr != nil {
+				return fmt.Errorf("failed to apply customizations to CronJob %s: %w", cronJob.Name, cronErr)
+			}
+		}
+
+		if err := common.ApplyMetricsScraperBindingSubjects(imageControllerNamespace, obj); err != nil {
+			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
 
 		// Apply with ownership using the tracking client
@@ -173,9 +286,12 @@ func (r *KonfluxImageControllerReconciler) applyManifests(ctx context.Context, t
 }
 
 // applyImageControllerDeploymentCustomizations applies user-defined customizations to ImageController deployments.
-func applyImageControllerDeploymentCustomizations(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxImageControllerSpec) error {
+func applyImageControllerDeploymentCustomizations(deployment *appsv1.Deployment, spec konfluxv1alpha1.KonfluxImageControllerConfigSpec) error {
 	switch deployment.Name {
 	case controllerManagerDeploymentName:
+		if spec.ImageControllerManager != nil {
+			deployment.Spec.Replicas = &spec.ImageControllerManager.Replicas
+		}
 		overlay, err := buildImageControllerManagerOverlay(spec)
 		if err != nil {
 			return err
@@ -188,35 +304,62 @@ func applyImageControllerDeploymentCustomizations(deployment *appsv1.Deployment,
 }
 
 // buildImageControllerManagerOverlay builds the pod overlay for the controller-manager deployment.
-// When QuayCABundle is configured, it updates the ConfigMap volume name and sets the
-// QUAY_ADDITIONAL_CA environment variable pointing to the mounted CA certificate file.
-func buildImageControllerManagerOverlay(spec konfluxv1alpha1.KonfluxImageControllerSpec) (*customization.PodOverlay, error) {
-	if spec.QuayCABundle == nil {
-		return customization.NewPodOverlay(), nil
-	}
-
-	key := spec.QuayCABundle.Key
-	if filepath.Base(key) != key || key == "." || key == ".." {
-		return nil, fmt.Errorf("invalid CA bundle key %q: must be a plain filename without path separators or traversal sequences", key)
-	}
-
-	certPath := filepath.Join(quayCABundleMountPath, key)
-
+// QuayCABundle logic (volume update + QUAY_ADDITIONAL_CA env var) is applied first.
+// User resources/env from ImageControllerManager.Manager are applied via FromContainerSpec,
+// followed by automatic leader election based on the replica count.
+func buildImageControllerManagerOverlay(spec konfluxv1alpha1.KonfluxImageControllerConfigSpec) (*customization.PodOverlay, error) {
+	var containerOpts []customization.ContainerOption
 	var podOpts []customization.PodOverlayOption
-	if spec.QuayCABundle.ConfigMapName != defaultQuayCAConfigMapName {
-		podOpts = append(podOpts, customization.WithConfigMapVolumeUpdate(quayCABundleVolumeName, spec.QuayCABundle.ConfigMapName))
-	}
 
-	podOpts = append(podOpts, customization.WithContainerOpts(
-		managerContainerName,
-		customization.DeploymentContext{},
-		customization.WithEnv(corev1.EnvVar{
+	if spec.QuayCABundle != nil {
+		key := spec.QuayCABundle.Key
+		if filepath.Base(key) != key || key == "." || key == ".." {
+			return nil, fmt.Errorf("invalid CA bundle key %q: must be a plain filename without path separators or traversal sequences", key)
+		}
+
+		certPath := filepath.Join(quayCABundleMountPath, key)
+
+		if spec.QuayCABundle.ConfigMapName != defaultQuayCAConfigMapName {
+			podOpts = append(podOpts, customization.WithConfigMapVolumeUpdate(quayCABundleVolumeName, spec.QuayCABundle.ConfigMapName))
+		}
+
+		containerOpts = append(containerOpts, customization.WithEnv(corev1.EnvVar{
 			Name:  quayAdditionalCAEnvVar,
 			Value: certPath,
-		}),
-	))
+		}))
+	}
 
+	var deployCtx customization.DeploymentContext
+	var managerSpec *konfluxv1alpha1.ContainerSpec
+	if spec.ImageControllerManager != nil {
+		managerSpec = spec.ImageControllerManager.Manager
+		deployCtx = customization.DeploymentContext{Replicas: spec.ImageControllerManager.Replicas}
+	}
+
+	containerOpts = append(containerOpts,
+		customization.FromContainerSpec(managerSpec),
+	)
+
+	if spec.LogEncoder != "" {
+		podOpts = append(podOpts, customization.WithArgReplace(
+			managerContainerName, konfluxv1alpha1.ZapEncoderArg+"="+string(spec.LogEncoder)))
+	}
+
+	podOpts = append(podOpts,
+		customization.WithContainerOpts(managerContainerName, deployCtx, containerOpts...),
+		customization.WithLeaderElection(managerContainerName, deployCtx.Replicas),
+	)
 	return customization.NewPodOverlay(podOpts...), nil
+}
+
+// applyImagePrunerCustomizations applies user-defined customizations to the image-pruner CronJob.
+func applyImagePrunerCustomizations(cj *batchv1.CronJob, spec konfluxv1alpha1.KonfluxImageControllerConfigSpec) error {
+	return customization.ApplyCronJobContainerSpec(cj, imagePrunerContainerName, spec.ImagePruner)
+}
+
+// applyNotificationResetterCustomizations applies user-defined customizations to the notification-resetter CronJob.
+func applyNotificationResetterCustomizations(cj *batchv1.CronJob, spec konfluxv1alpha1.KonfluxImageControllerConfigSpec) error {
+	return customization.ApplyCronJobContainerSpec(cj, notificationResetterContainerName, spec.NotificationResetter)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -225,22 +368,55 @@ func (r *KonfluxImageControllerReconciler) SetupWithManager(mgr ctrl.Manager) er
 	if err != nil {
 		return err
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		For(&konfluxv1alpha1.KonfluxImageController{}).
 		Named("konfluximagecontroller").
 		// Use predicates to filter out unnecessary updates and prevent reconcile loops
 		// Deployments: watch spec changes AND readiness status changes
 		Owns(&appsv1.Deployment{}, builder.WithPredicates(predicate.DeploymentReadinessPredicate)).
-		Owns(&corev1.Service{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&batchv1.CronJob{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
+		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Namespace{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
+		Owns(&certmanagerv1.Certificate{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&certmanagerv1.Issuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		// Watch CRDs so that out-of-band deletion triggers reconcile and re-apply.
 		Watches(&apiextensionsv1.CustomResourceDefinition{},
-			handler.EnqueueRequestsFromMapFunc(crdMapFunc)).
-		Complete(r)
+			handler.EnqueueRequestsFromMapFunc(crdMapFunc))
+
+	if r.TokenCreator != nil {
+		controllerBuilder = controllerBuilder.Owns(
+			&corev1.Secret{},
+			builder.WithPredicates(predicate.PrometheusScrapeTokenSecretPredicate),
+		)
+		if sm, ok := common.OperandServiceMonitorWatchObjectIfInstalled(mgr.GetRESTMapper()); ok {
+			controllerBuilder = controllerBuilder.Owns(sm)
+		}
+		// metrics-server-cert is created by cert-manager (not CR ownerRefs).
+		controllerBuilder = controllerBuilder.Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+				if obj.GetNamespace() != imageControllerNamespace {
+					return nil
+				}
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
+			}),
+			builder.WithPredicates(predicate.MetricsTLSSecretPredicate),
+		)
+	}
+	if r.TokenRotationEvents != nil && r.TokenCreator != nil {
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Channel(
+			r.TokenRotationEvents,
+			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, _ client.Object) []reconcile.Request {
+				return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
+			}),
+		))
+	}
+
+	return controllerBuilder.Complete(r)
 }

@@ -27,14 +27,8 @@ rules:
 - apiGroups:
   - ""
   resources:
-  - groups
-  - users
-  verbs:
-  - impersonate
-- apiGroups:
-  - ""
-  resources:
   - namespaces
+  - serviceaccounts
   - services
   verbs:
   - create
@@ -45,14 +39,40 @@ rules:
   - watch
 - apiGroups:
   - ""
+  resourceNames:
+  - metrics-server-cert
   resources:
-  - serviceaccounts
+  - secrets
   verbs:
-  - create
   - get
   - list
-  - patch
   - watch
+- apiGroups:
+  - ""
+  resources:
+  - serviceaccounts/token
+  verbs:
+  - create
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - integration-service-mutating-webhook-configuration
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - release-service-mutating-webhook-configuration
+  resources:
+  - mutatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
 - apiGroups:
   - admissionregistration.k8s.io
   resources:
@@ -60,10 +80,28 @@ rules:
   - validatingwebhookconfigurations
   verbs:
   - create
-  - get
   - list
-  - patch
   - watch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - integration-service-validating-webhook-configuration
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
+- apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - release-service-validating-webhook-configuration
+  resources:
+  - validatingwebhookconfigurations
+  verbs:
+  - delete
+  - get
+  - patch
 - apiGroups:
   - apiextensions.k8s.io
   resources:
@@ -103,31 +141,15 @@ rules:
   - releaseserviceconfigs
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
   - watch
-- apiGroups:
-  - authorization.k8s.io
-  resources:
-  - localsubjectaccessreviews
-  verbs:
-  - create
 - apiGroups:
   - batch
   resources:
   - cronjobs
-  verbs:
-  - create
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - cert-manager.io
-  resources:
-  - certificates
-  - clusterissuers
   verbs:
   - create
   - delete
@@ -138,9 +160,12 @@ rules:
 - apiGroups:
   - cert-manager.io
   resources:
+  - certificates
+  - clusterissuers
   - issuers
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
@@ -149,16 +174,11 @@ rules:
   - config.openshift.io
   resources:
   - clusterversions
+  - ingresses
   verbs:
   - get
   - list
   - watch
-- apiGroups:
-  - config.openshift.io
-  resources:
-  - ingresses
-  verbs:
-  - get
 - apiGroups:
   - console.openshift.io
   resources:
@@ -272,25 +292,27 @@ rules:
   - patch
   - update
 - apiGroups:
-  - kyverno.io
+  - monitoring.coreos.com
   resources:
-  - clusterpolicies
+  - servicemonitors
   verbs:
   - create
+  - delete
   - get
   - list
   - patch
   - watch
 - apiGroups:
   - monitoring.coreos.com
+  resourceNames:
+  - controller-manager-metrics-monitor
   resources:
   - servicemonitors
   verbs:
   - create
+  - delete
   - get
-  - list
   - patch
-  - watch
 - apiGroups:
   - networking.k8s.io
   resources:
@@ -309,17 +331,6 @@ rules:
   - networkpolicies
   verbs:
   - create
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resources:
-  - clusterrolebindings
-  verbs:
-  - bind
-  - create
   - delete
   - get
   - list
@@ -331,6 +342,7 @@ rules:
   - build-pipeline-runner-rolebinding
   - build-service-manager-rolebinding
   - build-service-metrics-auth-rolebinding
+  - prometheus-build-service-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -341,6 +353,7 @@ rules:
   - dex
   - konflux-proxy
   - konflux-proxy-namespace-lister
+  - prometheus-konflux-ui-proxy-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -350,6 +363,7 @@ rules:
   resourceNames:
   - image-controller-manager-rolebinding
   - image-controller-metrics-auth-rolebinding
+  - prometheus-image-controller-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -361,15 +375,29 @@ rules:
   - integration-service-metrics-auth-rolebinding
   - integration-service-snapshot-garbage-collector
   - integration-service-tekton-role-binding
-  - kyverno-background-controller-konflux-integration-runner
+  - prometheus-integration-service-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
   - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-operator-prometheus-konflux-operator-metrics-reader
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+  - create
+  - delete
+  - get
+  - patch
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
   - namespace-lister-authorizer
+  - namespace-lister-metrics-auth-rolebinding
+  - prometheus-namespace-lister-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -377,6 +405,7 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
+  - prometheus-release-service-metrics-reader
   - release-service-application-role-binding
   - release-service-component-role-binding
   - release-service-environment-role-binding
@@ -403,11 +432,13 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resources:
+  - clusterrolebindings
   - clusterroles
+  - rolebindings
+  - roles
   verbs:
   - create
   - delete
-  - escalate
   - get
   - list
   - patch
@@ -418,6 +449,7 @@ rules:
   - appstudio-pipelines-runner
   - build-service-manager-role
   - build-service-metrics-auth-role
+  - build-service-metrics-reader
   resources:
   - clusterroles
   verbs:
@@ -429,6 +461,7 @@ rules:
   - dex
   - konflux-proxy
   - konflux-proxy-namespace-lister
+  - konflux-ui-proxy-metrics-reader
   resources:
   - clusterroles
   verbs:
@@ -438,6 +471,7 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - enterprisecontract-configmap-viewer-role
+  - enterprisecontractpolicy-editor-role
   - enterprisecontractpolicy-viewer-role
   resources:
   - clusterroles
@@ -451,6 +485,7 @@ rules:
   - image-controller-imagerepository-viewer-role
   - image-controller-manager-role
   - image-controller-metrics-auth-role
+  - image-controller-metrics-reader
   resources:
   - clusterroles
   verbs:
@@ -459,11 +494,18 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
+  - integration-service-componentgroup-admin-role
+  - integration-service-componentgroup-editor-role
+  - integration-service-componentgroup-viewer-role
   - integration-service-integrationtestscenario-admin-role
   - integration-service-integrationtestscenario-editor-role
   - integration-service-integrationtestscenario-viewer-role
   - integration-service-manager-role
   - integration-service-metrics-auth-role
+  - integration-service-metrics-reader
+  - integration-service-nudgeconfig-admin-role
+  - integration-service-nudgeconfig-editor-role
+  - integration-service-nudgeconfig-viewer-role
   - integration-service-snapshot-garbage-collector
   - integration-service-tekton-editor-role
   - konflux-integration-runner
@@ -471,6 +513,26 @@ rules:
   - clusterroles
   verbs:
   - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - konflux-admin-user-actions-batch
+  - konflux-admin-user-actions-core
+  - konflux-admin-user-actions-extra
+  - konflux-builder-bot-actions
+  - konflux-contributor-user-actions-core
+  - konflux-contributor-user-actions-extra
+  - konflux-kueue-visibility
+  - konflux-maintainer-user-actions-core
+  - konflux-maintainer-user-actions-extra
+  - konflux-releaser-bot-actions
+  - konflux-self-access-reviewer
+  - konflux-viewer-user-actions-core
+  - konflux-viewer-user-actions-extra
+  resources:
+  - clusterroles
+  verbs:
   - escalate
 - apiGroups:
   - rbac.authorization.k8s.io
@@ -491,7 +553,18 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
+  - konflux-operator-metrics-reader
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
   - namespace-lister-authorizer
+  - namespace-lister-metrics-auth-role
+  - namespace-lister-metrics-reader
   resources:
   - clusterroles
   verbs:
@@ -501,11 +574,13 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - release-pipeline-resource-role
+  - release-pipeline-resource-role-core
   - release-service-application-role
   - release-service-component-role
   - release-service-environment-viewer-role
   - release-service-manager-role
   - release-service-metrics-auth-role
+  - release-service-metrics-reader
   - release-service-release-editor-role
   - release-service-release-viewer-role
   - release-service-releaseplan-editor-role
@@ -584,18 +659,6 @@ rules:
   - bind
 - apiGroups:
   - rbac.authorization.k8s.io
-  resources:
-  - rolebindings
-  - roles
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - watch
-- apiGroups:
-  - rbac.authorization.k8s.io
   resourceNames:
   - build-service-leader-election-role
   resources:
@@ -645,10 +708,18 @@ rules:
   - securitycontextconstraints
   verbs:
   - create
-  - get
   - list
-  - patch
   - watch
+- apiGroups:
+  - security.openshift.io
+  resourceNames:
+  - appstudio-pipelines-scc
+  resources:
+  - securitycontextconstraints
+  verbs:
+  - delete
+  - get
+  - patch
 - apiGroups:
   - trust.cert-manager.io
   resources:

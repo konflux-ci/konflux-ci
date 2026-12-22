@@ -16,6 +16,14 @@ metadata:
     app.kubernetes.io/managed-by: kustomize
   name: konflux
 spec:
+  # installationType selects the set of services the operator deploys:
+  #   "standard" (default): deploys all core services.
+  #   "spoke": deploys Info and RBAC by default for MultiKueue spoke clusters.
+  # Optional components (imageController, internalRegistry, telemetry) have their
+  # own enabled field and can be toggled independently of the installation type.
+  # Enabling imageController or internalRegistry in spoke also deploys Cert Manager
+  # for their TLS certificates.
+  # installationType: standard
   ui:
     spec:
       # NodePort exposes the UI on the host for Kind clusters.
@@ -27,7 +35,7 @@ spec:
           httpsPort: 30011
       proxy:
         replicas: 1
-        nginx:
+        reverseProxy:
           resources:
             requests:
               cpu: 30m
@@ -35,6 +43,15 @@ spec:
             limits:
               cpu: 30m
               memory: 128Mi
+      # runtimeConfig:
+      #   chatBot:
+      #     enabled: false
+      #   monitoring:
+      #     enabled: true
+      #     dsn: "https://example@sentry.io/123456"
+      #     environment: "staging"
+      #     cluster: "my-cluster"
+      #     sampleRateErrors: "1.0"
       dex:
         config:
           enablePasswordDB: true
@@ -48,13 +65,22 @@ spec:
             hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W" # notsecret
             username: "user1"
             userID: "7138d2fe-724e-4e86-af8a-db7c4b080e20"
+            groups:
+              - "konflux-users"
+              - "team-alpha"
           - email: "user2@konflux.dev"
             # bcrypt hash of the string "password": $(echo password | htpasswd -BinC 10 admin | cut -d: -f2)
             hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W" # notsecret
             username: "user2"
             userID: "ea8e8ee1-2283-4e03-83d4-b00f8b821b64"
+            groups:
+              - "konflux-users"
+              - "team-beta"
   integrationService:
     spec:
+      # trustedCA:  # Point the extra-file CA mount at a different ConfigMap (optional)
+      #   name: custom-ca-bundle
+      #   key: tls.pem
       integrationControllerManager:
         replicas: 1
         manager:
@@ -65,6 +91,13 @@ spec:
             limits:
               cpu: 30m
               memory: 128Mi
+      # snapshotGarbageCollector.resources: lower the GC container requests for resource-constrained
+      # clusters (e.g. local Kind).
+      snapshotGarbageCollector:
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
   releaseService:
     spec:
       releaseControllerManager:
@@ -79,6 +112,7 @@ spec:
               memory: 128Mi
   buildService:
     spec:
+      # logEncoder: console  # Use human-readable logs (default: json)
       buildControllerManager:
         replicas: 1
         manager:
@@ -89,8 +123,22 @@ spec:
             limits:
               cpu: 30m
               memory: 128Mi
+      # trustedCA:  # Point the extra-file CA mount at a different ConfigMap (optional)
+      #   name: custom-ca-bundle
+      #   key: tls.pem
+      # pipelineConfig:
+      #   # removeDefaults: true  # Discard all operator-provided default pipelines
+      #   pipelines:
+      #     - name: fbc-builder
+      #       removed: true  # Remove this specific default pipeline
+      #     - name: my-custom-pipeline
+      #       bundle: quay.io/myorg/pipeline:latest
+      #   # defaultPipelineName: fbc-builder  # Use existing default pipeline as default
+      #   # defaultPipelineName: my-custom-pipeline  # Use custom pipeline as default
   namespaceLister:
     spec:
+      cacheResyncPeriod: "10m"
+      logLevel: info
       namespaceLister:
         replicas: 1
         namespaceLister:
@@ -106,15 +154,53 @@ spec:
       publicInfo:
         environment: development
         visibility: public
+        # Optional help portal URL, exposed in konflux-public-info for the UI
+        # helpPortalUrl: "https://help.konflux.example.com"
       banner:
         items:
           # Display a banner at the top of the Konflux UI to all users.
           - summary: "Welcome to Konflux-CI! This development and testing environment has been deployed with default insecure passwords!"
             type: danger
+      # Optional runtime banner shown before the configured banners.
+      # bannerOverride:
+      #   summary: "Konflux is experiencing degraded performance."
+      #   type: warning
+      # clusterConfig:
+      #   data:
+      #     # Proxy configuration for builds (stored in "cluster-config" ConfigMap).
+      #     # These values are read by PipelineRuns to configure caching behavior.
+      #     # allowCacheProxy: true
+      #     # httpProxy: "squid.caching.svc.cluster.local:3128"
+      #     # noProxy: ""
+      #     # allowPackageRegistryProxy: true
+      #     # packageRegistryProxyNpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+      #     # # Yarn and pnpm use the same npm-compatible registry endpoint in most deployments.
+      #     # packageRegistryProxyYarnUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+      #     # packageRegistryProxyGomodUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"
+      #     # packageRegistryProxyPipUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"
+      #     # packageRegistryProxyPnpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+      #     # packageRegistryProxyBundlerUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"
+      #     # packageRegistryProxyCargoUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"
+  # enterpriseContract:
+  #   # skipPolicies disables deployment of EnterpriseContractPolicy resources.
+  #   # When true, only CRDs, namespace, RBAC, and ConfigMap are deployed;
+  #   # users are expected to manage policies externally.
+  #   # When omitted or false, policies are deployed (the default behavior).
+  #   skipPolicies: true
   certManager:
     # CreateClusterIssuer controls whether cluster issuer resources are created
     # Defaults to true if not specified
+    # When false, provide an external ClusterIssuer named konflux-issuer for
+    # components that depend on it.
     createClusterIssuer: true
+    # DistributeClusterCABundle controls whether the trust-manager Bundle is
+    # applied to populate cluster-wide trusted-ca ConfigMaps.
+    # Platform-aware default when omitted:
+    #   OpenShift: false (native per-namespace CA injection)
+    #   Non-OpenShift (Kind, upstream): true (trust-manager Bundle required)
+    # An existing trusted-ca Bundle this controller does not own is left in place.
+    # On OpenShift, set this to true to adopt a Bundle created by the internal registry.
+    # distributeClusterCABundle: true
   internalRegistry:
     # Enabled controls whether internal registry resources are deployed
     # Defaults to false if not specified
@@ -132,9 +218,39 @@ spec:
   #   # Defaults to false if not specified.
   #   enabled: true
   #   spec:
-  #     # segmentKey is the Segment write key; omit to use the default build-time key
+  #     # segmentKey is the Segment write key (required for telemetry to send data).
+  #     # Intended for local/self-deployed Konflux instances. Takes precedence over
+  #     # segmentKeySecretRef when both are set.
   #     # segmentKey: "your-write-key"
+  #
+  #     # segmentKeySecretRef reads the write key from a Secret instead of storing it
+  #     # inline. Intended for Vault-backed (or otherwise externally-managed) staging/
+  #     # production environments. The referenced Secret must exist in the
+  #     # segment-bridge namespace.
+  #     # segmentKeySecretRef:
+  #     #   name: vault-segment-key
+  #     #   key: writeKey
   #
   #     # segmentAPIURL is the base URL without "/batch". The operator appends "/batch".
   #     # Defaults to "https://api.segment.io/v1" if not specified.
   #     # segmentAPIURL: "https://console.redhat.com/connections/api/v1"
+  #
+  #     # tektonLimit: max PipelineRun records fetched per CronJob run.
+  #     # Defaults to 1000 (~4.7h coverage at avg production throughput).
+  #     # tektonLimit: 2000
+  #
+  #     # cronJob customizes the segment-bridge CronJob container's resources and env.
+  #     # Env vars are applied as overrides on top of the container's existing env and
+  #     # do not replace the envFrom Secret providing SEGMENT_WRITE_KEY, SEGMENT_BATCH_API,
+  #     # TEKTON_RESULTS_API_ADDR, and TEKTON_LIMIT.
+  #     # cronJob:
+  #     #   resources:
+  #     #     limits:
+  #     #       cpu: 500m
+  #     #       memory: 512Mi
+  #     #     requests:
+  #     #       cpu: 100m
+  #     #       memory: 128Mi
+  #     #   env:
+  #     #     - name: HTTP_PROXY
+  #     #       value: "http://proxy.example.com:3128"

@@ -20,10 +20,10 @@ import (
 	"context"
 	"fmt"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -50,14 +50,14 @@ const (
 	crKind = "KonfluxEnterpriseContract"
 )
 
-// EnterpriseContractCleanupGVKs defines which resource types should be cleaned up when they are
-// no longer part of the desired state. All resources managed by this controller are always
-// applied, so no cleanup GVKs are needed (they're always tracked and never become orphans).
-var EnterpriseContractCleanupGVKs = []schema.GroupVersionKind{}
+// ecPolicyGVK is the GVK for EnterpriseContractPolicy resources.
+var ecPolicyGVK = schema.GroupVersionKind{Group: "appstudio.redhat.com", Version: "v1alpha1", Kind: "EnterpriseContractPolicy"}
 
-// EnterpriseContractClusterScopedAllowList restricts which cluster-scoped resources can be deleted
-// during orphan cleanup. This is a security measure to prevent attackers from
-// triggering deletion of arbitrary cluster resources by adding the owner label.
+// EnterpriseContractCleanupGVKs defines which resource types should be cleaned up when they are
+// no longer part of the desired state. EnterpriseContractPolicy resources may be skipped
+// when spec.skipPolicies is true, so they must be listed here for orphan cleanup.
+var EnterpriseContractCleanupGVKs = []schema.GroupVersionKind{ecPolicyGVK}
+
 // EnterpriseContractClusterScopedAllowList restricts which cluster-scoped resources can be deleted
 // during orphan cleanup. All cluster-scoped resources managed by this controller are always
 // applied, so no allow list is needed (they're always tracked and never become orphans).
@@ -74,24 +74,17 @@ type KonfluxEnterpriseContractReconciler struct {
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxenterprisecontracts/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxenterprisecontracts/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=list
-// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;patch
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings;clusterroles,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups=core,resources=namespaces,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=core,resources=configmaps,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings;clusterroles,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=public-ec-cm;public-ecp,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=enterprisecontract-configmap-viewer-role;enterprisecontractpolicy-viewer-role,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=enterprisecontract-configmap-viewer-role;enterprisecontractpolicy-editor-role;enterprisecontractpolicy-viewer-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=appstudio.redhat.com,resources=enterprisecontractpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=console.openshift.io,resources=consoleyamlsamples,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=apiextensions.k8s.io,resources=customresourcedefinitions,verbs=get;list;watch;create;patch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
-// TODO(user): Modify the Reconcile function to compare the state specified by
-// the KonfluxEnterpriseContract object against the actual cluster state, and then
-// perform operations to make the cluster state reflect the state specified by
-// the user.
-//
-// For more details, check Reconcile and its Result here:
-// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.19.0/pkg/reconcile
 func (r *KonfluxEnterpriseContractReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -115,8 +108,8 @@ func (r *KonfluxEnterpriseContractReconciler) Reconcile(ctx context.Context, req
 		FieldManager:      FieldManager,
 	})
 
-	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	// Apply embedded manifests (policies are skipped when spec.skipPolicies is true)
+	if err := r.applyManifests(ctx, tc, konfluxEnterpriseContract.Spec); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -142,14 +135,25 @@ func (r *KonfluxEnterpriseContractReconciler) Reconcile(ctx context.Context, req
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
+// When spec.skipPolicies is true, EnterpriseContractPolicy resources are not applied.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxEnterpriseContractReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxEnterpriseContractReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxEnterpriseContractSpec) error {
+	log := logf.FromContext(ctx)
+
 	objects, err := r.ObjectStore.GetForComponent(manifests.EnterpriseContract)
 	if err != nil {
 		return fmt.Errorf("failed to get parsed manifests for EnterpriseContract: %w", err)
 	}
 
 	for _, obj := range objects {
+		if spec.SkipPolicies && obj.GetObjectKind().GroupVersionKind() == ecPolicyGVK {
+			log.Info("Skipping EnterpriseContractPolicy (spec.skipPolicies is true)",
+				"name", obj.GetName(),
+				"namespace", obj.GetNamespace(),
+			)
+			continue
+		}
+
 		// Apply with ownership using the tracking client
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
 			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
@@ -165,20 +169,18 @@ func (r *KonfluxEnterpriseContractReconciler) SetupWithManager(mgr ctrl.Manager)
 	if err != nil {
 		return err
 	}
+	ecPolicy := &unstructured.Unstructured{}
+	ecPolicy.SetGroupVersionKind(ecPolicyGVK)
+
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&konfluxv1alpha1.KonfluxEnterpriseContract{}).
 		Named("konfluxenterprisecontract").
-		// Use predicates to filter out unnecessary updates and prevent reconcile loops
-		// Deployments: watch spec changes AND readiness status changes
-		Owns(&appsv1.Deployment{}, builder.WithPredicates(predicate.DeploymentReadinessPredicate)).
-		Owns(&corev1.Service{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
-		Owns(&corev1.ConfigMap{}).
-		Owns(&corev1.Secret{}).
 		Owns(&corev1.Namespace{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
-		Owns(&rbacv1.Role{}).
-		Owns(&rbacv1.RoleBinding{}).
+		Owns(&corev1.ConfigMap{}).
 		Owns(&rbacv1.ClusterRole{}).
-		Owns(&rbacv1.ClusterRoleBinding{}).
+		Owns(&rbacv1.RoleBinding{}).
+		// Self-healing: external deletion or spec mutation of the ECP triggers re-reconcile and SSA restore.
+		Owns(ecPolicy, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		// Watch CRDs so that out-of-band deletion triggers reconcile and re-apply.
 		Watches(&apiextensionsv1.CustomResourceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(crdMapFunc)).

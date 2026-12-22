@@ -1,7 +1,7 @@
 ---
 title: "Building and Installing from Source"
 linkTitle: "Building and Installing from Source"
-weight: 3
+weight: 4
 description: "Building and running the Konflux Operator from source for development or custom deployments."
 ---
 
@@ -17,7 +17,7 @@ to run a custom build. There are two modes:
 
 | Tool | Minimum version |
 |------|----------------|
-| [Go](https://go.dev/) | v1.25.0 |
+| [Go](https://go.dev/) | v1.26.0 |
 | [podman](https://podman.io/docs/installation) or [docker](https://docs.docker.com/engine/install/) | podman v5.3.1 / docker v27.0.1 *(required only when building an Operator image)* |
 | [kubectl](https://kubernetes.io/docs/tasks/tools/) | v1.31.4 |
 | [make](https://www.gnu.org/software/make/) | — |
@@ -29,7 +29,7 @@ to run a custom build. There are two modes:
   - Tekton (or OpenShift Pipelines when using OpenShift)
   - cert-manager
   - trust-manager
-  - Kyverno
+  - MutatingAdmissionPolicies (Kubernetes 1.36+; skipped if the API is unavailable)
   - Pipelines-as-Code
 
 ## Setup
@@ -57,11 +57,11 @@ in a single step.
 
 ```bash
 # Generic Kubernetes
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true ./deploy-deps.sh
+SKIP_SMEE=true ./deploy-deps.sh
 
 # OpenShift - use native operators instead of upstream ones
 USE_OPENSHIFT_PIPELINES=true USE_OPENSHIFT_CERTMANAGER=true \
-SKIP_DEX=true SKIP_INTERNAL_REGISTRY=true SKIP_SMEE=true \
+SKIP_TRUST_MANAGER=true SKIP_SMEE=true \
 ./deploy-deps.sh
 ```
 

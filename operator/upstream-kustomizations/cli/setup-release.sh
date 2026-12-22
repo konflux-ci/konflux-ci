@@ -31,6 +31,14 @@ Options:
                             enterprise-contract-service namespace (default: default)
   -r, --release-name        Name for the ReleasePlan and ReleasePlanAdmission
                             resources (default: local-release)
+  -A, --release-author      Human identity to set as the ReleasePlan's
+                            release.appstudio.openshift.io/author label. The
+                            release-service author webhook rejects ReleasePlans
+                            authored by a service account, so this must be a
+                            human identity, not a serviceaccount. Must also be
+                            a valid Kubernetes label value: use '.' instead of
+                            '@' if you want an email-like identity
+                            (default: konflux-ci.noreply)
   -R, --catalog-revision    Release service catalog git revision (default: production)
   -I, --image-name-prefix   Prefix for Quay image repository names. Must be unique
                             across concurrent CI runs to avoid credential collisions.
@@ -53,7 +61,6 @@ Examples:
   # Full customization
   $(basename "$0") -t my-tenant -m my-managed -a my-app -c comp1 -c comp2
 EOF
-    exit 1
 }
 
 # Wait for an ImageRepository to reach "ready" state
@@ -83,8 +90,13 @@ APPLICATION="sample-component"
 PRODUCT_VERSION="0.1"
 CONFORMA_POLICY="default"
 RELEASE_NAME="local-release"
+# release-service's author webhook rejects ReleasePlans authored by a service
+# account, and only derives an author when the label is absent -- so this
+# must be set explicitly, at create time, to a non-serviceaccount identity.
+# Must be a valid Kubernetes label value (no '@'; use '.' for email-like values).
+RELEASE_AUTHOR="konflux-ci.noreply"
 # renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog currentValue=development
-CATALOG_REVISION="48a31f6910278fccd79a551bac7174fb734dad3b"
+CATALOG_REVISION="b5d10a54ec9f47d80fd16d938a504ac14a6fee17"
 IMAGE_NAME_PREFIX=""
 COMPONENTS=()
 
@@ -122,6 +134,10 @@ while [[ $# -gt 0 ]]; do
             RELEASE_NAME="$2"
             shift 2
             ;;
+        -A|--release-author)
+            RELEASE_AUTHOR="$2"
+            shift 2
+            ;;
         -R|--catalog-revision)
             CATALOG_REVISION="$2"
             shift 2
@@ -132,13 +148,26 @@ while [[ $# -gt 0 ]]; do
             ;;
         -h|--help)
             usage
+            exit 0
             ;;
         *)
-            echo "Unknown option: $1"
-            usage
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
             ;;
     esac
 done
+
+# Validate RELEASE_AUTHOR before creating anything: a value kubectl apply rejects at
+# step 13 (e.g. containing '@') would otherwise fail after step 12 has already
+# created the ReleasePlanAdmission, under set -eu, reproducing the exact
+# dangling-ReleasePlanAdmission state this flag exists to avoid.
+if [[ -z "${RELEASE_AUTHOR}" ]] || ! [[ "${RELEASE_AUTHOR}" =~ ^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$ ]]; then
+    echo "Error: --release-author value '${RELEASE_AUTHOR}' is not a valid Kubernetes label value." >&2
+    echo "  Must be non-empty, <=63 chars, start/end alphanumeric, and contain only" >&2
+    echo "  alphanumerics, '-', '_', '.' ('@' is not allowed in label values)." >&2
+    exit 1
+fi
 
 # Parse PRODUCT_NAME default value based on APPLICATION value (after args parsing)
 PRODUCT_NAME=${PRODUCT_NAME:-$APPLICATION}
@@ -201,7 +230,10 @@ EOF
 # Step 2: On OpenShift, create a ConfigMap to inject the cluster-wide trusted CA bundle
 if [[ "${IS_OPENSHIFT}" == "true" ]]; then
     echo "🔒 OpenShift detected — creating trusted-ca ConfigMap in '${MANAGED_NS}'..."
-    kubectl apply -f - <<EOF
+    # Use server-side apply with --force-conflicts because this ConfigMap is also
+    # managed by a Kyverno policy in some environments. Plain apply would fail with
+    # resource version conflicts when both managers update the resource concurrently.
+    kubectl apply --server-side --force-conflicts -f - <<EOF
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -215,9 +247,16 @@ fi
 
 # Step 3: Copy EnterpriseContractPolicy from enterprise-contract-service namespace
 echo "📜 Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from enterprise-contract-service namespace..."
-kubectl get enterprisecontractpolicy "${CONFORMA_POLICY}" -n enterprise-contract-service -o json \
-    | jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields, .metadata.ownerReferences, .status) | .metadata.namespace = "'"${MANAGED_NS}"'"' \
-    | kubectl apply -f -
+CONFORMA_POLICY_SPEC=$(kubectl get enterprisecontractpolicy "${CONFORMA_POLICY}" -n enterprise-contract-service \
+    -o jsonpath='{.spec}')
+kubectl apply -f - <<EOF
+apiVersion: appstudio.redhat.com/v1alpha1
+kind: EnterpriseContractPolicy
+metadata:
+  name: ${CONFORMA_POLICY}
+  namespace: ${MANAGED_NS}
+spec: ${CONFORMA_POLICY_SPEC}
+EOF
 
 # Step 4: Create RoleBinding for authenticated users
 echo "🔗 Creating RoleBinding for authenticated users..."
@@ -376,7 +415,8 @@ for ((i = 0; i < ${#COMPONENTS[@]}; i++)); do
     COMPONENT="${COMPONENTS[i]}"
     COMPONENTS_YAML="${COMPONENTS_YAML}
         - name: ${COMPONENT}
-          repository: ${REPO_IMAGE_URLS[i]}"
+          repositories:
+            - url: ${REPO_IMAGE_URLS[i]}"
 done
 
 kubectl apply -f - <<EOF
@@ -429,6 +469,12 @@ spec:
 EOF
 
 # Step 13: Create ReleasePlan in tenant namespace
+#
+# The author label is set explicitly here, at create time, to a non-serviceaccount
+# identity (RELEASE_AUTHOR). release-service's author webhook only derives an author
+# from the requester when the label is absent; since this script runs as whatever
+# ServiceAccount the caller is using (e.g. a CI pod's SA), an auto-derived author would
+# be in the "system_serviceaccount_<ns>_<sa>" form, which the webhook rejects.
 echo "📋 Creating ReleasePlan in tenant namespace '${TENANT_NS}'..."
 kubectl apply -f - <<EOF
 apiVersion: appstudio.redhat.com/v1alpha1
@@ -437,6 +483,7 @@ metadata:
   labels:
     release.appstudio.openshift.io/auto-release: "true"
     release.appstudio.openshift.io/standing-attribution: "true"
+    release.appstudio.openshift.io/author: "${RELEASE_AUTHOR}"
   name: ${RELEASE_NAME}
   namespace: ${TENANT_NS}
 spec:

@@ -1,8 +1,9 @@
----
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: release-pipeline-resource-role
+  name: release-pipeline-resource-role-core
+  labels:
+    rbac.konflux-ci.dev/aggregate-to-release-pipeline: "true"
 rules:
 - apiGroups:
   - appstudio.redhat.com
@@ -32,3 +33,21 @@ rules:
   verbs:
   - get
   - patch
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - tekton.dev
+  resources:
+  - pipelineruns
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch

@@ -645,18 +645,60 @@ func TestKonfluxInfoBannerCustomization(t *testing.T) {
 	})
 }
 
+func TestGenerateInfoJSONHelpPortal(t *testing.T) {
+	tests := []struct {
+		name   string
+		config string
+		url    string
+	}{
+		{name: "no public info", config: `null`},
+		{name: "no portal configured", config: `{}`},
+		{name: "empty portal URL", config: `{"helpPortalUrl":""}`},
+		{
+			name:   "configured portal",
+			config: `{"helpPortalUrl":"https://help.example.com/portal"}`,
+			url:    "https://help.example.com/portal",
+		},
+		{
+			name:   "custom portal",
+			config: `{"helpPortalUrl":"https://support.example.org/get-help"}`,
+			url:    "https://support.example.org/get-help",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			var config *konfluxv1alpha1.PublicInfo
+			g.Expect(json.Unmarshal([]byte(tt.config), &config)).To(gomega.Succeed())
+
+			r := &KonfluxInfoReconciler{}
+			data, err := r.generateInfoJSON(config, "v1.29.0", "", "", "")
+			g.Expect(err).NotTo(gomega.HaveOccurred())
+
+			var publicInfo map[string]interface{}
+			g.Expect(json.Unmarshal(data, &publicInfo)).To(gomega.Succeed())
+			if tt.url == "" {
+				g.Expect(publicInfo).NotTo(gomega.HaveKey("helpPortalUrl"))
+			} else {
+				g.Expect(publicInfo).To(gomega.HaveKeyWithValue("helpPortalUrl", tt.url))
+			}
+		})
+	}
+}
+
 func TestApplyInfoDefaultsClusterId(t *testing.T) {
 	r := &KonfluxInfoReconciler{}
 
 	t.Run("should include clusterId when provided", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		info := r.applyInfoDefaults(nil, "v1.29.0", "", "test-cluster-id-123")
+		info := r.applyInfoDefaults(nil, "v1.29.0", "", "test-cluster-id-123", "")
 		g.Expect(info.ClusterId).To(gomega.Equal("test-cluster-id-123"))
 	})
 
 	t.Run("should omit clusterId when empty", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		info := r.applyInfoDefaults(nil, "v1.29.0", "", "")
+		info := r.applyInfoDefaults(nil, "v1.29.0", "", "", "")
 		g.Expect(info.ClusterId).To(gomega.BeEmpty())
 
 		jsonBytes, err := json.Marshal(info)
@@ -666,13 +708,50 @@ func TestApplyInfoDefaultsClusterId(t *testing.T) {
 
 	t.Run("should serialize clusterId in JSON output", func(t *testing.T) {
 		g := gomega.NewWithT(t)
-		jsonBytes, err := r.generateInfoJSON(nil, "v1.29.0", "", "my-cluster-uid")
+		jsonBytes, err := r.generateInfoJSON(nil, "v1.29.0", "", "my-cluster-uid", "")
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 
 		var data map[string]interface{}
 		err = json.Unmarshal(jsonBytes, &data)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(data["clusterId"]).To(gomega.Equal("my-cluster-uid"))
+	})
+}
+
+func TestApplyInfoDefaultsImageProxy(t *testing.T) {
+	r := &KonfluxInfoReconciler{}
+
+	t.Run("should include imageProxy when ingressDomain is provided", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		info := r.applyInfoDefaults(nil, "v1.29.0", "4.15.0", "", "apps.stone-stage-p01.example.com")
+		g.Expect(info.ImageProxy).NotTo(gomega.BeNil())
+		g.Expect(info.ImageProxy.URL).To(gomega.Equal("https://image-rbac-proxy.apps.stone-stage-p01.example.com"))
+		g.Expect(info.ImageProxy.OAuthPath).To(gomega.Equal("/oauth"))
+	})
+
+	t.Run("should omit imageProxy when ingressDomain is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		info := r.applyInfoDefaults(nil, "v1.29.0", "", "", "")
+		g.Expect(info.ImageProxy).To(gomega.BeNil())
+
+		jsonBytes, err := json.Marshal(info)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(string(jsonBytes)).NotTo(gomega.ContainSubstring("imageProxy"))
+	})
+
+	t.Run("should serialize imageProxy in JSON output", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		jsonBytes, err := r.generateInfoJSON(nil, "v1.29.0", "4.15.0", "", "apps.example.com")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		var data map[string]interface{}
+		err = json.Unmarshal(jsonBytes, &data)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		imageProxy, ok := data["imageProxy"].(map[string]interface{})
+		g.Expect(ok).To(gomega.BeTrue())
+		g.Expect(imageProxy["url"]).To(gomega.Equal("https://image-rbac-proxy.apps.example.com"))
+		g.Expect(imageProxy["oauthPath"]).To(gomega.Equal("/oauth"))
 	})
 }
 
@@ -734,6 +813,47 @@ func TestKonfluxInfoClusterIdIntegration(t *testing.T) {
 		err = k8sClient.Get(ctx, types.NamespacedName{Name: "kube-system"}, kubeSystemNs)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(infoData["clusterId"]).To(gomega.Equal(string(kubeSystemNs.UID)))
+	})
+}
+
+func TestGenerateInfoJSONDoesNotEscapeAngleBrackets(t *testing.T) {
+	r := &KonfluxInfoReconciler{}
+
+	t.Run("should preserve angle brackets in info.json", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		config := &konfluxv1alpha1.PublicInfo{
+			Integrations: &konfluxv1alpha1.IntegrationsConfig{
+				SBOMServer: &konfluxv1alpha1.SBOMServerConfig{
+					URL:     "https://sbom.example.com/content/<PLACEHOLDER>",
+					SBOMSha: "https://sbom.example.com/sboms/<PLACEHOLDER>",
+				},
+			},
+		}
+
+		jsonBytes, err := r.generateInfoJSON(config, "v1.29.0", "", "", "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		jsonStr := string(jsonBytes)
+		g.Expect(jsonStr).To(gomega.ContainSubstring("<PLACEHOLDER>"))
+		g.Expect(jsonStr).NotTo(gomega.ContainSubstring("\\u003c"))
+		g.Expect(jsonStr).NotTo(gomega.ContainSubstring("\\u003e"))
+	})
+
+	t.Run("should preserve angle brackets in status page URL", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		config := &konfluxv1alpha1.PublicInfo{
+			StatusPageUrl: "https://status.example.com/<org>",
+		}
+
+		jsonBytes, err := r.generateInfoJSON(config, "v1.29.0", "", "", "")
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		jsonStr := string(jsonBytes)
+		g.Expect(jsonStr).To(gomega.ContainSubstring("<org>"))
+		g.Expect(jsonStr).NotTo(gomega.ContainSubstring("\\u003c"))
+		g.Expect(jsonStr).NotTo(gomega.ContainSubstring("\\u003e"))
 	})
 }
 
@@ -1202,6 +1322,432 @@ func TestKonfluxInfoClusterConfig(t *testing.T) {
 		// Discovered values should be present when user doesn't provide them
 		g.Expect(clusterConfigMap.Data["fulcioInternalUrl"]).To(gomega.Equal("https://discovered-fulcio-internal.example.com"))
 		g.Expect(clusterConfigMap.Data["tufExternalUrl"]).To(gomega.Equal("https://discovered-tuf-external.example.com"))
+	})
+
+	t.Run("should create cluster-config ConfigMap with proxy fields using kebab-case keys", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		allowCache := true
+		allowPkgRegistry := true
+		noProxy := ""
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						AllowCacheProxy:                &allowCache,
+						HTTPProxy:                      "squid.caching.svc.cluster.local:3128",
+						NoProxy:                        &noProxy,
+						AllowPackageRegistryProxy:      &allowPkgRegistry,
+						PackageRegistryProxyNpmURL:     "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy",
+						PackageRegistryProxyYarnURL:    "https://artifact-registry-proxy.caching.svc.cluster.local/repository/yarn-proxy",
+						PackageRegistryProxyGomodURL:   "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy",
+						PackageRegistryProxyPipURL:     "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple",
+						PackageRegistryProxyPnpmURL:    "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pnpm-proxy",
+						PackageRegistryProxyBundlerURL: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy",
+						PackageRegistryProxyCargoURL:   "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy",
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy, "true"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyHTTPProxy, "squid.caching.svc.cluster.local:3128"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyNoProxy, ""))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowPackageRegistryProxy, "true"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyNpmURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyYarnURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/yarn-proxy"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyGomodURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPipURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPnpmURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pnpm-proxy"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyBundlerURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyCargoURL, "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"))
+	})
+
+	t.Run("should omit proxy keys from cluster-config ConfigMap when fields are nil/empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						DefaultOIDCIssuer: "https://oidc.example.com",
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKey("defaultOIDCIssuer"))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyHTTPProxy))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyNoProxy))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAllowPackageRegistryProxy))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyNpmURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyYarnURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyGomodURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPipURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPnpmURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyBundlerURL))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyCargoURL))
+	})
+
+	t.Run("should create cluster-config ConfigMap with CBOM fields", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		enableCBOM := true
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						EnableCBOMGenerationTask:           &enableCBOM,
+						AdditionalCBOMGenerationRulesImage: "quay.io/example/cbom-rules:latest",
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyEnableCBOMGenerationTask, "true"))
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAdditionalCBOMGenerationRulesImage, "quay.io/example/cbom-rules:latest"))
+	})
+
+	t.Run("should omit CBOM keys from cluster-config ConfigMap when fields are nil/empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						DefaultOIDCIssuer: "https://oidc.example.com",
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyEnableCBOMGenerationTask))
+		g.Expect(clusterConfigMap.Data).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAdditionalCBOMGenerationRulesImage))
+	})
+
+	t.Run("should write enable-cbom-generation-task as false when explicitly set to false", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		enableCBOM := false
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						EnableCBOMGenerationTask: &enableCBOM,
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyEnableCBOMGenerationTask, "false"))
+	})
+
+	t.Run("should write allow-cache-proxy as false when explicitly set to false", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		allowCache := false
+
+		resource := &konfluxv1alpha1.KonfluxInfo{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: CRName,
+			},
+			Spec: konfluxv1alpha1.KonfluxInfoSpec{
+				ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+					Data: &konfluxv1alpha1.ClusterConfigData{
+						AllowCacheProxy: &allowCache,
+					},
+				},
+			},
+		}
+		err := k8sClient.Create(ctx, resource)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		defer func() {
+			_ = k8sClient.Delete(ctx, resource)
+		}()
+
+		controllerReconciler := &KonfluxInfoReconciler{
+			Client:      k8sClient,
+			Scheme:      k8sClient.Scheme(),
+			ObjectStore: objectStore,
+		}
+		_, err = controllerReconciler.Reconcile(ctx, reconcile.Request{
+			NamespacedName: typeNamespacedName,
+		})
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		clusterConfigMap := &corev1.ConfigMap{}
+		err = k8sClient.Get(ctx, types.NamespacedName{
+			Name:      clusterConfigMapName,
+			Namespace: infoNamespace,
+		}, clusterConfigMap)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+
+		g.Expect(clusterConfigMap.Data).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy, "false"))
+	})
+}
+
+func TestClusterConfigDataProxyFieldsIterator(t *testing.T) {
+	t.Run("should yield kebab-case keys for all proxy and CBOM fields", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		allowCache := true
+		allowPkgRegistry := true
+		enableCBOM := true
+		noProxy := ""
+
+		data := konfluxv1alpha1.ClusterConfigData{
+			AllowCacheProxy:                    &allowCache,
+			HTTPProxy:                          "squid.caching.svc.cluster.local:3128",
+			NoProxy:                            &noProxy,
+			AllowPackageRegistryProxy:          &allowPkgRegistry,
+			PackageRegistryProxyNpmURL:         "https://npm-proxy.example.com",
+			PackageRegistryProxyYarnURL:        "https://yarn-proxy.example.com",
+			PackageRegistryProxyGomodURL:       "https://gomod-proxy.example.com",
+			PackageRegistryProxyPipURL:         "https://pip-proxy.example.com",
+			PackageRegistryProxyPnpmURL:        "https://pnpm-proxy.example.com",
+			PackageRegistryProxyBundlerURL:     "https://bundler-proxy.example.com",
+			PackageRegistryProxyCargoURL:       "https://cargo-proxy.example.com",
+			EnableCBOMGenerationTask:           &enableCBOM,
+			AdditionalCBOMGenerationRulesImage: "quay.io/example/cbom-rules:latest",
+		}
+
+		collected := make(map[string]string)
+		for k, v := range data.All {
+			collected[k] = v
+		}
+
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy, "true"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyHTTPProxy, "squid.caching.svc.cluster.local:3128"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyNoProxy, ""))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowPackageRegistryProxy, "true"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyNpmURL, "https://npm-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyYarnURL, "https://yarn-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyGomodURL, "https://gomod-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPipURL, "https://pip-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPnpmURL, "https://pnpm-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyBundlerURL, "https://bundler-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyCargoURL, "https://cargo-proxy.example.com"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyEnableCBOMGenerationTask, "true"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAdditionalCBOMGenerationRulesImage, "quay.io/example/cbom-rules:latest"))
+	})
+
+	t.Run("should not yield proxy or CBOM keys when fields are nil/empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		data := konfluxv1alpha1.ClusterConfigData{
+			DefaultOIDCIssuer: "https://oidc.example.com",
+		}
+
+		collected := make(map[string]string)
+		for k, v := range data.All {
+			collected[k] = v
+		}
+
+		g.Expect(collected).To(gomega.HaveKeyWithValue("defaultOIDCIssuer", "https://oidc.example.com"))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyHTTPProxy))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyNoProxy))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAllowPackageRegistryProxy))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyNpmURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyYarnURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyGomodURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPipURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyPnpmURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyBundlerURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyPackageRegistryProxyCargoURL))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyEnableCBOMGenerationTask))
+		g.Expect(collected).NotTo(gomega.HaveKey(konfluxv1alpha1.ClusterConfigKeyAdditionalCBOMGenerationRulesImage))
+	})
+
+	t.Run("should yield false for *bool set to false", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		allowCache := false
+		allowPkgRegistry := false
+
+		data := konfluxv1alpha1.ClusterConfigData{
+			AllowCacheProxy:           &allowCache,
+			AllowPackageRegistryProxy: &allowPkgRegistry,
+		}
+
+		collected := make(map[string]string)
+		for k, v := range data.All {
+			collected[k] = v
+		}
+
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy, "false"))
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowPackageRegistryProxy, "false"))
+	})
+
+	t.Run("should yield no-proxy with non-empty value", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		noProxy := ".cluster.local,169.254.169.254"
+
+		data := konfluxv1alpha1.ClusterConfigData{
+			NoProxy: &noProxy,
+		}
+
+		collected := make(map[string]string)
+		for k, v := range data.All {
+			collected[k] = v
+		}
+
+		g.Expect(collected).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyNoProxy, ".cluster.local,169.254.169.254"))
+	})
+
+	t.Run("should produce correct MergeOver result with proxy fields", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+
+		allowCache := true
+		noProxy := ""
+
+		user := konfluxv1alpha1.ClusterConfigData{
+			AllowCacheProxy: &allowCache,
+			HTTPProxy:       "user-proxy:3128",
+			NoProxy:         &noProxy,
+		}
+
+		discovered := konfluxv1alpha1.ClusterConfigData{
+			DefaultOIDCIssuer: "https://discovered-oidc.example.com",
+			HTTPProxy:         "discovered-proxy:3128",
+		}
+
+		result := user.MergeOver(discovered)
+
+		g.Expect(result).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyAllowCacheProxy, "true"))
+		g.Expect(result).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyHTTPProxy, "user-proxy:3128"))
+		g.Expect(result).To(gomega.HaveKeyWithValue(konfluxv1alpha1.ClusterConfigKeyNoProxy, ""))
+		g.Expect(result).To(gomega.HaveKeyWithValue("defaultOIDCIssuer", "https://discovered-oidc.example.com"))
 	})
 }
 

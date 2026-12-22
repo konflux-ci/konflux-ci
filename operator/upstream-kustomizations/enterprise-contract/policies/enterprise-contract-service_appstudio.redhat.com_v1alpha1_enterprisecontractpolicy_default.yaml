@@ -33,8 +33,7 @@ spec:
       include:
       - '@redhat'
     data:
-    - oci::quay.io/konflux-ci/tekton-catalog/data-acceptable-bundles:latest@sha256:391767ea2ef524886184b4e026e363c2bae02aad1672df2c08f3aaf6f4542a92
-    - github.com/redhat-appstudio/tsf-conforma-data//data?ref=1966f21842d507441a7a5e1c7de9071cf3f9ec53
+    - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=0cac5201ad682de912e6ce3424eef79ccb7688c0
     name: Default
     policy:
-    - oci::quay.io/conforma/release-policy:konflux@sha256:1b296a925b4021f4b4959ea289596925a8735540e554f3ba7754a651731a216f
+    - oci::quay.io/conforma/release-policy:latest@sha256:36366e418d4fa734c2ef33ae8e79d0d7e179b3e57cc5b96683de83d814ca4e17

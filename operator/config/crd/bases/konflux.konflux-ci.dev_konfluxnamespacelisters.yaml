@@ -41,6 +41,40 @@ spec:
             default: {}
             description: KonfluxNamespaceListerSpec defines the desired state of KonfluxNamespaceLister.
             properties:
+              cacheResyncPeriod:
+                description: |-
+                  CacheResyncPeriod controls how often the namespace-lister's access cache
+                  fully re-evaluates RBAC permissions as a safety net.
+                  Accepts a Go duration string (e.g. "5s", "10m", "1h").
+                  When omitted, the namespace-lister relies solely on watch events
+                  with no periodic resync.
+                pattern: ^([0-9]+(s|m|h))+$
+                type: string
+              componentMetrics:
+                description: |-
+                  ComponentMetrics controls Prometheus scrape resources for this component.
+                  Set by the Konflux reconciler from spec.componentMetrics on the Konflux CR.
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled controls whether scrape resources are deployed for metrics-enabled components
+                      (see operator/docs/component-monitoring.md#scope). HTTPS operands on the operator
+                      scrape-token model use reconciler-managed prometheus-scrape-token; legacy interim
+                      operands use static-token HTTP scraping until migrated.
+                      Defaults to true when unset.
+                    type: boolean
+                type: object
+              logLevel:
+                description: |-
+                  LogLevel sets the minimum log severity for the namespace-lister.
+                  Accepted values: debug, info, warn, error.
+                  When omitted, the namespace-lister defaults to error level.
+                enum:
+                - debug
+                - info
+                - warn
+                - error
+                type: string
               namespaceLister:
                 description: NamespaceLister defines customizations for the namespace-lister
                   deployment.
@@ -80,7 +114,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""

@@ -61,7 +61,7 @@ spec:
         optional: true
   steps:
     - name: send-github-event
-      image: quay.io/konflux-ci/release-service-utils:9b99072bc14c25be6924a6338af166211ea069a8
+      image: quay.io/konflux-ci/release-service-utils:latest@sha256:22550d6dbe683956a0d286719745d4a2247ae0b4b574b71a1088de3cd83309f2
       volumeMounts:
         - name: github-token
           mountPath: "/etc/secrets/token"
@@ -229,7 +229,7 @@ spec:
         fi
 
         # Extract image tag (find the release-sha-* format)
-        IMAGE_TAG=$(jq -r '.status.artifacts.images[0].urls[] | select(contains("release-sha-"))' <<< "$RELEASE" | head -1)
+        IMAGE_TAG=$(jq -r '.status.artifacts.images[0].urls[]? | select(contains("release-sha-"))' <<< "$RELEASE" | head -1)
         if [ -z "$IMAGE_TAG" ] || [ "$IMAGE_TAG" == "null" ]; then
           echo "Warning: image tag not found in Release artifacts, skipping GitHub event"
           exit 0

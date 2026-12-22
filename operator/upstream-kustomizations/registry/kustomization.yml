@@ -4,10 +4,9 @@ kind: Kustomization
 resources:
   - registry.yaml
   - certificate.yaml
-  - trust-bundle.yaml
   - zot-config.yaml
 
 images:
   - name: quay.io/konflux-ci/zot
     newName: quay.io/konflux-ci/zot
-    newTag: 208b9a64ab9ef4682e838945a1a1582fafe600ae
+    digest: sha256:e9508c4231d592584f8b7eb10d51726d179562a193f91848762d35e121d3018c

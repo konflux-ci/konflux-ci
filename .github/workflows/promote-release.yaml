@@ -14,8 +14,7 @@ on:
         default: false
 
 permissions:
-  contents: write
-  issues: write
+  contents: read
 
 # Prevent concurrent promotions of the same RC tag to avoid race conditions.
 # If the same RC tag is triggered multiple times, subsequent runs will queue
@@ -31,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -48,7 +47,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -65,9 +64,11 @@ jobs:
     name: Promote Release
     runs-on: ubuntu-latest
     needs: [e2e-ocp420-x86, e2e-ocp420-arm64]
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
           fetch-tags: true
@@ -91,9 +92,13 @@ jobs:
     runs-on: ubuntu-latest
     needs: [e2e-ocp420-x86, e2e-ocp420-arm64, promote-release]
     if: ${{ failure() && !inputs.dry_run }}
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: Create or update failure issue
         env:

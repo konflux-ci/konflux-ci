@@ -7,11 +7,11 @@ resources:
 
 images:
   - name: ghcr.io/chmouel/gosmee
-    newName: ghcr.io/chmouel/gosmee
-    newTag: v0.29.0
+    newName: quay.io/konflux-ci/gosmee
+    newTag: latest@sha256:2aba0a0b8da3bc41b65ce272b261b6e59598abc31ea14c6b3246f8d07f6818e9
   - name: quay.io/konflux-ci/smee-sidecar
     newName: quay.io/konflux-ci/smee-sidecar
-    newTag: latest@sha256:c9a4abcd800dcce9e3bef68e1f8dc133f6619d51e7e37c5f7392efad46ed7e6e
+    newTag: latest@sha256:7226ed2c0674ca5881b66cbda022058a6dd3213303e165da9a0bef22a6312b9a
 
 patches:
   - path: smee-channel-id.yaml

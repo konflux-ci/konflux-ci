@@ -24,17 +24,19 @@ package oauth2proxy
 
 import (
 	"net/url"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/dex"
 )
 
 const (
 	// CABundleVolumeName is the name of the volume containing the CA bundle
 	CABundleVolumeName = "ca-bundle"
 	// CABundleSecretName is the name of the Secret containing the CA bundle
-	CABundleSecretName = "oauth2-proxy-cert"
+	CABundleSecretName = "oauth2-proxy-cert" //nolint:gosec // secret name, not a credential
 	// CABundleSecretKey is the key in the Secret containing the CA certificate
 	CABundleSecretKey = "ca.crt"
 	// CABundleFilename is the filename used in the projected volume for the CA certificate
@@ -44,6 +46,9 @@ const (
 	// CABundleMountPath is the full path where the CA bundle file is located in the container
 	// The file is projected into a directory mount to enable automatic rotation
 	CABundleMountPath = CABundleMountDir + "/" + CABundleFilename
+	// SessionCookieName is the oauth2-proxy session cookie (OAUTH2_PROXY_COOKIE_NAME).
+	// The __Host- prefix requires Secure, Path=/, and no Domain attribute.
+	SessionCookieName = "__Host-konflux-ci-cookie"
 )
 
 var (
@@ -63,7 +68,7 @@ func WithProvider() customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER", Value: "oidc"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER_DISPLAY_NAME", Value: "Dex OIDC"},
-		corev1.EnvVar{Name: "OAUTH2_PROXY_CLIENT_ID", Value: "oauth2-proxy"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_CLIENT_ID", Value: dex.OAuth2ProxyClientID},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_HTTP_ADDRESS", Value: "127.0.0.1:6000"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_PROVIDER_BUTTON", Value: "true"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_PROMPT", Value: "login"},
@@ -74,12 +79,25 @@ func WithProvider() customization.ContainerOption {
 
 // WithOIDCURLs configures the external-facing OIDC URLs based on the endpoint URL.
 // These URLs are used by browsers to interact with the OIDC flow.
-func WithOIDCURLs(endpoint *url.URL) customization.ContainerOption {
-	return customization.WithEnv(
-		corev1.EnvVar{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: endpoint.JoinPath("/oauth2/callback").String()},
-		corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: endpoint.JoinPath("/idp/").String()},
-		corev1.EnvVar{Name: "OAUTH2_PROXY_LOGIN_URL", Value: endpoint.JoinPath("/idp/auth").String()},
-	)
+// When relativeRedirect is true, OAUTH2_PROXY_REDIRECT_URL is set to the path-only
+// callback and reverse-proxy mode is enabled so the callback host follows the
+// request Host header (required when serving the UI on additional FQDNs).
+func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.ContainerOption {
+	env := []corev1.EnvVar{
+		{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: endpoint.JoinPath("/idp/").String()},
+		{Name: "OAUTH2_PROXY_LOGIN_URL", Value: endpoint.JoinPath("/idp/auth").String()},
+	}
+	if relativeRedirect {
+		env = append([]corev1.EnvVar{
+			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: "/oauth2/callback"},
+			{Name: "OAUTH2_PROXY_REVERSE_PROXY", Value: "true"},
+		}, env...)
+	} else {
+		env = append([]corev1.EnvVar{
+			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: endpoint.JoinPath("/oauth2/callback").String()},
+		}, env...)
+	}
+	return customization.WithEnv(env...)
 }
 
 // WithInternalDexURLs configures the internal URLs for direct Dex communication.
@@ -95,22 +113,35 @@ func WithInternalDexURLs() customization.ContainerOption {
 // --- Cookie Configuration ---
 
 // WithCookieConfig configures cookie settings for session management.
+// The session cookie is Strict so a cross-site navigation does not send it.
+// The login CSRF cookie stays Lax: oauth2-proxy copies the session SameSite
+// when cookie-csrf-samesite is empty, and the identity-provider redirect back
+// to /oauth2/callback is a cross-site GET that must still carry the CSRF cookie.
 func WithCookieConfig() customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SECURE", Value: "true"},
-		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_NAME", Value: "__Host-konflux-ci-cookie"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_NAME", Value: SessionCookieName},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SAMESITE", Value: "strict"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_CSRF_SAMESITE", Value: "lax"},
 	)
 }
 
 // --- Authentication Settings ---
 
 // WithAuthSettings configures authentication behavior.
-// Sets email domain restrictions, X-Auth-Request header, and JWT handling.
+// Sets email domain restrictions, X-Auth-Request header, JWT handling,
+// registers the public CLI client as an extra accepted audience,
+// and requests the "groups" scope so Dex includes group memberships in the ID token.
+// An Authorization header that is not a verified Dex JWT is rejected. oauth2-proxy
+// must not fall back to the session cookie in that case.
 func WithAuthSettings() customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_EMAIL_DOMAINS", Value: "*"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_SET_XAUTHREQUEST", Value: "true"},
 		corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", Value: "true"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", Value: "false"},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_EXTRA_AUDIENCES", Value: dex.CLIClientID},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_SCOPE", Value: "openid email profile groups"},
 	)
 }
 
@@ -149,10 +180,10 @@ func WithAllowUnverifiedEmail() customization.ContainerOption {
 
 // --- Domain Whitelist ---
 
-// WithWhitelistDomain configures the allowed redirect domains.
-func WithWhitelistDomain(endpoint *url.URL) customization.ContainerOption {
-	// endpoint.Host contains "hostname:port" or just "hostname" if port is default
+// WithWhitelistDomains configures the allowed redirect domains.
+// Multiple hosts are joined with commas for OAUTH2_PROXY_WHITELIST_DOMAINS.
+func WithWhitelistDomains(hosts ...string) customization.ContainerOption {
 	return customization.WithEnv(
-		corev1.EnvVar{Name: "OAUTH2_PROXY_WHITELIST_DOMAINS", Value: endpoint.Host},
+		corev1.EnvVar{Name: "OAUTH2_PROXY_WHITELIST_DOMAINS", Value: strings.Join(hosts, ",")},
 	)
 }

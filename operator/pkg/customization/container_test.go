@@ -276,6 +276,77 @@ func TestWithEnvOverride(t *testing.T) {
 	})
 }
 
+func TestWithoutEnv(t *testing.T) {
+	ctx := DeploymentContext{Replicas: 1}
+
+	t.Run("removes existing variable", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx,
+			WithEnv(corev1.EnvVar{Name: "KEEP", Value: "a"}),
+			WithEnv(corev1.EnvVar{Name: "REMOVE", Value: "b"}),
+			WithoutEnv("REMOVE"),
+		)
+		g.Expect(c.Env).To(gomega.HaveLen(1))
+		g.Expect(c.Env[0].Name).To(gomega.Equal("KEEP"))
+	})
+
+	t.Run("no-op when variable does not exist", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx,
+			WithEnv(corev1.EnvVar{Name: "KEEP", Value: "a"}),
+			WithoutEnv("NONEXISTENT"),
+		)
+		g.Expect(c.Env).To(gomega.HaveLen(1))
+		g.Expect(c.Env[0].Name).To(gomega.Equal("KEEP"))
+	})
+
+	t.Run("no-op on empty env list", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx, WithoutEnv("VAR1"))
+		g.Expect(c.Env).To(gomega.BeEmpty())
+	})
+}
+
+func TestWithOptionalEnvOverride(t *testing.T) {
+	ctx := DeploymentContext{Replicas: 1}
+
+	t.Run("adds environment variable when value is non-empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx, WithOptionalEnvOverride("VAR1", "value1"))
+		g.Expect(c.Env).To(gomega.HaveLen(1))
+		g.Expect(c.Env[0].Name).To(gomega.Equal("VAR1"))
+		g.Expect(c.Env[0].Value).To(gomega.Equal("value1"))
+	})
+
+	t.Run("is a no-op when value is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx, WithOptionalEnvOverride("VAR1", ""))
+		g.Expect(c.Env).To(gomega.BeEmpty())
+	})
+
+	t.Run("overrides existing variable when value is non-empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx,
+			WithEnv(corev1.EnvVar{Name: "VAR1", Value: "original"}),
+			WithOptionalEnvOverride("VAR1", "override"),
+		)
+		g.Expect(c.Env).To(gomega.HaveLen(1))
+		g.Expect(c.Env[0].Name).To(gomega.Equal("VAR1"))
+		g.Expect(c.Env[0].Value).To(gomega.Equal("override"))
+	})
+
+	t.Run("leaves existing variable untouched when value is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx,
+			WithEnv(corev1.EnvVar{Name: "VAR1", Value: "original"}),
+			WithOptionalEnvOverride("VAR1", ""),
+		)
+		g.Expect(c.Env).To(gomega.HaveLen(1))
+		g.Expect(c.Env[0].Name).To(gomega.Equal("VAR1"))
+		g.Expect(c.Env[0].Value).To(gomega.Equal("original"))
+	})
+}
+
 func TestWithResources(t *testing.T) {
 	ctx := DeploymentContext{Replicas: 1}
 
@@ -323,6 +394,28 @@ func TestWithVolumeMounts(t *testing.T) {
 	})
 }
 
+func TestWithRunAsUser(t *testing.T) {
+	ctx := DeploymentContext{Replicas: 1}
+
+	t.Run("sets runAsUser on nil security context", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := NewContainerOverlay(ctx, WithRunAsUser(1001))
+		g.Expect(c.SecurityContext).NotTo(gomega.BeNil())
+		g.Expect(*c.SecurityContext.RunAsUser).To(gomega.Equal(int64(1001)))
+	})
+
+	t.Run("preserves existing security context fields", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		runAsNonRoot := true
+		c := NewContainerOverlay(ctx,
+			WithSecurityContext(&corev1.SecurityContext{RunAsNonRoot: &runAsNonRoot}),
+			WithRunAsUser(1001),
+		)
+		g.Expect(*c.SecurityContext.RunAsUser).To(gomega.Equal(int64(1001)))
+		g.Expect(*c.SecurityContext.RunAsNonRoot).To(gomega.BeTrue())
+	})
+}
+
 func TestWithSecurityContext(t *testing.T) {
 	ctx := DeploymentContext{Replicas: 1}
 
@@ -349,52 +442,6 @@ func TestWithImage(t *testing.T) {
 	})
 }
 
-func TestWithLeaderElection(t *testing.T) {
-	tests := []struct {
-		name          string
-		replicas      int32
-		expectedArgs  int
-		shouldContain string
-	}{
-		{
-			name:         "single replica - no leader election",
-			replicas:     1,
-			expectedArgs: 0,
-		},
-		{
-			name:          "multiple replicas - adds leader election",
-			replicas:      2,
-			expectedArgs:  1,
-			shouldContain: "--leader-elect=true",
-		},
-		{
-			name:          "many replicas - adds leader election",
-			replicas:      5,
-			expectedArgs:  1,
-			shouldContain: "--leader-elect=true",
-		},
-		{
-			name:         "zero replicas - no leader election",
-			replicas:     0,
-			expectedArgs: 0,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			g := gomega.NewWithT(t)
-			ctx := DeploymentContext{Replicas: tt.replicas}
-			c := NewContainerOverlay(ctx, WithLeaderElection())
-
-			g.Expect(c.Args).To(gomega.HaveLen(tt.expectedArgs))
-
-			if tt.expectedArgs > 0 {
-				g.Expect(c.Args).To(gomega.ContainElement(tt.shouldContain))
-			}
-		})
-	}
-}
-
 func TestCombinedOptions(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := DeploymentContext{Replicas: 3}
@@ -415,16 +462,12 @@ func TestCombinedOptions(t *testing.T) {
 		WithImage("my-image:v1"),
 		WithArgs("--config=/etc/config"),
 		WithEnv(corev1.EnvVar{Name: "LOG_LEVEL", Value: "debug"}),
-		WithLeaderElection(),
 	)
 
-	// Verify all options were applied
 	g.Expect(c.Image).To(gomega.Equal("my-image:v1"))
 	g.Expect(c.Resources.Limits.Cpu().String()).To(gomega.Equal("500m"))
-	// Should have 2 args: --config and --leader-elect
-	g.Expect(c.Args).To(gomega.HaveLen(2))
-	g.Expect(c.Args).To(gomega.ContainElements("--config=/etc/config", "--leader-elect=true"))
-	// Should have 2 env vars: FROM_SPEC from spec and LOG_LEVEL from WithEnv
+	g.Expect(c.Args).To(gomega.HaveLen(1))
+	g.Expect(c.Args).To(gomega.ContainElement("--config=/etc/config"))
 	g.Expect(c.Env).To(gomega.HaveLen(2))
 	g.Expect(c.Env[0].Name).To(gomega.Equal("FROM_SPEC"))
 	g.Expect(c.Env[1].Name).To(gomega.Equal("LOG_LEVEL"))
