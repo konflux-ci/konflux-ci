@@ -22,6 +22,14 @@ spec:
           httpsPort: 30011
       proxy:
         replicas: 1
+        # Kind has no OpenShift service CA. ensure-tekton-results-tls.sh issues Results
+        # TLS from konflux-issuer; trust that CA so the proxy verifies Results
+        # instead of tls_insecure_skip_verify.
+        tektonResults:
+          caBundleSecretRef:
+            namespace: cert-manager
+            name: konflux-ca-secret
+            key: ca.crt
         endpoints:
           kite:
             enabled: true
@@ -134,22 +142,25 @@ spec:
           # Display a banner at the top of the Konflux UI to all users.
           - summary: "Welcome to Konflux-CI! This development and testing environment has been deployed with default insecure passwords!"
             type: danger
-      # clusterConfig:
-      #   data:
-      #     # Proxy configuration for builds (stored in "cluster-config" ConfigMap).
-      #     # These values are read by PipelineRuns to configure caching behavior.
-      #     # allowCacheProxy: true
-      #     # httpProxy: "squid.caching.svc.cluster.local:3128"
-      #     # noProxy: ""
-      #     # allowPackageRegistryProxy: true
-      #     # packageRegistryProxyNpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # # Yarn and pnpm use the same npm-compatible registry endpoint in most deployments.
-      #     # packageRegistryProxyYarnUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # packageRegistryProxyGomodUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"
-      #     # packageRegistryProxyPipUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"
-      #     # packageRegistryProxyPnpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
-      #     # packageRegistryProxyBundlerUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"
-      #     # packageRegistryProxyCargoUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"
+      clusterConfig:
+        data:
+          # Enable CBOM generation so sast-crypto-scan runs (not SKIPPED) in e2e/conformance.
+          # Opt-in cluster-wide; keep unset on non-e2e sample CRs.
+          enableCBOMGenerationTask: true
+          # Proxy configuration for builds (stored in "cluster-config" ConfigMap).
+          # These values are read by PipelineRuns to configure caching behavior.
+          # allowCacheProxy: true
+          # httpProxy: "squid.caching.svc.cluster.local:3128"
+          # noProxy: ""
+          # allowPackageRegistryProxy: true
+          # packageRegistryProxyNpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # # Yarn and pnpm use the same npm-compatible registry endpoint in most deployments.
+          # packageRegistryProxyYarnUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # packageRegistryProxyGomodUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/go-proxy"
+          # packageRegistryProxyPipUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/pypi-proxy/simple"
+          # packageRegistryProxyPnpmUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/npm-proxy"
+          # packageRegistryProxyBundlerUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/rubygems-proxy"
+          # packageRegistryProxyCargoUrl: "https://artifact-registry-proxy.caching.svc.cluster.local/repository/cargo-proxy"
   # enterpriseContract:
   #   # skipPolicies disables deployment of EnterpriseContractPolicy resources.
   #   # When true, only CRDs, namespace, RBAC, and ConfigMap are deployed;
@@ -165,6 +176,8 @@ spec:
     # Platform-aware default when omitted:
     #   OpenShift: false (native per-namespace CA injection)
     #   Non-OpenShift (Kind, upstream): true (trust-manager Bundle required)
+    # An existing trusted-ca Bundle this controller does not own is left in place.
+    # On OpenShift, set this to true to adopt a Bundle created by the internal registry.
     # distributeClusterCABundle: true
   internalRegistry:
     # Enabled controls whether internal registry resources are deployed

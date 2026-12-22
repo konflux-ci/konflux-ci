@@ -12,6 +12,12 @@ Apply these checks on every PR, including ones opened by agents (for example
 fullsend). Skip companion-eligible MintMaker/Renovate parents — see
 [companion-pr-review](../companion-pr-review/SKILL.md).
 
+## Lock-file-only PRs
+
+Skip review for PRs that only update lock files (`package-lock.json`,
+`yarn.lock`). Approve without sub-agents and apply `ready-for-merge` if CI
+passes. If the diff also touches non-lock files, fall through to normal review.
+
 ## Upstream / downstream hygiene
 
 This repo is upstream. Diffs must not name specific downstream consumers.

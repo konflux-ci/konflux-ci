@@ -14,6 +14,12 @@ metadata:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
+  name: metrics-scraper
+  namespace: konflux-ui
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
   name: proxy
   namespace: konflux-ui
 ---
@@ -44,6 +50,13 @@ rules:
   - ""
   resources:
   - users
+  verbs:
+  - impersonate
+- apiGroups:
+  - ""
+  resourceNames:
+  - system:authenticated
+  resources:
   - groups
   verbs:
   - impersonate
@@ -116,31 +129,43 @@ subjects:
   name: proxy
   namespace: konflux-ui
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  annotations:
+    konflux.konflux-ci.dev/metrics-scraper-binding: "true"
+  name: prometheus-konflux-ui-proxy-metrics-reader
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: konflux-ui-proxy-metrics-reader
+subjects: []
+---
 apiVersion: v1
 data:
   kite.caddy: "handle_path /api/k8s/plugins/kite/* {\n    route {\n        forward_auth
     127.0.0.1:6000 {\n            uri /oauth2/auth\n            header_up Authorization
-    {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email
-    X-Auth-Request-Groups\n        }\n\t\timpersonate\n\t\tinject_cached_vars\n\t\trequest_header
+    {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email\n
+    \       }\n\t\timpersonate {\n\t\t\talways_include system:authenticated\n\t\t}\n\t\tinject_cached_vars\n\t\trequest_header
     -Authorization\n        reverse_proxy https://__KITE_HOSTNAME__ {\n            header_up
-    Authorization \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/backend-tls.conf\n
+    Authorization \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/kite-tls.conf\n
     \       }\n    }\n}\n"
   kubearchive.caddy: "handle_path /api/k8s/plugins/kubearchive/* {\n    route {\n
     \       forward_auth 127.0.0.1:6000 {\n            uri /oauth2/auth\n            header_up
-    Authorization {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email
-    X-Auth-Request-Groups\n        }\n\t\timpersonate\n\t\tinject_cached_vars\n\t\trequest_header
+    Authorization {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email\n
+    \       }\n\t\timpersonate {\n\t\t\talways_include system:authenticated\n\t\t}\n\t\tinject_cached_vars\n\t\trequest_header
     -Authorization\n        reverse_proxy https://__KUBEARCHIVE_HOSTNAME__:8081 {\n
     \           header_up Authorization \"Bearer {http.vars.kube_token}\"\n            import
-    /mnt/caddy-snippets/backend-tls.conf\n        }\n    }\n}\n"
+    /mnt/caddy-snippets/kubearchive-tls.conf\n        }\n    }\n}\n"
   tekton-results.caddy: "handle_path /api/k8s/plugins/tekton-results/* {\n    route
     {\n        forward_auth 127.0.0.1:6000 {\n            uri /oauth2/auth\n            header_up
-    Authorization {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email
-    X-Auth-Request-Groups\n        }\n\t\timpersonate\n\t\tinject_cached_vars\n\t\trequest_header
+    Authorization {http.request.header.Authorization}\n            copy_headers X-Auth-Request-Email\n
+    \       }\n\t\timpersonate {\n\t\t\talways_include system:authenticated\n\t\t}\n\t\tinject_cached_vars\n\t\trequest_header
     -Authorization\n        reverse_proxy https://__TEKTON_RESULTS_HOSTNAME__:8080
     {\n            # TODO: switch to {http.vars.backend_token} once Tekton Results\n
     \           # accepts the \"konflux-backend\" audience in TokenReview.\n            #
     See backend-token volume in proxy.yaml for context.\n            header_up Authorization
-    \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/backend-tls.conf\n
+    \"Bearer {http.vars.kube_token}\"\n            import /mnt/caddy-snippets/tekton-results-tls.conf\n
     \       }\n    }\n}\n"
   watson.caddy: |
     handle_path /api/chatbot/* {
@@ -148,7 +173,7 @@ data:
             forward_auth 127.0.0.1:6000 {
                 uri /oauth2/auth
                 header_up Authorization {http.request.header.Authorization}
-                copy_headers X-Auth-Request-Email X-Auth-Request-Groups
+                copy_headers X-Auth-Request-Email
             }
             inject_cached_vars
             request_header -Authorization
@@ -161,7 +186,7 @@ data:
     }
 kind: ConfigMap
 metadata:
-  name: proxy-caddy-templates-fm8mc86t87
+  name: proxy-caddy-templates-5fc767959g
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -174,76 +199,132 @@ data:
     /mnt/watson-config/API_KEY {\n\t\t\tdefault \"\"\n\t\t}\n\t\twatch /var/run/secrets/kubernetes.io/serviceaccount\n\t\twatch
     /mnt/cluster-ca\n\t\twatch /mnt/service-ca\n\t\twatch /mnt/serving-cert\n\t}\n}\n\n#
     TODO: protect metrics with kube-rbac-proxy sidecar (https://github.com/openshift/kube-rbac-proxy)\n:2112
-    {\n\tmetrics /metrics\n}\n\n:9443 {\n\ttls {\n\t\tget_certificate file {\n\t\t\tcert
-    /mnt/serving-cert/tls.crt\n\t\t\tkey /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\n\t#
-    Strip any client-supplied impersonation and proxy-auth headers to\n\t# prevent
-    spoofing. This runs at the server level, before any\n\t# handle/route blocks.\n\trequest_header
-    -Impersonate-User\n\trequest_header -Impersonate-Group\n\trequest_header -Impersonate-Uid\n\trequest_header
-    -Impersonate-Extra-*\n\trequest_header -X-User\n\trequest_header -X-Group\n\n\t#
-    Health endpoint for liveness/readiness probes\n\thandle /health {\n\t\trespond
-    200\n\t}\n\n\t# Segment bridge files\n\thandle /segment/* {\n\t\troot * /opt/app-root/src\n\t\theader
-    Content-Type text/plain\n\t\tfile_server\n\t}\n\n\t# OAuth2 proxy - browser-facing
-    auth UI/callback\n\thandle /oauth2/* {\n\t\treverse_proxy 127.0.0.1:6000\n\t}\n\n\t#
-    Namespace lister (GET only on exact paths)\n\t# The namespace-lister performs
-    in-memory RBAC authorization: it checks\n\t# RoleBindings for the user AND their
-    groups to decide which namespaces\n\t# to return. Without group headers, a user
-    only sees namespaces where\n\t# they are bound individually — group-based bindings
-    are invisible.\n\t@nsListGet {\n\t\tmethod GET\n\t\tpath /api/k8s/api/v1/namespaces
-    /api/k8s/api/v1/namespaces/\n\t}\n\thandle @nsListGet {\n\t\troute {\n\t\t\tforward_auth
-    127.0.0.1:6000 {\n\t\t\t\turi /oauth2/auth\n\t\t\t\theader_up Authorization {http.request.header.Authorization}\n\t\t\t\tcopy_headers
-    X-Auth-Request-Email X-Auth-Request-Groups\n\t\t\t}\n\t\t\timpersonate {\n\t\t\t\ttarget_user
-    X-User\n\t\t\t\ttarget_group X-Group\n\t\t\t}\n\t\t\t# Drop the client Dex JWT
-    after forward_auth. reverse_proxy copies\n\t\t\t# incoming headers; this backend
-    authenticates via X-User/X-Group.\n\t\t\trequest_header -Authorization\n\t\t\trewrite
-    * /api/v1/namespaces\n\t\t\treverse_proxy https://namespace-lister.namespace-lister.svc.cluster.local:8080
-    {\n\t\t\t\theader_down -X-Correlation-ID\n\t\t\t\ttransport http {\n\t\t\t\t\tread_timeout
-    30m\n\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\ttls_trust_pool file /mnt/cluster-ca/ca-bundle.crt\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\n\t#
+    {\n\ttls {\n\t\tget_certificate file {\n\t\t\tcert /mnt/serving-cert/tls.crt\n\t\t\tkey
+    /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\tmetrics /metrics\n}\n\n:9443 {\n\ttls
+    {\n\t\tget_certificate file {\n\t\t\tcert /mnt/serving-cert/tls.crt\n\t\t\tkey
+    /mnt/serving-cert/tls.key\n\t\t}\n\t}\n\n\t# Strip any client-supplied impersonation
+    and proxy-auth headers to\n\t# prevent spoofing. This runs at the server level,
+    before any\n\t# handle/route blocks.\n\trequest_header -Impersonate-User\n\trequest_header
+    -Impersonate-Group\n\trequest_header -Impersonate-Uid\n\trequest_header -Impersonate-Extra-*\n\trequest_header
+    -X-User\n\trequest_header -X-Group\n\trequest_header -X-Auth-Request-*\n\n\t#
+    route preserves source order. A top-level respond is sorted after handle,\n\t#
+    so this reject would never run for /api/k8s/* without the wrapper.\n\t# Handlers
+    below are first-match in this order: keep plugin snippets\n\t# ahead of the /api/k8s/*
+    catch-all.\n\troute {\n\t\t# Reject browser calls from another site, including
+    a sibling host on the\n\t\t# same registrable domain. SameSite=Strict does not
+    cover that case.\n\t\t# Browsers set Sec-Fetch-Site and script cannot remove it.
+    Clients that\n\t\t# omit it (kubectl, probes) are unchanged. /oauth2/callback
+    and /idp/*\n\t\t# stay reachable so the identity-provider redirect can finish
+    login.\n\t\t@browser_foreign {\n\t\t\tpath /api/* /wss/* /oauth2/sign_out\n\t\t\t#
+    Two lines are OR. Caddy 2.11 rejects both values on one header line.\n\t\t\theader
+    Sec-Fetch-Site same-site\n\t\t\theader Sec-Fetch-Site cross-site\n\t\t}\n\t\trespond
+    @browser_foreign 403\n\n\t\t# Health endpoint for liveness/readiness probes\n\t\thandle
+    /health {\n\t\t\trespond 200\n\t\t}\n\n\t\t# Segment bridge files\n\t\thandle
+    /segment/* {\n\t\t\troot * /opt/app-root/src\n\t\t\theader Content-Type text/plain\n\t\t\tfile_server\n\t\t}\n\n\t\t#
+    OAuth2 proxy - browser-facing auth UI/callback\n\t\thandle /oauth2/* {\n\t\t\treverse_proxy
+    127.0.0.1:6000\n\t\t}\n\n\t\t# Namespace lister (GET only on exact paths)\n\t\t#
+    Authorization uses the authenticated user plus system:authenticated only.\n\t\t#
+    always_include appends that group after any X-Auth-Request-Groups values;\n\t\t#
+    this route does not copy that header, so only system:authenticated is set.\n\t\t#
+    The konflux-proxy ClusterRole resourceNames rule constrains Impersonate-Group\n\t\t#
+    on the kube API; namespace-lister authorizes from X-Group itself, so that\n\t\t#
+    ClusterRole does not enforce the ceiling here.\n\t\t@nsListGet {\n\t\t\tmethod
+    GET\n\t\t\tpath /api/k8s/api/v1/namespaces /api/k8s/api/v1/namespaces/\n\t\t}\n\t\thandle
+    @nsListGet {\n\t\t\troute {\n\t\t\t\tforward_auth 127.0.0.1:6000 {\n\t\t\t\t\turi
+    /oauth2/auth\n\t\t\t\t\theader_up Authorization {http.request.header.Authorization}\n\t\t\t\t\tcopy_headers
+    X-Auth-Request-Email\n\t\t\t\t}\n\t\t\t\timpersonate {\n\t\t\t\t\ttarget_user
+    X-User\n\t\t\t\t\ttarget_group X-Group\n\t\t\t\t\talways_include system:authenticated\n\t\t\t\t}\n\t\t\t\t#
+    Drop the client Dex JWT after forward_auth. reverse_proxy copies\n\t\t\t\t# incoming
+    headers; this backend authenticates via X-User/X-Group.\n\t\t\t\trequest_header
+    -Authorization\n\t\t\t\trewrite * /api/v1/namespaces\n\t\t\t\treverse_proxy https://namespace-lister.namespace-lister.svc.cluster.local:8080
+    {\n\t\t\t\t\theader_down -X-Correlation-ID\n\t\t\t\t\ttransport http {\n\t\t\t\t\t\tread_timeout
+    30m\n\t\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\t\ttls_trust_pool file /mnt/cluster-ca/ca-bundle.crt\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\t#
     Backend snippets (tekton-results, kubearchive, etc.) loaded from init-generated
-    configs.\n\t# NOTE: Imported snippets MUST use paths more specific than /api/k8s/
-    to avoid\n\t# shadowing the Kube API catch-all handler below. Caddy evaluates
-    handle blocks\n\t# by specificity (longest path match first), so e.g. /api/k8s/plugins/tekton-results/\n\t#
-    is safe because it is more specific than /api/k8s/.\n\timport /mnt/caddy-snippets/*.caddy\n\n\t#
-    WebSocket to Kube API\n\thandle_path /wss/k8s/* {\n\t\troute {\n\t\t\tforward_auth
-    127.0.0.1:6000 {\n\t\t\t\turi /oauth2/auth\n\t\t\t\theader_up Authorization {http.request.header.Authorization}\n\t\t\t\tcopy_headers
-    X-Auth-Request-Email X-Auth-Request-Groups\n\t\t\t}\n\t\t\timpersonate\n\t\t\tinject_cached_vars\n\t\t\t#
-    Strip the client JWT after forward_auth. Do not use\n\t\t\t# header_up -Authorization
-    in the same reverse_proxy that sets\n\t\t\t# Authorization: Caddy can apply the
-    delete after the set and\n\t\t\t# drop the proxy SA token, so kube sees system:anonymous.\n\t\t\trequest_header
-    -Authorization\n\t\t\treverse_proxy https://kubernetes.default.svc {\n\t\t\t\theader_up
-    Authorization \"Bearer {http.vars.kube_token}\"\n\t\t\t\ttransport http {\n\t\t\t\t\tread_timeout
-    30m\n\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\ttls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\n\t#
-    Kube API (catch-all for /api/k8s/)\n\thandle_path /api/k8s/* {\n\t\troute {\n\t\t\tforward_auth
-    127.0.0.1:6000 {\n\t\t\t\turi /oauth2/auth\n\t\t\t\theader_up Authorization {http.request.header.Authorization}\n\t\t\t\tcopy_headers
-    X-Auth-Request-Email X-Auth-Request-Groups\n\t\t\t}\n\t\t\timpersonate\n\t\t\tinject_cached_vars\n\t\t\trequest_header
-    -Authorization\n\t\t\treverse_proxy https://kubernetes.default.svc {\n\t\t\t\theader_up
-    Authorization \"Bearer {http.vars.kube_token}\"\n\t\t\t\ttransport http {\n\t\t\t\t\tread_timeout
-    30m\n\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\ttls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n\n\t#
-    Dex Identity Provider\n\thandle /idp/* {\n\t\treverse_proxy https://dex.konflux-ui.svc.cluster.local:9443
-    {\n\t\t\theader_up X-Forwarded-Port \"9443\"\n\t\t\ttransport http {\n\t\t\t\ttls_trust_pool
-    file /mnt/serving-cert/ca.crt\n\t\t\t}\n\t\t}\n\t}\n\n\t# Static SPA (catch-all,
-    must be last)\n\thandle {\n\t\troot * /opt/app-root/src/static-content\n\t\ttry_files
-    {path} /index.html\n\t\tfile_server\n\t}\n}\n"
+    configs.\n\t\t# This route runs the first matching handler in source order. A
+    longer path does not win.\n\t\t# Keep these snippets above handle_path /api/k8s/*,
+    or that catch-all takes plugin URLs.\n\t\t# *.caddy is inserted in filename order,
+    a before k.\n\t\t# Example: a-plugins.caddy with handle_path /api/k8s/plugins/*
+    is imported before\n\t\t# kite.caddy (/api/k8s/plugins/kite/*). /api/k8s/plugins/kite/...
+    matches the wider\n\t\t# path first, so the kite handler never runs.\n\t\timport
+    /mnt/caddy-snippets/*.caddy\n\n\t\t# WebSocket to Kube API\n\t\thandle_path /wss/k8s/*
+    {\n\t\t\troute {\n\t\t\t\tforward_auth 127.0.0.1:6000 {\n\t\t\t\t\turi /oauth2/auth\n\t\t\t\t\theader_up
+    Authorization {http.request.header.Authorization}\n\t\t\t\t\tcopy_headers X-Auth-Request-Email\n\t\t\t\t}\n\t\t\t\timpersonate
+    {\n\t\t\t\t\talways_include system:authenticated\n\t\t\t\t}\n\t\t\t\tinject_cached_vars\n\t\t\t\t#
+    Strip the client JWT after forward_auth. Do not use\n\t\t\t\t# header_up -Authorization
+    in the same reverse_proxy that sets\n\t\t\t\t# Authorization: Caddy can apply
+    the delete after the set and\n\t\t\t\t# drop the proxy SA token, so kube sees
+    system:anonymous.\n\t\t\t\trequest_header -Authorization\n\t\t\t\treverse_proxy
+    https://kubernetes.default.svc {\n\t\t\t\t\theader_up Authorization \"Bearer {http.vars.kube_token}\"\n\t\t\t\t\ttransport
+    http {\n\t\t\t\t\t\tread_timeout 30m\n\t\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\t\ttls_trust_pool
+    file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\t#
+    Kube API (catch-all for /api/k8s/)\n\t\thandle_path /api/k8s/* {\n\t\t\troute
+    {\n\t\t\t\tforward_auth 127.0.0.1:6000 {\n\t\t\t\t\turi /oauth2/auth\n\t\t\t\t\theader_up
+    Authorization {http.request.header.Authorization}\n\t\t\t\t\tcopy_headers X-Auth-Request-Email\n\t\t\t\t}\n\t\t\t\timpersonate
+    {\n\t\t\t\t\talways_include system:authenticated\n\t\t\t\t}\n\t\t\t\tinject_cached_vars\n\t\t\t\trequest_header
+    -Authorization\n\t\t\t\treverse_proxy https://kubernetes.default.svc {\n\t\t\t\t\theader_up
+    Authorization \"Bearer {http.vars.kube_token}\"\n\t\t\t\t\ttransport http {\n\t\t\t\t\t\tread_timeout
+    30m\n\t\t\t\t\t\twrite_timeout 30m\n\t\t\t\t\t\ttls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\t#
+    Dex Identity Provider\n\t\thandle /idp/* {\n\t\t\treverse_proxy https://dex.konflux-ui.svc.cluster.local:9443
+    {\n\t\t\t\theader_up X-Forwarded-Port \"9443\"\n\t\t\t\ttransport http {\n\t\t\t\t\ttls_trust_pool
+    file /mnt/serving-cert/ca.crt\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\n\t\t# Static SPA (catch-all,
+    must be last)\n\t\thandle {\n\t\t\troot * /opt/app-root/src/static-content\n\t\t\ttry_files
+    {path} /index.html\n\t\t\tfile_server\n\t\t}\n\t}\n}\n"
 kind: ConfigMap
 metadata:
-  name: proxy-caddyfile-76hgkmbm4t
+  name: proxy-caddyfile-4gt2t5dt4k
   namespace: konflux-ui
 ---
 apiVersion: v1
 data:
   generate-proxy-config.sh: |
-    #!/bin/sh
+    #!/bin/bash
 
     set -eu
 
-    TEMPLATES_DIR=/mnt/caddy-templates
-    SNIPPETS_DIR=/mnt/caddy-snippets
-    SERVICE_CA_PATH=/mnt/service-ca/service-ca.crt
+    # Defaults match the proxy pod mounts. Override them to run the script in a unit test.
+    TEMPLATES_DIR=${TEMPLATES_DIR:-/mnt/caddy-templates}
+    SNIPPETS_DIR=${SNIPPETS_DIR:-/mnt/caddy-snippets}
+    SERVICE_CA_PATH=${SERVICE_CA_PATH:-/mnt/service-ca/service-ca.crt}
+    KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
+    TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
+    KITE_CA_PATH=${KITE_CA_PATH:-}
+
+    # A DNS name with an optional trailing dot and an optional numeric port.
+    # Empty is valid: Tekton Results uses it to clear an override. Keep this
+    # aligned with the kubebuilder Pattern on the proxy hostname fields and with
+    # proxyBackendHostnamePattern in the UI reconciler.
+    proxy_hostname_pattern='^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$'
 
     for cmd in sed getent printf; do
       command -v "${cmd}" >/dev/null 2>&1 || { echo "required command not found: ${cmd}"; exit 1; }
     done
 
     log() { echo "$(date -Iseconds) generate-proxy-config: $*"; }
+
+    # require_proxy_hostname rejects a value that must not be copied into a Caddyfile.
+    # The failure log names the variable and omits the value.
+    require_proxy_hostname() {
+      local name=$1
+      local value=$2
+      if [[ ! ${value} =~ ${proxy_hostname_pattern} ]]; then
+        log "invalid ${name}"
+        exit 1
+      fi
+    }
+
+    # render_template replaces every placeholder in src. The placeholder is a
+    # fixed string. Callers must pass a value that require_proxy_hostname accepted:
+    # bash still treats '&' and '\' specially in this expansion.
+    render_template() {
+      local placeholder=$1
+      local value=$2
+      local src=$3
+      local dest=$4
+      local template
+      template=$(<"${src}")
+      template=${template//"$placeholder"/$value}
+      printf '%s\n' "${template}" > "${dest}"
+    }
 
     # resolve_tekton_results outputs the tekton-results hostname.
     # Env var TEKTON_RESULTS_HOSTNAME takes precedence over DNS probing.
@@ -269,9 +350,36 @@ data:
     # Process tekton-results template
     if [ -f "${TEMPLATES_DIR}/tekton-results.caddy" ]; then
       if hostname=$(resolve_tekton_results); then
+        require_proxy_hostname TEKTON_RESULTS_HOSTNAME "${hostname}"
         log "tekton-results resolved to ${hostname}"
-        sed "s/__TEKTON_RESULTS_HOSTNAME__/${hostname}/" \
-          "${TEMPLATES_DIR}/tekton-results.caddy" > "${SNIPPETS_DIR}/tekton-results.caddy"
+        render_template __TEKTON_RESULTS_HOSTNAME__ "${hostname}" \
+          "${TEMPLATES_DIR}/tekton-results.caddy" "${SNIPPETS_DIR}/tekton-results.caddy"
+
+        # Results serves a certificate issued outside the Konflux PKI, so the
+        # service CA does not cover it off OpenShift. The proxy sends an
+        # impersonation-capable token on this route, so a configured bundle is
+        # mandatory once it is set: fail rather than fall back to skipping.
+        # With neither a bundle nor a service CA there is nothing to verify
+        # against and the token goes over an unverified connection, so a cluster
+        # without the service CA needs caBundleSecretRef set to close that.
+        if [ -n "${TEKTON_RESULTS_CA_PATH}" ]; then
+          if [ ! -s "${TEKTON_RESULTS_CA_PATH}" ]; then
+            log "tekton-results TLS: configured CA bundle is missing or empty"
+            exit 1
+          fi
+          printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${TEKTON_RESULTS_CA_PATH}" \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: configured CA bundle"
+        elif [ -s "${SERVICE_CA_PATH}" ]; then
+          printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: service CA"
+        else
+          printf 'WARNING: no configured CA bundle or service CA, tekton-results TLS verification disabled\n'
+          printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+            > "${SNIPPETS_DIR}/tekton-results-tls.conf"
+          log "tekton-results TLS: verification disabled (no configured CA bundle or service CA)"
+        fi
       else
         log "tekton-results not available, skipping"
       fi
@@ -280,17 +388,61 @@ data:
     # Process kite template
     if [ "${KITE_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/kite.caddy" ]; then
       hostname="${KITE_HOSTNAME:-konflux-kite.konflux-kite.svc.cluster.local}"
-      sed "s/__KITE_HOSTNAME__/${hostname}/g" \
-        "${TEMPLATES_DIR}/kite.caddy" > "${SNIPPETS_DIR}/kite.caddy"
+      require_proxy_hostname KITE_HOSTNAME "${hostname}"
+      render_template __KITE_HOSTNAME__ "${hostname}" \
+        "${TEMPLATES_DIR}/kite.caddy" "${SNIPPETS_DIR}/kite.caddy"
+
+      # Kite receives the same impersonation-capable token as the other routes, so
+      # a configured bundle is mandatory once it is set.
+      if [ -n "${KITE_CA_PATH}" ]; then
+        if [ ! -s "${KITE_CA_PATH}" ]; then
+          log "kite TLS: configured CA bundle is missing or empty"
+          exit 1
+        fi
+        printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${KITE_CA_PATH}" \
+          > "${SNIPPETS_DIR}/kite-tls.conf"
+        log "kite TLS: configured CA bundle"
+      elif [ -s "${SERVICE_CA_PATH}" ]; then
+        printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+          > "${SNIPPETS_DIR}/kite-tls.conf"
+        log "kite TLS: service CA"
+      else
+        printf 'WARNING: no configured CA bundle or service CA, kite TLS verification disabled\n'
+        printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+          > "${SNIPPETS_DIR}/kite-tls.conf"
+        log "kite TLS: verification disabled (no configured CA bundle or service CA)"
+      fi
+
       log "kite endpoint enabled (${hostname})"
     fi
 
     # Process kubearchive template
     if [ "${KUBEARCHIVE_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/kubearchive.caddy" ]; then
-      hostname="${KUBEARCHIVE_HOSTNAME:-kubearchive-api-server.product-kubearchive.svc.cluster.local}"
-      sed "s/__KUBEARCHIVE_HOSTNAME__/${hostname}/g" \
-        "${TEMPLATES_DIR}/kubearchive.caddy" > "${SNIPPETS_DIR}/kubearchive.caddy"
-      log "kubearchive endpoint enabled (${hostname})"
+      kubearchive_hostname="${KUBEARCHIVE_HOSTNAME:-kubearchive-api-server.product-kubearchive.svc.cluster.local}"
+      require_proxy_hostname KUBEARCHIVE_HOSTNAME "${kubearchive_hostname}"
+      render_template __KUBEARCHIVE_HOSTNAME__ "${kubearchive_hostname}" \
+        "${TEMPLATES_DIR}/kubearchive.caddy" "${SNIPPETS_DIR}/kubearchive.caddy"
+
+      if [ -n "${KUBEARCHIVE_CA_PATH}" ]; then
+        if [ ! -s "${KUBEARCHIVE_CA_PATH}" ]; then
+          log "kubearchive TLS: configured CA bundle is missing or empty"
+          exit 1
+        fi
+        printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${KUBEARCHIVE_CA_PATH}" \
+          > "${SNIPPETS_DIR}/kubearchive-tls.conf"
+        log "kubearchive TLS: cert-manager CA"
+      elif [ -s "${SERVICE_CA_PATH}" ]; then
+        printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
+          > "${SNIPPETS_DIR}/kubearchive-tls.conf"
+        log "kubearchive TLS: service CA"
+      else
+        printf 'WARNING: no configured CA bundle or service CA, kubearchive TLS verification disabled\n'
+        printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
+          > "${SNIPPETS_DIR}/kubearchive-tls.conf"
+        log "kubearchive TLS: verification disabled (no configured CA bundle or service CA)"
+      fi
+
+      log "kubearchive endpoint enabled (${kubearchive_hostname})"
     fi
 
     # Process watson template.
@@ -299,16 +451,19 @@ data:
     if [ "${WATSON_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/watson.caddy" ]; then
       watson_host="${WATSON_HOSTNAME:-api.us-east.assistant.watson.cloud.ibm.com}"
       watson_default_host="api.us-east.assistant.watson.cloud.ibm.com"
+      require_proxy_hostname WATSON_HOSTNAME "${watson_host}"
 
-      sed "s/__WATSON_HOST__/${watson_host}/g" \
-        "${TEMPLATES_DIR}/watson.caddy" > "${SNIPPETS_DIR}/watson.caddy"
+      render_template __WATSON_HOST__ "${watson_host}" \
+        "${TEMPLATES_DIR}/watson.caddy" "${SNIPPETS_DIR}/watson.caddy"
 
       # Generate watson TLS transport config.
-      # - Default external host: always use system roots with SNI (never skip verification)
+      # - Default external host: always use system roots with SNI (never skip verification).
+      #   One trailing dot is the same host. SNI stays undotted so it matches the
+      #   public certificate. The rendered route keeps the configured hostname.
       # - Overridden hostname + service CA: use service CA
       # - Overridden hostname, no service CA: skip verification (in-cluster self-signed)
-      if [ "${watson_host}" = "${watson_default_host}" ]; then
-        printf 'transport http {\n    tls_server_name %s\n}\n' "${watson_host}" \
+      if [ "${watson_host%.}" = "${watson_default_host}" ]; then
+        printf 'transport http {\n    tls_server_name %s\n}\n' "${watson_default_host}" \
           > "${SNIPPETS_DIR}/watson-tls.conf"
         log "watson TLS: system roots with SNI (external host)"
       elif [ -f "${SERVICE_CA_PATH}" ]; then
@@ -324,22 +479,11 @@ data:
       log "watson endpoint enabled (${watson_host})"
     fi
 
-    # Generate TLS transport config for backend services (Tekton Results, KubeArchive, etc.).
-    # On OpenShift, the service-ca-operator injects the CA bundle into a ConfigMap
-    # mounted at SERVICE_CA_PATH. When present, backends are verified against this CA.
-    # Otherwise, fall back to skipping verification (the default for non-OpenShift
-    # clusters; see docs for how to configure cert-manager to issue trusted certs).
-    if [ -f "${SERVICE_CA_PATH}" ]; then
-      printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
-        > "${SNIPPETS_DIR}/backend-tls.conf"
-      log "using service CA for backend TLS verification"
-    else
-      printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
-        > "${SNIPPETS_DIR}/backend-tls.conf"
-      log "no service CA found, backend TLS verification disabled"
-    fi
+    # Each route resolves its own trust anchor above, and writes its own snippet.
+    # Routes must not share one: a pool that verifies one backend will not
+    # verify another.
 
-    STATIC_DIR=/opt/app-root/src/static-content
+    STATIC_DIR=${STATIC_DIR:-/opt/app-root/src/static-content}
     out="${STATIC_DIR}/runtime-config.js"
     printf 'window.KONFLUX_RUNTIME = window.KONFLUX_RUNTIME || {};\n' > "$out"
     env | grep '^RUNTIME_' | sort | while IFS= read -r var; do
@@ -354,7 +498,7 @@ data:
     log "done"
 kind: ConfigMap
 metadata:
-  name: proxy-generate-config-hf55g9gkh2
+  name: proxy-generate-config-hk5mhg7f88
   namespace: konflux-ui
 ---
 apiVersion: v1
@@ -470,12 +614,15 @@ spec:
             secretKeyRef:
               key: client-secret
               name: oauth2-proxy-client-secret
-        image: quay.io/konflux-ci/dex@sha256:2d579377e3cb0950b85eff4fdcf566710e4809c95c62e4a92ce3cd5ede5ff917
+        image: quay.io/konflux-ci/dex@sha256:f3e78bc2354ba2556afc29ca81c87255f5036d7a6dd3be4660c8783cb7146e9d
         livenessProbe:
+          failureThreshold: 24
           httpGet:
             path: /healthz/ready
             port: telemetry
-          initialDelaySeconds: 10
+          periodSeconds: 5
+          successThreshold: 1
+          timeoutSeconds: 1
         name: dex
         ports:
         - containerPort: 9443
@@ -484,10 +631,13 @@ spec:
           name: telemetry
           protocol: TCP
         readinessProbe:
+          failureThreshold: 1
           httpGet:
             path: /healthz/ready
             port: telemetry
-          initialDelaySeconds: 10
+          periodSeconds: 3
+          successThreshold: 1
+          timeoutSeconds: 2
         resources:
           limits:
             cpu: 50m
@@ -498,6 +648,14 @@ spec:
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
+        startupProbe:
+          failureThreshold: 20
+          httpGet:
+            path: /healthz/ready
+            port: telemetry
+          periodSeconds: 2
+          successThreshold: 1
+          timeoutSeconds: 1
         volumeMounts:
         - mountPath: /tmp
           name: tmp
@@ -574,7 +732,7 @@ spec:
         - /etc/caddy/Caddyfile
         - --adapter
         - caddyfile
-        image: quay.io/konflux-ci/reverse-proxy@sha256:0ebf04596ce82981ee483d4047870b50627fd5e60400e49f29a74f97e8aa7984
+        image: quay.io/konflux-ci/reverse-proxy@sha256:e23d7193378726c52c938518004be9e927f1838b41b537fa3911d84febbeb2be
         livenessProbe:
           failureThreshold: 3
           httpGet:
@@ -636,6 +794,15 @@ spec:
         - mountPath: /mnt/service-ca
           name: service-ca
           readOnly: true
+        - mountPath: /mnt/kubearchive-ca
+          name: kubearchive-ca
+          readOnly: true
+        - mountPath: /mnt/tekton-results-ca
+          name: tekton-results-ca
+          readOnly: true
+        - mountPath: /mnt/kite-ca
+          name: kite-ca
+          readOnly: true
         - mountPath: /opt/app-root/src/static-content
           name: static-content
         - mountPath: /opt/app-root/src/segment
@@ -658,7 +825,7 @@ spec:
             secretKeyRef:
               key: cookie-secret
               name: oauth2-proxy-cookie-secret
-        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:5a005c82286285b9eed9d35be35abdd82e16848bae1aafe0c9fda6d0827ceb24
+        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:e5faee3874e9588ea76ba6139132057ce045fd315199ea16be85e191138d3c1a
         name: oauth2-proxy
         ports:
         - containerPort: 6000
@@ -680,7 +847,7 @@ spec:
         - -R
         - /opt/app-root/src/.
         - /mnt/static-content/
-        image: quay.io/konflux-ci/konflux-ui@sha256:ace84d243131cde19b6d049f0f460207818d6ba766c6ec61d1c87ac4a0d2a81c
+        image: quay.io/konflux-ci/konflux-ui@sha256:869c66a92b755691442aa1ed63ce28c82cc992f6a1fab8a12fbb17456d5f272b
         name: copy-static-content
         resources:
           limits:
@@ -696,9 +863,9 @@ spec:
         - mountPath: /mnt/static-content
           name: static-content
       - command:
-        - sh
+        - bash
         - /var/run/scripts/konflux-ci.dev/generate-proxy-config.sh
-        image: quay.io/konflux-ci/konflux-ui@sha256:ace84d243131cde19b6d049f0f460207818d6ba766c6ec61d1c87ac4a0d2a81c
+        image: quay.io/konflux-ci/konflux-ui@sha256:869c66a92b755691442aa1ed63ce28c82cc992f6a1fab8a12fbb17456d5f272b
         name: generate-proxy-config
         resources:
           limits:
@@ -722,6 +889,15 @@ spec:
         - mountPath: /mnt/service-ca
           name: service-ca
           readOnly: true
+        - mountPath: /mnt/kubearchive-ca
+          name: kubearchive-ca
+          readOnly: true
+        - mountPath: /mnt/tekton-results-ca
+          name: tekton-results-ca
+          readOnly: true
+        - mountPath: /mnt/kite-ca
+          name: kite-ca
+          readOnly: true
         - mountPath: /opt/app-root/src/static-content
           name: static-content
       serviceAccountName: proxy
@@ -738,7 +914,7 @@ spec:
           items:
           - key: generate-proxy-config.sh
             path: generate-proxy-config.sh
-          name: proxy-generate-config-hf55g9gkh2
+          name: proxy-generate-config-hk5mhg7f88
         name: generate-proxy-config-script
       - name: kube-api-token
         projected:
@@ -760,11 +936,11 @@ spec:
           items:
           - key: Caddyfile
             path: Caddyfile
-          name: proxy-caddyfile-76hgkmbm4t
+          name: proxy-caddyfile-4gt2t5dt4k
         name: proxy-caddyfile
       - configMap:
           defaultMode: 420
-          name: proxy-caddy-templates-fm8mc86t87
+          name: proxy-caddy-templates-5fc767959g
         name: caddy-templates
       - emptyDir: {}
         name: caddy-snippets
@@ -785,6 +961,27 @@ spec:
           name: openshift-service-ca.crt
           optional: true
         name: service-ca
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt
+          name: kubearchive-ca-bundle
+          optional: true
+        name: kubearchive-ca
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt
+          name: tekton-results-ca-bundle
+          optional: true
+        name: tekton-results-ca
+      - configMap:
+          items:
+          - key: ca-bundle.crt
+            path: ca-bundle.crt
+          name: kite-ca-bundle
+          optional: true
+        name: kite-ca
       - emptyDir: {}
         name: static-content
       - name: segment-bridge-config
@@ -810,10 +1007,12 @@ spec:
   commonName: cluster-root-ref
   dnsNames:
   - cluster-root-ref.konflux-ui.svc
+  duration: 2160h
   issuerRef:
     group: cert-manager.io
     kind: ClusterIssuer
     name: konflux-issuer
+  renewBefore: 720h
   secretName: cluster-root-ref
 ---
 apiVersion: cert-manager.io/v1
@@ -826,10 +1025,12 @@ spec:
   - localhost
   - dex.konflux-ui
   - dex.konflux-ui.svc.cluster.local
+  duration: 2160h
   isCA: true
   issuerRef:
     kind: Issuer
     name: ui-ca-issuer
+  renewBefore: 720h
   secretName: dex-cert
   subject:
     organizations:
@@ -843,9 +1044,11 @@ metadata:
 spec:
   dnsNames:
   - localhost
+  duration: 2160h
   issuerRef:
     kind: Issuer
     name: ui-ca-issuer
+  renewBefore: 720h
   secretName: oauth2-proxy-cert
 ---
 apiVersion: cert-manager.io/v1
@@ -858,9 +1061,11 @@ spec:
   - localhost
   - proxy.konflux-ui.svc
   - proxy.konflux-ui.svc.cluster.local
+  duration: 2160h
   issuerRef:
     kind: Issuer
     name: ui-ca-issuer
+  renewBefore: 720h
   secretName: serving-cert
 ---
 apiVersion: cert-manager.io/v1
@@ -870,6 +1075,7 @@ metadata:
   namespace: konflux-ui
 spec:
   commonName: ui-ca
+  duration: 8760h
   isCA: true
   issuerRef:
     group: cert-manager.io
@@ -877,7 +1083,9 @@ spec:
     name: konflux-bootstrap-issuer
   privateKey:
     algorithm: ECDSA
+    rotationPolicy: Never
     size: 256
+  renewBefore: 4380h
   secretName: ui-ca
 ---
 apiVersion: cert-manager.io/v1
@@ -896,10 +1104,20 @@ metadata:
   namespace: konflux-ui
 spec:
   endpoints:
-  - interval: 15s
+  - bearerTokenSecret:
+      key: token
+      name: prometheus-scrape-token
+    interval: 15s
     path: /metrics
     port: metrics
-    scheme: http
+    scheme: https
+    tlsConfig:
+      ca:
+        secret:
+          key: ca.crt
+          name: serving-cert
+      insecureSkipVerify: false
+      serverName: proxy.konflux-ui.svc
   selector:
     matchLabels:
       app: proxy

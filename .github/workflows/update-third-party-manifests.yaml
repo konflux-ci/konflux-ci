@@ -23,7 +23,7 @@ jobs:
       - name: Generate GitHub App token
         id: app-token
         continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3
         with:
           app-id: ${{ secrets.UPDATE_BOT_APP_ID }}
           private-key: ${{ secrets.UPDATE_BOT_PRIVATE_KEY }}
@@ -38,7 +38,7 @@ jobs:
 
       - name: Load chart version env
         run: |
-          eval "$(bash "${GITHUB_WORKSPACE}/.github/scripts/export-third-party-chart-env.sh")"
+          source "${GITHUB_WORKSPACE}/.github/scripts/export-third-party-chart-env.sh"
           echo "CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION}" >> "${GITHUB_ENV}"
           echo "TRUST_MANAGER_VERSION=${TRUST_MANAGER_VERSION}" >> "${GITHUB_ENV}"
           echo "PROMETHEUS_OPERATOR_VERSION=${PROMETHEUS_OPERATOR_VERSION}" >> "${GITHUB_ENV}"

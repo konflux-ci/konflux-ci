@@ -118,7 +118,7 @@ type KonfluxReleaseServiceReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,resourceNames=release-service-leader-election-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=release-service-leader-election-rolebinding;releaseserviceconfigs-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=release-pipeline-resource-role;release-service-application-role;release-service-component-role;release-service-environment-viewer-role;release-service-manager-role;release-service-metrics-auth-role;release-service-metrics-reader;release-service-release-editor-role;release-service-release-viewer-role;release-service-releaseplan-editor-role;release-service-releaseplan-viewer-role;release-service-releaseplanadmission-editor-role;release-service-releaseplanadmission-viewer-role;release-service-snapshot-editor-role;release-service-snapshot-viewer-role;release-service-snapshotenvironmentbinding-editor-role;release-service-tekton-role;releaseserviceconfig-role,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=release-pipeline-resource-role;release-pipeline-resource-role-core;release-service-application-role;release-service-component-role;release-service-environment-viewer-role;release-service-manager-role;release-service-metrics-auth-role;release-service-metrics-reader;release-service-release-editor-role;release-service-release-viewer-role;release-service-releaseplan-editor-role;release-service-releaseplan-viewer-role;release-service-releaseplanadmission-editor-role;release-service-releaseplanadmission-viewer-role;release-service-snapshot-editor-role;release-service-snapshot-viewer-role;release-service-snapshotenvironmentbinding-editor-role;release-service-tekton-role;releaseserviceconfig-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=prometheus-release-service-metrics-reader;release-service-application-role-binding;release-service-component-role-binding;release-service-environment-role-binding;release-service-manager-rolebinding;release-service-metrics-auth-rolebinding;release-service-release-role-binding;release-service-releaseplan-role-binding;release-service-releaseplanadmission-role-binding;release-service-snapshot-role-binding;release-service-snapshotenvironmentbinding-role-binding;release-service-tekton-role-binding,verbs=bind
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch;delete
@@ -317,7 +317,7 @@ func isReleaseServiceConfig(obj client.Object) bool {
 
 // applyReleaseServiceConfigCustomizations applies user-defined customizations to the
 // ReleaseServiceConfig CR. It modifies the unstructured object's spec based on
-// the KonfluxReleaseServiceSpec fields (debug, emptyDirOverrides).
+// the KonfluxReleaseServiceSpec fields (debug, emptyDirOverrides, retryablePipelines).
 func applyReleaseServiceConfigCustomizations(obj client.Object, spec konfluxv1alpha1.KonfluxReleaseServiceSpec) error {
 	u, ok := obj.(*unstructured.Unstructured)
 	if !ok {
@@ -331,21 +331,39 @@ func applyReleaseServiceConfigCustomizations(obj client.Object, spec konfluxv1al
 
 	currentSpec["debug"] = spec.Debug
 
-	if len(spec.EmptyDirOverrides) > 0 {
-		overrides := make([]interface{}, len(spec.EmptyDirOverrides))
-		for i, o := range spec.EmptyDirOverrides {
-			overrides[i] = map[string]interface{}{
-				"url":        o.URL,
-				"revision":   o.Revision,
-				"pathInRepo": o.PathInRepo,
-			}
-		}
-		currentSpec["EmptyDirOverrides"] = overrides
-	} else {
-		delete(currentSpec, "EmptyDirOverrides")
+	// EmptyDirOverrides keeps the upstream ReleaseServiceConfig field name (PascalCase).
+	if err := applyUnstructuredList(currentSpec, "EmptyDirOverrides", spec.EmptyDirOverrides); err != nil {
+		return err
+	}
+	if err := applyUnstructuredList(currentSpec, "retryablePipelines", spec.RetryablePipelines); err != nil {
+		return err
 	}
 
 	u.Object["spec"] = currentSpec
+	return nil
+}
+
+// toUnstructured converts a value to an unstructured map.
+// Tests replace it to simulate conversion failures.
+var toUnstructured = runtime.DefaultUnstructuredConverter.ToUnstructured
+
+// applyUnstructuredList writes items under key using the Kubernetes unstructured converter.
+// An empty list removes key so a previously applied value does not linger.
+// The same path is used for EmptyDirOverrides and retryablePipelines.
+func applyUnstructuredList[T any](spec map[string]interface{}, key string, items []T) error {
+	if len(items) == 0 {
+		delete(spec, key)
+		return nil
+	}
+	converted := make([]interface{}, len(items))
+	for i := range items {
+		item, err := toUnstructured(&items[i])
+		if err != nil {
+			return fmt.Errorf("failed to convert %s[%d] to unstructured: %w", key, i, err)
+		}
+		converted[i] = item
+	}
+	spec[key] = converted
 	return nil
 }
 

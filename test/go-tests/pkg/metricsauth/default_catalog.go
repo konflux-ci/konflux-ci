@@ -18,6 +18,11 @@ var prometheusBodyMatchers = []string{
 	"go_gc_",
 }
 
+var namespaceListerBodyMatchers = []string{
+	"namespace_lister_",
+	"go_gc_",
+}
+
 // DefaultCatalog returns the built-in scrape targets for cluster integration tests.
 func DefaultCatalog() (*Catalog, error) {
 	defaultCatalogOnce.Do(func() {
@@ -100,16 +105,33 @@ func DefaultCatalog() (*Catalog, error) {
 					BodyMustMatchAny:         prometheusBodyMatchers,
 				},
 				{
+					ID:                       "namespace-lister",
+					Group:                    TargetGroupComponent,
+					Namespace:                "namespace-lister",
+					Service:                  "namespace-lister",
+					Scheme:                   "https",
+					PortName:                 "metrics",
+					Port:                     9100,
+					Path:                     "/metrics",
+					TLSInsecureSkipVerify:    &insecureSkipVerify,
+					MetricsCASecret:          "namespace-lister-tls",
+					MetricsReaderClusterRole: "namespace-lister-metrics-reader",
+					ScrapeTokenSecret:        kubernetes.ScrapeTokenSecretName,
+					BodyMustMatchAny:         namespaceListerBodyMatchers,
+				},
+				{
 					ID:                       "konflux-ui-proxy",
 					Group:                    TargetGroupComponent,
 					Namespace:                "konflux-ui",
 					Service:                  "proxy",
-					Scheme:                   "http",
+					Scheme:                   "https",
 					PortName:                 "metrics",
 					Port:                     2112,
 					Path:                     "/metrics",
+					TLSInsecureSkipVerify:    &insecureSkipVerify,
+					MetricsCASecret:          "serving-cert",
 					MetricsReaderClusterRole: "konflux-ui-proxy-metrics-reader",
-					UWMUpCheck:               true,
+					ScrapeTokenSecret:        kubernetes.ScrapeTokenSecretName,
 					// Require the HTTP duration family used by UI error-rate recording rules
 					// (caddy_http_request_duration_seconds_count with code=...).
 					BodyMustMatchAny: []string{"caddy_http_request_duration_seconds"},

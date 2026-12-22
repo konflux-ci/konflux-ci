@@ -209,6 +209,14 @@ rules:
   - update
   - watch
 - apiGroups:
+  - konflux-ci.dev
+  resources:
+  - nudgeconfigs
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - pipelinesascode.tekton.dev
   resources:
   - repositories
@@ -383,17 +391,17 @@ data:
     default-pipeline-name: docker-build-oci-ta-min
     pipelines:
     - name: fbc-builder
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-fbc-builder@sha256:7794ddaba480ad103e8a06992f3373a823dd5fa16adb3438cd056e96db344c13
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-fbc-builder@sha256:12f16a4a48281dc68c6762473108259520468aeee810ef1573df9f047f407d05
     - name: docker-build
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:be6dd3425d589a8a42dfab62e879f0f048468b6a7f5253aea427f1b836ccb0f7
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build@sha256:5166bc00df73c7dcfac8484ed7901a29e87e4689f50c10765764a28e48ec3f4e
     - name: docker-build-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:4448f915f2ad9036ab714b031505e68cd17f9aef251c921a3fe3d18cee7c9d93
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta@sha256:838aa1ba891e35968c5c63cf43e95783787e07532dab60b3690e5995e3967cd2
     - name: tekton-bundle-builder
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:52fefe98a0ef32d919b0303fe07b3a8f3a57439e363e6094c47fff5143e5f3ac
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder@sha256:8fd2a2f2a8adcf5039cc0771c72f6f628a605bbdea86651c62c3e5b7e3a959a1
     - name: tekton-bundle-builder-oci-ta
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:bf0a6fdbecf8c31bf91fae3d0465267e5db8fcc04d38415a1203788b8a6a2712
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-tekton-bundle-builder-oci-ta@sha256:5e3978e558720ae4f5d5706c51d576281bdb216c8b0556fe13d8537423409792
     - name: docker-build-oci-ta-min
-      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:72d066ce7276ee482c26308626f61360298f4cf6337d4b2a7ebf0fa94803e293
+      bundle: quay.io/konflux-ci/tekton-catalog/pipeline-docker-build-oci-ta-min@sha256:945db7b4d9f475390c8689349410748f95eee741719207b7ecc09ba1b9c9eba5
       description: minimal version of the docker-build-oci-ta pipeline, which requires less compute resources. In addition, it doesn't contain tasks which require user provided secrets.
 kind: ConfigMap
 metadata:
@@ -451,7 +459,7 @@ spec:
         - -webhook-config-path=/mnt/webhook-config.json
         command:
         - /manager
-        image: quay.io/konflux-ci/build-service:344dda7ac0727b6d8c73c966170179b529220cc4
+        image: quay.io/konflux-ci/build-service:30c8103db9b93db0eede51a0e3503494f495188f
         livenessProbe:
           httpGet:
             path: /healthz
@@ -534,10 +542,12 @@ spec:
   dnsNames:
   - build-service-controller-manager-metrics-service.build-service.svc
   - build-service-controller-manager-metrics-service.build-service.svc.cluster.local
+  duration: 2160h
   issuerRef:
     group: cert-manager.io
     kind: ClusterIssuer
     name: konflux-issuer
+  renewBefore: 720h
   secretName: metrics-server-cert
 ---
 apiVersion: monitoring.coreos.com/v1

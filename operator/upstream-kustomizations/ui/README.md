@@ -66,15 +66,21 @@ Browser ──HTTPS──▶ Caddy (:9443)
                      │
                      ├─ Strip Impersonate-*/X-User/X-Group headers (prevent spoofing)
                      │
+                     ├─ /api/*, /wss/*, or /oauth2/sign_out with Sec-Fetch-Site
+                     │     same-site or cross-site? ──▶ 403
+                     │     (kubectl omits the header and is unchanged)
+                     │
                      ├─ Match route (handle_path / handle / @matcher)
                      │
                      ├─ forward_auth ──▶ oauth2-proxy (:6000)
                      │                    │
-                     │                    ├─ Has valid session cookie? ──▶ 200 + X-Auth-Request-Email
-                     │                    │                                    + X-Auth-Request-Groups
-                     │                    └─ No cookie? ──▶ 401 (Caddy returns login redirect)
+                     │                    ├─ Authorization present, JWT not verified by Dex?
+                     │                    │     ──▶ 403 (cookie is not used as a fallback)
+                     │                    ├─ Verified Dex JWT, or session cookie and no Authorization?
+                     │                    │     ──▶ 200 + X-Auth-Request-Email (+ Groups in session only)
+                     │                    └─ No cookie and no bearer? ──▶ 401 (Caddy returns login redirect)
                      │
-                     ├─ impersonate: set Impersonate-User / Impersonate-Group headers
+                     ├─ impersonate: Impersonate-User + Impersonate-Group system:authenticated
                      │
                      └─ reverse_proxy ──▶ upstream (Kube API / Tekton Results / etc.)
 ```
@@ -113,9 +119,9 @@ sequenceDiagram
 
     B->>C: GET /api/k8s/... (with cookie)
     C->>O: forward_auth /oauth2/auth
-    O-->>C: 200 + X-Auth-Request-Email + X-Auth-Request-Groups
-    Note over C: Split groups into Impersonate-Group headers
-    C->>K: GET /... + Authorization (SA token) + Impersonate-User + Impersonate-Group
+    O-->>C: 200 + X-Auth-Request-Email
+    Note over C: Copy email only; set Impersonate-Group system:authenticated
+    C->>K: GET /... + Authorization (SA token) + Impersonate-User + Impersonate-Group system:authenticated
     K-->>C: response
     C-->>B: response
 ```
@@ -134,21 +140,26 @@ sequenceDiagram
    code for an ID token containing the user's email and group memberships.
 
 3. **Session established:** oauth2-proxy sets an encrypted session cookie
-   and redirects the browser back to the original URL.
+   (`SameSite=Strict`) and redirects the browser back to the original URL.
+   The short-lived login CSRF cookie is `SameSite=Lax` so the cross-site
+   redirect from the identity provider still carries it. A `Strict` session
+   cookie is not sent on that same redirect chain; the static UI does not
+   need it, and the page's later same-origin API calls do.
 
 4. **Subsequent requests (with session):** Caddy's `forward_auth` sends
    a subrequest to oauth2-proxy, which validates the cookie and returns
-   200 with `X-Auth-Request-Email` and `X-Auth-Request-Groups` headers.
-   Caddy copies these onto the request, and the `impersonate` handler
-   plugin sets `Impersonate-User` and individual `Impersonate-Group`
-   headers (see [Group Impersonation](#group-impersonation)). The request
-   is then forwarded to the Kube API with the proxy's own service account
-   token in the `Authorization` header.
+   200 with `X-Auth-Request-Email` (and `X-Auth-Request-Groups` in the
+   auth response, which the proxy does not copy onto upstream requests).
+   The `impersonate` handler sets `Impersonate-User` from the email and
+   `Impersonate-Group: system:authenticated` only (see
+   [Group Impersonation](#group-impersonation)). The request is then
+   forwarded to the Kube API with the proxy's own service account token
+   in the `Authorization` header.
 
 5. **Kube API impersonation:** The API server authenticates the proxy's
    service account, verifies it has impersonation permissions, and then
    processes the request as if it came from the impersonated user with
-   the specified groups.
+   the `system:authenticated` group.
 
 ### CLI / kubectl (JWT Bearer)
 
@@ -157,40 +168,62 @@ public `cli` OAuth client (`/idp/` issuer) and send
 `Authorization: Bearer <id_token>` on `/api/k8s/` (and other authenticated
 routes). Caddy forwards that header on `forward_auth`; oauth2-proxy
 validates the JWT (`aud` must be `oauth2-proxy` or `cli`) and returns the
-same `X-Auth-Request-Email` / `X-Auth-Request-Groups` headers as for a
-browser session. Impersonation then proceeds as above. The client JWT is
-not forwarded to kube or other backends: after `forward_auth`, Caddy
-deletes `Authorization` on the request (`request_header -Authorization`)
-so `reverse_proxy` does not copy the Dex token. Kube-style backends then
-set the proxy service account token. Namespace-lister uses `X-User` /
-`X-Group` only. Do not pair `header_up -Authorization` with
-`header_up Authorization` in the same `reverse_proxy` — Caddy can apply
-the delete after the set and drop the replacement token.
+`X-Auth-Request-Email` as for a browser session. Impersonation then
+proceeds as above (user identity plus `system:authenticated` only). The
+client JWT is not forwarded to kube or other backends: after
+`forward_auth`, Caddy deletes `Authorization` on the request
+(`request_header -Authorization`) so `reverse_proxy` does not copy the
+Dex token. Kube-style backends then set the proxy service account token.
+Namespace-lister uses `X-User` / `X-Group` with the same group ceiling.
+Do not pair `header_up -Authorization` with `header_up Authorization` in
+the same `reverse_proxy` — Caddy can apply the delete after the set and
+drop the replacement token.
 
 See [Authentication and OIDC Configuration](../../docs/content/docs/guides/oidc-configuration.md)
 for kubectl / kubelogin usage.
 
 ## Group Impersonation
 
-The Kubernetes API requires each group as a separate `Impersonate-Group`
-header. oauth2-proxy returns all groups in a single comma-separated string.
+The proxy service account may impersonate only the group
+`system:authenticated`. That ceiling keeps the proxy from impersonating
+arbitrary groups (for example `system:masters`) if a client or header
+path tries to supply them. Identity-provider groups remain in the Dex ID
+token and oauth2-proxy session, but are not copied onto upstream requests.
 
 The proxy uses a custom Caddy build from
 [konflux-ci/reverse-proxy](https://github.com/konflux-ci/reverse-proxy)
-that includes the `impersonate` handler plugin. This plugin reads
-`X-Auth-Request-Email` and `X-Auth-Request-Groups` from the auth response,
-sets `Impersonate-User`, and splits the comma-separated groups into
-individual `Impersonate-Group` headers — with no arbitrary group limit.
-It also always appends `system:authenticated`.
+that includes the `impersonate` handler plugin. On each authenticated route
+the plugin:
 
-For the namespace-lister, the plugin is configured with custom target
-headers (`X-User` / `X-Group`) instead of the default Kubernetes
-impersonation headers.
+1. Reads `X-Auth-Request-Email` and sets `Impersonate-User` (or `X-User`
+   for namespace-lister).
+2. Splits any groups present on `X-Auth-Request-Groups` into individual
+   target headers, then appends `system:authenticated` via
+   `always_include` (as `Impersonate-Group`, or `X-Group` for
+   namespace-lister). Authenticated routes do not copy
+   `X-Auth-Request-Groups`, so the upstream request carries only
+   `system:authenticated`.
+
+The proxy ClusterRole grants unscoped `impersonate` on `users` and
+`impersonate` on `groups` only for `resourceNames: [system:authenticated]`.
+That `resourceNames` rule constrains `Impersonate-Group` on the Kubernetes
+API. Namespace-lister authorizes from `X-Group` itself, so the ClusterRole
+does not enforce the ceiling on the lister route — that route depends on
+not copying `X-Auth-Request-Groups`.
+
+[Constrained impersonation](https://kubernetes.io/docs/reference/access-authn-authz/user-impersonation/#constrained-impersonation)
+can limit which actions an impersonator may perform while impersonating a
+given identity. It is not required for this group ceiling, and enabling it
+does not put identity-provider groups on proxy requests.
 
 ### Limitations
 
-- Group changes in the identity provider (Dex) require the user to log out
-  and log back in to get a fresh ID token.
+- RoleBindings whose subject is an identity-provider Group do not grant
+  access on requests that go through the proxy (UI, kubectl-via-proxy,
+  WebSocket, Tekton Results, Kite, KubeArchive, or namespace-lister).
+  Bind individual Users for access that must work through the proxy.
+- Group claims still appear in the ID token for future use; they are not
+  applied to proxied authorization today.
 
 ## Token Management
 
@@ -260,6 +293,12 @@ Backend services (Tekton Results, KubeArchive, etc.) are added via
    ```
    import /mnt/caddy-snippets/*.caddy
    ```
+   That import sits inside the `:9443` `route`, which runs the first matching
+   handler in filename order (`a` before `k`). A longer path does not win.
+   For example, `a-plugins.caddy` with `handle_path /api/k8s/plugins/*` is
+   imported before `kite.caddy` (`/api/k8s/plugins/kite/*`), so a request to
+   `/api/k8s/plugins/kite/...` never reaches kite. Keep snippet paths disjoint,
+   and keep them above the `/api/k8s/*` catch-all.
 
 4. If a backend is not available (DNS resolution fails), its snippet is
    simply not generated and Caddy starts without that route.
@@ -280,14 +319,62 @@ Each upstream uses a different trust anchor:
 | Kubernetes API | Mounted SA CA | `tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt` |
 | Dex | cert-manager Secret | `tls_trust_pool file /mnt/serving-cert/ca.crt` |
 | Namespace-lister | cert-manager Secret (cluster root CA) | `tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt` |
-| Backend services | Platform-dependent | `import /mnt/caddy-snippets/backend-tls.conf` |
+| KubeArchive | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/kubearchive-tls.conf` |
+| Tekton Results | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/tekton-results-tls.conf` |
+| Kite | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/kite-tls.conf` |
 
-Backend TLS is determined at init time by `generate-proxy-config.sh`:
+Backend TLS is determined at init time by `generate-proxy-config.sh`. Each
+route resolves its own anchor, in this order:
+- **`caBundleSecretRef` set**: the operator publishes that bundle and the route
+  verifies against it. The init container fails if the published file is
+  missing or empty, so a configured anchor is never silently skipped.
 - **OpenShift**: uses the service CA from `openshift-service-ca.crt` ConfigMap
   (auto-injected by the service-ca-operator).
-- **Other platforms**: falls back to `tls_insecure_skip_verify`. To use
-  proper verification, deploy cert-manager and configure it to issue
-  certificates trusted by the proxy.
+- **Neither**: falls back to `tls_insecure_skip_verify` and logs a warning. To
+  verify instead, set `caBundleSecretRef` for the route, or deploy cert-manager
+  and configure it to issue certificates the proxy trusts.
+
+KubeArchive can use a dedicated public CA from a Secret in another namespace.
+Configure the source on the Konflux CR (or under `spec.proxy` on a KonfluxUI CR):
+
+```yaml
+spec:
+  ui:
+    spec:
+      proxy:
+        endpoints:
+          kubearchive:
+            enabled: true
+            caBundleSecretRef:
+              namespace: product-kubearchive
+              name: kubearchive-ca
+              key: ca.crt
+```
+
+Use the namespace and Secret name from the KubeArchive installation. The selected
+key must contain PEM-encoded CA certificates; for a CA's own Secret this may be
+`tls.crt` instead of `ca.crt`. Private keys and non-CA certificates are rejected.
+
+The dedicated bundle takes precedence over the service CA. During an issuer
+migration, select a bundle containing both the old and new CA certificates so
+the proxy can verify the backend before and after its certificate changes. Keep
+both issuers in the bundle until the backend and proxy rollouts have completed.
+
+The UI controller copies only the selected public CA into
+`konflux-ui/kubearchive-ca-bundle`, key `ca-bundle.crt`, and sets
+`KUBEARCHIVE_CA_PATH` on the proxy init container to select the file from the
+optional mount. It watches the source Secret and stamps a content hash on the
+proxy pod template so CA changes trigger a rollout and regenerate the TLS
+configuration. The init container fails if the selected file is missing or empty.
+No manual copying or additional certificate distribution controller is required.
+The destination ConfigMap is owned by the UI controller and should not be edited
+by another controller.
+
+When a configured source is missing or invalid, reconciliation reports an error
+and preserves the last applied CA bundle and Deployment. Disabling the endpoint
+or removing `caBundleSecretRef` clears `KUBEARCHIVE_CA_PATH` and removes the
+owned ConfigMap. Without a reference, KubeArchive uses the service CA when
+available, or the existing verification-disabled fallback otherwise.
 
 ## Metrics
 

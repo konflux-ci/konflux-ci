@@ -11,7 +11,7 @@ import (
 	buildexport "github.com/konflux-ci/build-service/export"
 
 	"github.com/devfile/library/v2/pkg/util"
-	"github.com/google/go-github/v92/github"
+	"github.com/google/go-github/v93/github"
 	appservice "github.com/konflux-ci/application-api/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/test/go-tests/pkg/clients/has"
 	"github.com/konflux-ci/konflux-ci/test/go-tests/pkg/constants"
@@ -129,10 +129,11 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 					if err := verifyPreProvisionedRBAC(fw.AsKubeAdmin, userNamespace); err != nil {
 						klog.Warningf("conformance: pre-provisioned RBAC check failed (non-fatal, tests may still pass): %v", err)
 					}
-					gomega.Expect(verifyReleasePrerequisites(fw.AsKubeAdmin, managedNamespace)).To(gomega.Succeed())
+					gomega.Expect(verifyReleasePrerequisites(fw.AsKubeAdmin, userNamespace, managedNamespace, releaseName)).To(gomega.Succeed())
 				} else {
 					gomega.Expect(patchECPForE2E(fw.AsKubeAdmin, releaseRes.ECPName, managedNamespace)).To(gomega.Succeed())
 					gomega.Expect(grantIntegrationRunnerJobRBAC(fw.AsKubeAdmin, userNamespace)).To(gomega.Succeed())
+					gomega.Expect(verifyReleasePrerequisites(fw.AsKubeAdmin, userNamespace, managedNamespace, releaseName)).To(gomega.Succeed())
 				}
 
 				buildPipelineAnnotation = build.GetBuildPipelineBundleAnnotation(appSpec.ComponentSpec.BuildPipelineType)
@@ -396,11 +397,12 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 
 			ginkgo.When("Integration Test PipelineRun completes successfully", ginkgo.Label(upstreamKonfluxTestLabel), func() {
 				ginkgo.It("should lead to Snapshot CR being marked as passed", func() {
-					gomega.Eventually(func() bool {
-						snapshot, err = fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
-						gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-						return fw.AsKubeAdmin.CommonController.HaveTestsSucceeded(snapshot)
-					}, time.Minute*5, defaultPollingInterval).Should(gomega.BeTrue(), "tests have not succeeded for snapshot %s/%s", snapshot.GetNamespace(), snapshot.GetName())
+					gomega.Eventually(func(g gomega.Gomega) {
+						currentSnapshot, getErr := fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
+						g.Expect(getErr).ShouldNot(gomega.HaveOccurred())
+						snapshot = currentSnapshot
+						g.Expect(fw.AsKubeAdmin.CommonController.HaveTestsSucceeded(snapshot)).To(gomega.BeTrue())
+					}, time.Minute*5, defaultPollingInterval).Should(gomega.Succeed(), "tests have not succeeded for snapshot %s/%s", snapshot.GetNamespace(), snapshot.GetName())
 				})
 
 				ginkgo.It("should trigger creation of Release CR", func() {

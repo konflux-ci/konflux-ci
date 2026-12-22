@@ -11,6 +11,7 @@ on:
       - 'operator/api/**'
       - 'operator/config/samples/**'
       - 'operator/Makefile'
+      - '.github/workflows/pages.yml'
   pull_request:
     paths:
       - 'operator/docs/**'
@@ -19,13 +20,17 @@ on:
       - 'operator/api/**'
       - 'operator/config/samples/**'
       - 'operator/Makefile'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
+
+env:
+  # renovate: datasource=github-releases depName=gohugoio/hugo
+  HUGO_VERSION: "0.172.3"
+  # renovate: datasource=github-releases depName=sass/dart-sass
+  DART_SASS_VERSION: "1.109.0"
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-  issues: write
 
 concurrency:
   group: "pages"
@@ -36,28 +41,39 @@ jobs:
   build-docs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
         with:
           go-version-file: operator/go.mod
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
-          node-version: '24'
+          node-version: '26'
 
       - name: Install npm dependencies
         working-directory: ./operator/docs
         run: npm ci
 
       - name: Install Hugo
-        uses: peaceiris/actions-hugo@2752ce1d29631191ea3f27c23495fa06139a5b78  # v3
-        with:
-          hugo-version: 'latest'
-          extended: true
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/hugo.tar.gz" "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/hugo.tar.gz" -C "$RUNNER_TEMP" hugo
+          sudo mv "$RUNNER_TEMP/hugo" /usr/local/bin/hugo
+          hugo version
+
+      - name: Install Dart Sass
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/dart-sass.tar.gz" "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/dart-sass.tar.gz" -C "$RUNNER_TEMP"
+          sudo mv "$RUNNER_TEMP/dart-sass" /usr/local/dart-sass
+          echo "/usr/local/dart-sass" >> "$GITHUB_PATH"
+          /usr/local/dart-sass/sass --version
 
       - name: Generate API Reference
         working-directory: ./operator
@@ -82,35 +98,46 @@ jobs:
           echo "✓ Documentation built successfully"
           echo "Note: GitHub Pages doesn't support PR previews. The documentation will be deployed after merging to main."
 
-  # Deploy to GitHub Pages on main branch
-  deploy:
+  # Build the site on main and upload the Pages artifact.
+  # deploy-pages lists artifacts as soon as it starts. In the same job as the
+  # upload, that list is often still empty (actions/deploy-pages#451).
+  build:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read  # actions/configure-pages reads the Pages site config
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
         with:
           go-version-file: operator/go.mod
 
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
-          node-version: '24'
+          node-version: '26'
 
       - name: Install npm dependencies
         working-directory: ./operator/docs
         run: npm ci
 
       - name: Install Hugo
-        uses: peaceiris/actions-hugo@2752ce1d29631191ea3f27c23495fa06139a5b78  # v3
-        with:
-          hugo-version: 'latest'
-          extended: true
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/hugo.tar.gz" "https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}/hugo_${HUGO_VERSION}_linux-amd64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/hugo.tar.gz" -C "$RUNNER_TEMP" hugo
+          sudo mv "$RUNNER_TEMP/hugo" /usr/local/bin/hugo
+          hugo version
+
+      - name: Install Dart Sass
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/dart-sass.tar.gz" "https://github.com/sass/dart-sass/releases/download/${DART_SASS_VERSION}/dart-sass-${DART_SASS_VERSION}-linux-x64.tar.gz"
+          tar -xzf "$RUNNER_TEMP/dart-sass.tar.gz" -C "$RUNNER_TEMP"
+          sudo mv "$RUNNER_TEMP/dart-sass" /usr/local/dart-sass
+          echo "/usr/local/dart-sass" >> "$GITHUB_PATH"
+          /usr/local/dart-sass/sass --version
 
       - name: Generate API Reference
         working-directory: ./operator
@@ -131,16 +158,42 @@ jobs:
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6
 
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5
         with:
           path: './operator/docs/public'
 
+  # Deploy only after the upload job has finished, so the artifact list includes it.
+  deploy:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5
 
+  notify:
+    needs: [build, deploy]
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.build.result == 'failure' || needs.deploy.result == 'failure')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+
       - name: Notify on failure
-        if: failure()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}

@@ -29,7 +29,7 @@ jobs:
       - name: Generate GitHub App token
         id: app-token
         continue-on-error: true
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1  # v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3
         with:
           app-id: ${{ secrets.UPDATE_BOT_APP_ID }}
           private-key: ${{ secrets.UPDATE_BOT_PRIVATE_KEY }}
@@ -43,13 +43,21 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
 
+      # workflow_dispatch inputs are untrusted free text. Bind them to env vars and
+      # reference them as "$VAR": a template expression inside a run: block is
+      # substituted into the script before bash parses it, so a value containing
+      # $(), backticks or ';' would execute here with the App token in scope.
+      # create-release-branch-and-pr.sh validates their format as a second layer.
       - name: Create release branch
         id: create
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+          DEV_VERSION: ${{ inputs.dev_version }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          GIT_REF: ${{ inputs.git_ref }}
         run: |
           .github/scripts/create-release-branch-and-pr.sh \
-            "${{ inputs.dev_version }}" \
-            "${{ inputs.release_version }}" \
-            "${{ inputs.git_ref }}" \
+            "${DEV_VERSION}" \
+            "${RELEASE_VERSION}" \
+            "${GIT_REF}" \
             "origin"

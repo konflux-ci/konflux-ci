@@ -41,9 +41,8 @@ spec:
             description: KonfluxInfoSpec defines the desired state of KonfluxInfo.
             properties:
               banner:
-                description: |-
-                  Banner defines the configuration for the banner-content.yaml ConfigMap.
-                  If not specified, an empty banner array will be used.
+                description: Banner defines the configuration for the banner-content.yaml
+                  ConfigMap.
                 properties:
                   items:
                     description: Items is the list of banners to display
@@ -63,6 +62,7 @@ spec:
                         endTime:
                           description: EndTime is the end time in HH:mm format (required
                             if date fields are set)
+                          pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                           type: string
                         month:
                           description: Month is the month (1-12)
@@ -72,6 +72,7 @@ spec:
                         startTime:
                           description: StartTime is the start time in HH:mm format
                             (required if date fields are set)
+                          pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                           type: string
                         summary:
                           description: Summary is the banner text (5-500 chars, supports
@@ -92,13 +93,89 @@ spec:
                           type: string
                         year:
                           description: Year is the year for one-time banners
+                          maximum: 9999
+                          minimum: 1970
                           type: integer
                       required:
                       - summary
                       - type
                       type: object
+                      x-kubernetes-validations:
+                      - message: startTime and endTime are required when year, month,
+                          dayOfWeek or dayOfMonth is set
+                        rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                          ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime)
+                          && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime)
+                          > 0)'
+                      - message: dayOfMonth is required when year or month is set
+                        rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
                     type: array
                 type: object
+              bannerOverride:
+                description: |-
+                  BannerOverride defines a runtime banner rendered before the configured banners.
+                  If not specified, only the configured banners are rendered.
+                properties:
+                  dayOfMonth:
+                    description: DayOfMonth is the day of month (1-31)
+                    maximum: 31
+                    minimum: 1
+                    type: integer
+                  dayOfWeek:
+                    description: DayOfWeek is the day of week (0-6, 0=Sunday)
+                    maximum: 6
+                    minimum: 0
+                    type: integer
+                  endTime:
+                    description: EndTime is the end time in HH:mm format (required
+                      if date fields are set)
+                    pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
+                    type: string
+                  month:
+                    description: Month is the month (1-12)
+                    maximum: 12
+                    minimum: 1
+                    type: integer
+                  startTime:
+                    description: StartTime is the start time in HH:mm format (required
+                      if date fields are set)
+                    pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
+                    type: string
+                  summary:
+                    description: Summary is the banner text (5-500 chars, supports
+                      Markdown)
+                    maxLength: 500
+                    minLength: 5
+                    type: string
+                  timeZone:
+                    description: TimeZone is the IANA timezone (optional, defaults
+                      to UTC)
+                    type: string
+                  type:
+                    description: Type is the banner type (info, warning, danger)
+                    enum:
+                    - info
+                    - warning
+                    - danger
+                    type: string
+                  year:
+                    description: Year is the year for one-time banners
+                    maximum: 9999
+                    minimum: 1970
+                    type: integer
+                required:
+                - summary
+                - type
+                type: object
+                x-kubernetes-validations:
+                - message: startTime and endTime are required when year, month, dayOfWeek
+                    or dayOfMonth is set
+                  rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                    ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime)
+                    && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime)
+                    > 0)'
+                - message: dayOfMonth is required when year or month is set
+                  rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
               clusterConfig:
                 description: |-
                   ClusterConfig defines cluster-wide key-value configuration.
@@ -114,6 +191,12 @@ spec:
                       WARNING: Changing field names or JSON tags is a BREAKING CHANGE that will affect
                       all PipelineRuns reading from the ConfigMap. Field names must remain stable.
                     properties:
+                      additionalCBOMGenerationRulesImage:
+                        description: |-
+                          AdditionalCBOMGenerationRulesImage is the image used by the CBOM generation task
+                          for loading additional rules.
+                          Written as "additional-cbom-generation-rules-image" in the cluster-config ConfigMap.
+                        type: string
                       allowCacheProxy:
                         description: |-
                           AllowCacheProxy enables the HTTP caching proxy for builds.
@@ -135,6 +218,12 @@ spec:
                         description: DefaultOIDCIssuer is the default OIDC issuer
                           URL.
                         type: string
+                      enableCBOMGenerationTask:
+                        description: |-
+                          EnableCBOMGenerationTask enables the task which generates a CBOM in build pipelines.
+                          When true, the "enable-cbom-generation-task" key is set to "true" in the cluster-config ConfigMap.
+                          When false, the key is set to "false". When nil (omitted), the key is absent.
+                        type: boolean
                       enableKeylessSigning:
                         description: |-
                           EnableKeylessSigning determines if pipelines should perform/validate keyless signing.
@@ -156,6 +245,19 @@ spec:
                         - message: URL must not contain credentials (userinfo). Use
                             a Secret for proxy authentication.
                           rule: '!self.contains(''@'')'
+                      kfpGitUrl:
+                        description: |-
+                          KFPGitURL is the Git repository URL for Known False Positives.
+                          Written as "kfp-git-url" in the cluster-config ConfigMap.
+                          When empty or omitted, the key is absent from the ConfigMap.
+                          Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+                          Query parameters and fragments are not allowed because they can contain credentials.
+                        type: string
+                        x-kubernetes-validations:
+                        - message: URL must not contain credentials (userinfo), query
+                            parameters, or fragments.
+                          rule: '!self.contains(''@'') && !self.contains(''?'') &&
+                            !self.contains(''#'')'
                       noProxy:
                         description: |-
                           NoProxy is a comma-separated list of hosts that should bypass the proxy.
@@ -278,6 +380,10 @@ spec:
                     - development
                     - production
                     - staging
+                    type: string
+                  helpPortalUrl:
+                    description: HelpPortalUrl is the URL to the help portal shown
+                      in the UI.
                     type: string
                   integrations:
                     description: Integrations contains integration configuration

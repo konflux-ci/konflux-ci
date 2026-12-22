@@ -23,10 +23,6 @@ const (
 
 	SKIP_PAC_TESTS_ENV = "SKIP_PAC_TESTS"
 
-	GITLAB_BOT_TOKEN_ENV string = "GITLAB_BOT_TOKEN" // #nosec
-	GITLAB_QE_ORG_ENV    string = "GITLAB_QE_ORG"
-	GITLAB_API_URL_ENV   string = "GITLAB_API_URL" // #nosec
-
 
 	// Custom pipeline bundle overrides
 	CUSTOM_DOCKER_BUILD_PIPELINE_BUNDLE_ENV                      string = "CUSTOM_DOCKER_BUILD_PIPELINE_BUNDLE"
@@ -44,8 +40,6 @@ const (
 	TenantLabelValue string = "tenant"
 	WorkspaceLabelKey string = "appstudio.redhat.com/workspace_name"
 
-	DefaultGitLabAPIURL   = "https://gitlab.com/api/v4"
-	DefaultGitLabQEOrg    = "konflux-qe"
 
 	RegistryAuthSecretName = "redhat-appstudio-registry-pull-secret"
 	ComponentSecretName    = "comp-secret"
@@ -83,7 +77,6 @@ const (
 	DefaultKonfluxAdminRoleBindingName     = "user2-konflux-admin"
 	DefaultKonfluxCIUserName               = "user2@konflux.dev"
 
-	DefaultGilabGroupId = "85150202"
 )
 
 var (

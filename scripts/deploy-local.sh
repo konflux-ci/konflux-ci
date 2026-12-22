@@ -327,6 +327,10 @@ else
     echo "Step 1: Creating Kind cluster"
     echo "========================================="
     "${SCRIPT_DIR}/setup-kind-local-cluster.sh"
+    # Select the Kind context before any install. Reusing an existing cluster
+    # does not change the current context on its own.
+    kubectl config use-context "kind-${KIND_CLUSTER}"
+    echo "Using kubectl context kind-${KIND_CLUSTER}"
 fi
 
 # Step 2: Deploy dependencies
@@ -348,7 +352,6 @@ fi
 # Skip components managed by the operator
 SKIP_KONFLUX_INFO=true \
 SKIP_CLUSTER_ISSUER=true \
-SKIP_INTERNAL_REGISTRY=true \
 SET_SKIP_CHECKS="${SET_SKIP_CHECKS:-false}" \
 "${REPO_ROOT}/deploy-deps.sh"
 
@@ -461,11 +464,21 @@ if [ "${INSTALL_METHOD}" != "none" ]; then
         exit 1
     fi
     echo "✓ Konflux is ready"
+
+    # Kind: replace operator-minted Results leaf now that konflux-issuer exists.
+    # OpenShift is a no-op inside the script (service CA).
+    echo ""
+    echo "========================================="
+    echo "Step 7b: Tekton Results TLS (konflux-issuer)"
+    echo "========================================="
+    bash "${SCRIPT_DIR}/ensure-tekton-results-tls.sh" "${REPO_ROOT}"
 else
     echo ""
     echo "========================================="
     echo "Step 7: Skipped (operator not installed)"
     echo "========================================="
+    echo "After make run + apply CR, issue Results TLS with:"
+    echo "  bash scripts/ensure-tekton-results-tls.sh"
 fi
 
 # Final status

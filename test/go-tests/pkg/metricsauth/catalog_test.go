@@ -11,7 +11,7 @@ import (
 func TestDefaultCatalog_TargetGroups(t *testing.T) {
 	catalog, err := DefaultCatalog()
 	require.NoError(t, err)
-	require.Len(t, catalog.Targets, 6)
+	require.Len(t, catalog.Targets, 7)
 
 	byID := map[string]Target{}
 	for _, target := range catalog.Targets {
@@ -23,6 +23,7 @@ func TestDefaultCatalog_TargetGroups(t *testing.T) {
 	assert.Equal(t, TargetGroupComponent, byID["integration-service"].LabelGroup())
 	assert.Equal(t, TargetGroupComponent, byID["release-service"].LabelGroup())
 	assert.Equal(t, TargetGroupComponent, byID["image-controller"].LabelGroup())
+	assert.Equal(t, TargetGroupComponent, byID["namespace-lister"].LabelGroup())
 	assert.Equal(t, TargetGroupComponent, byID["konflux-ui-proxy"].LabelGroup())
 	assert.False(t, byID["integration-service"].UWMUpCheck)
 	assert.Equal(t, kubernetes.ScrapeTokenSecretName, byID["integration-service"].ScrapeTokenSecret)
@@ -30,8 +31,9 @@ func TestDefaultCatalog_TargetGroups(t *testing.T) {
 	assert.False(t, byID["release-service"].UWMUpCheck)
 	assert.Equal(t, kubernetes.ScrapeTokenSecretName, byID["release-service"].ScrapeTokenSecret)
 	assert.Equal(t, "https", byID["release-service"].Scheme)
-	assert.True(t, byID["konflux-ui-proxy"].UWMUpCheck)
-	assert.Empty(t, byID["konflux-ui-proxy"].ScrapeTokenSecret)
+	assert.False(t, byID["konflux-ui-proxy"].UWMUpCheck)
+	assert.Equal(t, kubernetes.ScrapeTokenSecretName, byID["konflux-ui-proxy"].ScrapeTokenSecret)
+	assert.Equal(t, "https", byID["konflux-ui-proxy"].Scheme)
 	assert.Equal(t, []string{"caddy_http_request_duration_seconds"}, byID["konflux-ui-proxy"].BodyMustMatchAny)
 
 	assert.False(t, byID["konflux-operator"].TLSInsecureSkipVerifyForScrape())
@@ -59,6 +61,12 @@ func TestDefaultCatalog_TargetGroups(t *testing.T) {
 	assert.Equal(t,
 		"integration-service-controller-manager-metrics-service.integration-service.svc",
 		byID["integration-service"].TLSServerNameForScrape())
+	assert.False(t, byID["namespace-lister"].TLSInsecureSkipVerifyForScrape())
+	assert.Equal(t, "namespace-lister-tls", byID["namespace-lister"].MetricsCASecret)
+	assert.Equal(t, kubernetes.ScrapeTokenSecretName, byID["namespace-lister"].ScrapeTokenSecret)
+	assert.Equal(t,
+		"namespace-lister.namespace-lister.svc",
+		byID["namespace-lister"].TLSServerNameForScrape())
 }
 
 func TestNewCatalog_InvalidGroup(t *testing.T) {

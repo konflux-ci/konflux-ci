@@ -51,6 +51,11 @@ spec:
           spec:
             description: KonfluxSpec defines the desired state of Konflux.
             properties:
+              applicationAPI:
+                description: |-
+                  ApplicationAPI configures the application-api component.
+                  Deployed in standard installation type.
+                type: object
               buildService:
                 description: |-
                   KonfluxBuildService configures the build-service component.
@@ -353,6 +358,19 @@ spec:
                               description: PipelineSpec defines a single pipeline
                                 entry in the build-pipeline-config ConfigMap.
                               properties:
+                                additionalParams:
+                                  description: |-
+                                    AdditionalParams lists Tekton pipeline parameter names whose defaults
+                                    should be copied into generated PipelineRuns (e.g. build-platforms).
+                                    When overriding a default pipeline, omit this field to preserve any
+                                    default additional-params; setting a non-empty list replaces them.
+                                  items:
+                                    maxLength: 253
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 64
+                                  type: array
+                                  x-kubernetes-list-type: atomic
                                 bundle:
                                   description: Bundle is the Tekton bundle reference
                                     for this pipeline.
@@ -482,6 +500,8 @@ spec:
                     description: |-
                       CreateClusterIssuer controls whether cluster issuer resources are created.
                       Defaults to true if not specified.
+                      When false, an external ClusterIssuer named konflux-issuer must provide
+                      certificates for components that depend on it.
                     type: boolean
                   distributeClusterCABundle:
                     description: |-
@@ -492,8 +512,19 @@ spec:
                         - Non-OpenShift (Kind, upstream): true (trust-manager Bundle needed
                           for Tekton git resolver and similar consumers)
                       Set explicitly to override the platform detection.
+                      When distribution is disabled, this controller does not apply the Bundle.
+                      Orphan cleanup removes a trusted-ca Bundle owned by this controller.
+                      A Bundle it does not own is left in place, including one created earlier
+                      by the internal registry controller and one deployed by GitOps.
+                      On OpenShift, set this field to true for KonfluxCertManager to adopt and
+                      keep managing an existing Bundle.
                       Copied to the KonfluxCertManager CR by the operator.
                     type: boolean
+                type: object
+              cli:
+                description: |-
+                  CLI configures the CLI component.
+                  Deployed in standard installation type.
                 type: object
               componentMetrics:
                 description: |-
@@ -514,7 +545,7 @@ spec:
                 description: |-
                   DefaultTenant configures the default tenant component.
                   The default tenant provides a namespace accessible by all authenticated users.
-                  The runtime configuration is copied to the KonfluxDefaultTenant CR by the operator.
+                  Controls whether the KonfluxDefaultTenant CR is created by the operator.
                 properties:
                   enabled:
                     description: |-
@@ -1291,9 +1322,8 @@ spec:
                     description: Spec configures the info component.
                     properties:
                       banner:
-                        description: |-
-                          Banner defines the configuration for the banner-content.yaml ConfigMap.
-                          If not specified, an empty banner array will be used.
+                        description: Banner defines the configuration for the banner-content.yaml
+                          ConfigMap.
                         properties:
                           items:
                             description: Items is the list of banners to display
@@ -1314,6 +1344,7 @@ spec:
                                 endTime:
                                   description: EndTime is the end time in HH:mm format
                                     (required if date fields are set)
+                                  pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                                   type: string
                                 month:
                                   description: Month is the month (1-12)
@@ -1323,6 +1354,7 @@ spec:
                                 startTime:
                                   description: StartTime is the start time in HH:mm
                                     format (required if date fields are set)
+                                  pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
                                   type: string
                                 summary:
                                   description: Summary is the banner text (5-500 chars,
@@ -1344,13 +1376,90 @@ spec:
                                   type: string
                                 year:
                                   description: Year is the year for one-time banners
+                                  maximum: 9999
+                                  minimum: 1970
                                   type: integer
                               required:
                               - summary
                               - type
                               type: object
+                              x-kubernetes-validations:
+                              - message: startTime and endTime are required when year,
+                                  month, dayOfWeek or dayOfMonth is set
+                                rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                                  ? self.dayOfWeek != 0 : has(self.dayOfMonth))) ||
+                                  (has(self.startTime) && size(self.startTime) > 0
+                                  && has(self.endTime) && size(self.endTime) > 0)'
+                              - message: dayOfMonth is required when year or month
+                                  is set
+                                rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
                             type: array
                         type: object
+                      bannerOverride:
+                        description: |-
+                          BannerOverride defines a runtime banner rendered before the configured banners.
+                          If not specified, only the configured banners are rendered.
+                        properties:
+                          dayOfMonth:
+                            description: DayOfMonth is the day of month (1-31)
+                            maximum: 31
+                            minimum: 1
+                            type: integer
+                          dayOfWeek:
+                            description: DayOfWeek is the day of week (0-6, 0=Sunday)
+                            maximum: 6
+                            minimum: 0
+                            type: integer
+                          endTime:
+                            description: EndTime is the end time in HH:mm format (required
+                              if date fields are set)
+                            pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
+                            type: string
+                          month:
+                            description: Month is the month (1-12)
+                            maximum: 12
+                            minimum: 1
+                            type: integer
+                          startTime:
+                            description: StartTime is the start time in HH:mm format
+                              (required if date fields are set)
+                            pattern: ^(([01][0-9]|2[0-3]):[0-5][0-9])?$
+                            type: string
+                          summary:
+                            description: Summary is the banner text (5-500 chars,
+                              supports Markdown)
+                            maxLength: 500
+                            minLength: 5
+                            type: string
+                          timeZone:
+                            description: TimeZone is the IANA timezone (optional,
+                              defaults to UTC)
+                            type: string
+                          type:
+                            description: Type is the banner type (info, warning, danger)
+                            enum:
+                            - info
+                            - warning
+                            - danger
+                            type: string
+                          year:
+                            description: Year is the year for one-time banners
+                            maximum: 9999
+                            minimum: 1970
+                            type: integer
+                        required:
+                        - summary
+                        - type
+                        type: object
+                        x-kubernetes-validations:
+                        - message: startTime and endTime are required when year, month,
+                            dayOfWeek or dayOfMonth is set
+                          rule: '!(has(self.year) || has(self.month) || (has(self.dayOfWeek)
+                            ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime)
+                            && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime)
+                            > 0)'
+                        - message: dayOfMonth is required when year or month is set
+                          rule: '!(has(self.year) || has(self.month)) || has(self.dayOfMonth)'
                       clusterConfig:
                         description: |-
                           ClusterConfig defines cluster-wide key-value configuration.
@@ -1366,6 +1475,12 @@ spec:
                               WARNING: Changing field names or JSON tags is a BREAKING CHANGE that will affect
                               all PipelineRuns reading from the ConfigMap. Field names must remain stable.
                             properties:
+                              additionalCBOMGenerationRulesImage:
+                                description: |-
+                                  AdditionalCBOMGenerationRulesImage is the image used by the CBOM generation task
+                                  for loading additional rules.
+                                  Written as "additional-cbom-generation-rules-image" in the cluster-config ConfigMap.
+                                type: string
                               allowCacheProxy:
                                 description: |-
                                   AllowCacheProxy enables the HTTP caching proxy for builds.
@@ -1387,6 +1502,12 @@ spec:
                                 description: DefaultOIDCIssuer is the default OIDC
                                   issuer URL.
                                 type: string
+                              enableCBOMGenerationTask:
+                                description: |-
+                                  EnableCBOMGenerationTask enables the task which generates a CBOM in build pipelines.
+                                  When true, the "enable-cbom-generation-task" key is set to "true" in the cluster-config ConfigMap.
+                                  When false, the key is set to "false". When nil (omitted), the key is absent.
+                                type: boolean
                               enableKeylessSigning:
                                 description: |-
                                   EnableKeylessSigning determines if pipelines should perform/validate keyless signing.
@@ -1410,6 +1531,19 @@ spec:
                                 - message: URL must not contain credentials (userinfo).
                                     Use a Secret for proxy authentication.
                                   rule: '!self.contains(''@'')'
+                              kfpGitUrl:
+                                description: |-
+                                  KFPGitURL is the Git repository URL for Known False Positives.
+                                  Written as "kfp-git-url" in the cluster-config ConfigMap.
+                                  When empty or omitted, the key is absent from the ConfigMap.
+                                  Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+                                  Query parameters and fragments are not allowed because they can contain credentials.
+                                type: string
+                                x-kubernetes-validations:
+                                - message: URL must not contain credentials (userinfo),
+                                    query parameters, or fragments.
+                                  rule: '!self.contains(''@'') && !self.contains(''?'')
+                                    && !self.contains(''#'')'
                               noProxy:
                                 description: |-
                                   NoProxy is a comma-separated list of hosts that should bypass the proxy.
@@ -1535,6 +1669,10 @@ spec:
                             - production
                             - staging
                             type: string
+                          helpPortalUrl:
+                            description: HelpPortalUrl is the URL to the help portal
+                              shown in the UI.
+                            type: string
                           integrations:
                             description: Integrations contains integration configuration
                             properties:
@@ -1649,6 +1787,21 @@ spec:
                         type: object
                     type: object
                 type: object
+              installationType:
+                default: standard
+                description: |-
+                  InstallationType selects the set of services the operator deploys.
+                  "standard" deploys all core services; "spoke" deploys Info and RBAC
+                  for a MultiKueue spoke cluster.
+                  Optional components (imageController, internalRegistry, telemetry)
+                  remain independently toggleable via their own enabled fields. Enabling
+                  imageController or internalRegistry in spoke also deploys cert-manager
+                  resources for their TLS certificates.
+                  Defaults to "standard" if not specified.
+                enum:
+                - standard
+                - spoke
+                type: string
               integrationService:
                 description: |-
                   KonfluxIntegrationService configures the integration-service component.
@@ -1658,6 +1811,13 @@ spec:
                     description: Spec configures the integration-service component
                       (excludes componentMetrics; see spec.componentMetrics).
                     properties:
+                      consoleName:
+                        description: |-
+                          ConsoleName is the display name shown in PR status comments (e.g. "My Konflux").
+                          Maps to the CONSOLE_NAME env var on the controller-manager container.
+                          Takes precedence over any CONSOLE_NAME entry in integrationControllerManager.manager.env.
+                          When omitted, the upstream integration-service default applies.
+                        type: string
                       finallyTimeout:
                         description: |-
                           FinallyTimeout is the timeout for finally tasks (e.g. "2h", "30m").
@@ -2182,12 +2342,53 @@ spec:
                         minLength: 2
                         pattern: ^([0-9]+h)?([0-9]+m)?([0-9]+s)?$
                         type: string
+                      trustedCA:
+                        description: |-
+                          TrustedCA retargets the baked-in extra-file CA mount to a ConfigMap in
+                          the integration-service namespace. Additional CAs are added at
+                          /etc/ssl/certs/ca-custom-bundle.crt; the image trust store is not
+                          replaced.
+
+                          When omitted, the volume stays optional and points at ConfigMap
+                          trusted-ca / key ca-bundle.crt (platform-injected on OpenShift).
+
+                          When set, the volume uses spec.name and spec.key with optional: false
+                          so the pod will not start until the ConfigMap exists. The mount path
+                          is unchanged. spec.name may be trusted-ca. On OpenShift the operator
+                          does not create ConfigMap trusted-ca while this field is set; it
+                          deletes a leftover operator-owned trusted-ca so the name can be reused.
+                          Clearing the field restores the platform-injected ConfigMap.
+                        properties:
+                          key:
+                            description: |-
+                              Key is the key within the ConfigMap that contains the CA bundle in PEM format.
+                              Must be a valid ConfigMap key: alphanumeric characters, '-', '_' or '.', max 253 chars.
+                              "." and ".." are rejected (they match the ConfigMap key pattern but are not safe filenames).
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[-._a-zA-Z0-9]+$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: key must not be '.' or '..'
+                              rule: self != '.' && self != '..'
+                          name:
+                            description: |-
+                              Name is the name of the ConfigMap containing the CA bundle.
+                              Must be a valid Kubernetes DNS-1123 subdomain (same rules as ConfigMap names).
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                        required:
+                        - key
+                        - name
+                        type: object
                     type: object
                 type: object
               internalRegistry:
                 description: |-
                   InternalRegistry configures the internal registry component.
-                  The runtime configuration is copied to the KonfluxInternalRegistry CR by the operator.
+                  Controls whether the KonfluxInternalRegistry CR is created by the operator.
                 properties:
                   enabled:
                     description: |-
@@ -2468,6 +2669,11 @@ spec:
                             type: integer
                         type: object
                     type: object
+                type: object
+              rbac:
+                description: |-
+                  RBAC configures the RBAC component.
+                  Deployed in both standard and spoke installation types.
                 type: object
               releaseService:
                 description: |-
@@ -2752,6 +2958,134 @@ spec:
                             minimum: 1
                             type: integer
                         type: object
+                      retryablePipelines:
+                        description: |-
+                          RetryablePipelines is a list of pipelines that are safe to automatically retry on failure.
+                          Applied to the ReleaseServiceConfig CR managed by the operator.
+                        items:
+                          description: RetryablePipeline is a pipeline that is safe
+                            to automatically retry on failure.
+                          properties:
+                            pathInRepo:
+                              description: PathInRepo is the path within the git repository
+                                where the Pipeline definition can be found.
+                              type: string
+                            retryPolicy:
+                              description: RetryPolicy defines how and when the pipeline
+                                is retried after a failure.
+                              properties:
+                                disableOn:
+                                  description: DisableOn defines conditions that disable
+                                    automatic retries.
+                                  properties:
+                                    tags:
+                                      description: |-
+                                        Tags is a list of values which disable retries when present in the ReleasePlan or
+                                        ReleasePlanAdmission mapping data.
+                                      items:
+                                        type: string
+                                      type: array
+                                  type: object
+                                maxRetries:
+                                  description: MaxRetries is the maximum number of
+                                    retries allowed for a pipeline.
+                                  minimum: 0
+                                  type: integer
+                                mitigations:
+                                  description: Mitigations defines adjustment strategies
+                                    to apply on retry based on failure type.
+                                  properties:
+                                    oomKill:
+                                      description: OOMKill defines adjustment for
+                                        out-of-memory failures.
+                                      properties:
+                                        maxComputeResources:
+                                          description: MaxComputeResources sets an
+                                            upper limit on resources across retries.
+                                          properties:
+                                            limits:
+                                              additionalProperties:
+                                                anyOf:
+                                                - type: integer
+                                                - type: string
+                                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                x-kubernetes-int-or-string: true
+                                              description: Limits describes the maximum
+                                                amount of compute resources allowed.
+                                              type: object
+                                            requests:
+                                              additionalProperties:
+                                                anyOf:
+                                                - type: integer
+                                                - type: string
+                                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                                x-kubernetes-int-or-string: true
+                                              description: Requests describes the
+                                                minimum amount of compute resources
+                                                required.
+                                              type: object
+                                          type: object
+                                        multiplier:
+                                          description: Multiplier is a factor used
+                                            to multiply memory limits on each retry.
+                                          pattern: ^[0-9]+(\.[0-9]+)?$
+                                          type: string
+                                      required:
+                                      - multiplier
+                                      type: object
+                                    timeout:
+                                      description: Timeout defines adjustment for
+                                        timeout failures.
+                                      properties:
+                                        pipeline:
+                                          description: Pipeline defines the timeout
+                                            adjustment for PipelineRun timeouts.
+                                          properties:
+                                            increment:
+                                              description: Increment is the duration
+                                                to add to the timeout on each retry.
+                                              type: string
+                                            maxTimeout:
+                                              description: MaxTimeout is the maximum
+                                                time allowed across retries.
+                                              type: string
+                                          required:
+                                          - increment
+                                          type: object
+                                        task:
+                                          description: Task defines the timeout adjustment
+                                            for TaskRun timeouts.
+                                          properties:
+                                            increment:
+                                              description: Increment is the duration
+                                                to add to the timeout on each retry.
+                                              type: string
+                                            maxTimeout:
+                                              description: MaxTimeout is the maximum
+                                                time allowed across retries.
+                                              type: string
+                                          required:
+                                          - increment
+                                          type: object
+                                      type: object
+                                  type: object
+                              required:
+                              - maxRetries
+                              type: object
+                            revision:
+                              description: Revision is the git revision where the
+                                Pipeline definition can be found.
+                              type: string
+                            url:
+                              description: URL is the URL of the git repository.
+                              type: string
+                          required:
+                          - pathInRepo
+                          - retryPolicy
+                          - revision
+                          - url
+                          type: object
+                        type: array
                     type: object
                 type: object
               telemetry:
@@ -3489,6 +3823,30 @@ spec:
                           This affects the proxy, oauth2-proxy, and dex components.
                         nullable: true
                         properties:
+                          additionalFQDNs:
+                            description: |-
+                              AdditionalFQDNs lists optional alternate public hostnames for the UI.
+                              When set, the operator adds matching oauth2-proxy whitelist domains and Dex
+                              oauth2-proxy client redirect URIs, and configures oauth2-proxy to use a
+                              relative redirect URL so the OAuth callback returns to the hostname the user
+                              accessed. Dex login (/idp/auth) and the oauth2-proxy OIDC issuer stay on the
+                              primary UI endpoint (from fqdn/hostname). spec.dex.config.hostname (and
+                              optional port) only changes the Dex ConfigMap issuer and the OpenShift
+                              connector callback. Browsers on an alias must be able to reach the primary
+                              UI host over HTTPS. The primary endpoint also remains the managed Ingress
+                              host and ConsoleLink target.
+                              The operator does not create Ingress, Route, or certificate resources for these
+                              hostnames; you must provide external routing (and TLS) yourself for the UI and
+                              /oauth2/* on each alias. Routing /idp on aliases is not required for login.
+                              Each entry uses the same format as fqdn (host or host:port). Entries that match
+                              the resolved primary host are ignored.
+                            items:
+                              minLength: 1
+                              pattern: ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$
+                              type: string
+                            maxItems: 16
+                            type: array
+                            x-kubernetes-list-type: atomic
                           annotations:
                             additionalProperties:
                               type: string
@@ -3565,14 +3923,47 @@ spec:
                                   Kite enables the Kite plugin endpoint.
                                   When enabled, requests to /api/k8s/plugins/kite/ are proxied to the Kite backend.
                                 properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                      The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                      When omitted, the proxy uses its existing platform CA behavior.
+                                    properties:
+                                      key:
+                                        description: Key identifies the PEM-encoded
+                                          CA certificate bundle in the source Secret.
+                                        minLength: 1
+                                        type: string
+                                      name:
+                                        description: Name is the name of the source
+                                          Secret.
+                                        minLength: 1
+                                        type: string
+                                      namespace:
+                                        description: Namespace is the namespace containing
+                                          the source Secret.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - key
+                                    - name
+                                    - namespace
+                                    type: object
                                   enabled:
                                     default: false
                                     description: Enabled controls whether this endpoint
                                       is active.
                                     type: boolean
                                   hostname:
-                                    description: Hostname overrides the default backend
-                                      service address.
+                                    description: |-
+                                      Hostname overrides the default backend service address.
+                                      It must be a DNS name. An absolute name may end with a dot.
+                                      Kite may include a numeric port, for example
+                                      "kite.example.svc.cluster.local:8443", because its template does not
+                                      append one. KubeArchive's template appends :8081, so that hostname is
+                                      the host only, for example "archive.example.svc.cluster.local".
+                                      Empty uses the default address for that endpoint.
+                                    pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
                                     type: string
                                 type: object
                               kubearchive:
@@ -3580,14 +3971,47 @@ spec:
                                   KubeArchive enables the KubeArchive plugin endpoint.
                                   When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
                                 properties:
+                                  caBundleSecretRef:
+                                    description: |-
+                                      CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                      The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                      When omitted, the proxy uses its existing platform CA behavior.
+                                    properties:
+                                      key:
+                                        description: Key identifies the PEM-encoded
+                                          CA certificate bundle in the source Secret.
+                                        minLength: 1
+                                        type: string
+                                      name:
+                                        description: Name is the name of the source
+                                          Secret.
+                                        minLength: 1
+                                        type: string
+                                      namespace:
+                                        description: Namespace is the namespace containing
+                                          the source Secret.
+                                        minLength: 1
+                                        type: string
+                                    required:
+                                    - key
+                                    - name
+                                    - namespace
+                                    type: object
                                   enabled:
                                     default: false
                                     description: Enabled controls whether this endpoint
                                       is active.
                                     type: boolean
                                   hostname:
-                                    description: Hostname overrides the default backend
-                                      service address.
+                                    description: |-
+                                      Hostname overrides the default backend service address.
+                                      It must be a DNS name. An absolute name may end with a dot.
+                                      Kite may include a numeric port, for example
+                                      "kite.example.svc.cluster.local:8443", because its template does not
+                                      append one. KubeArchive's template appends :8081, so that hostname is
+                                      the host only, for example "archive.example.svc.cluster.local".
+                                      Empty uses the default address for that endpoint.
+                                    pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
                                     type: string
                                 type: object
                               watson:
@@ -3603,7 +4027,10 @@ spec:
                                   hostname:
                                     description: |-
                                       Hostname overrides the Watson API host.
-                                      Defaults to api.us-east.assistant.watson.cloud.ibm.com.
+                                      It must be a DNS name with an optional numeric port. An absolute name
+                                      may end with a dot.
+                                      Defaults to api.us-east.assistant.watson.cloud.ibm.com when empty.
+                                    pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
                                     type: string
                                   secretName:
                                     default: watson-api-key
@@ -4090,11 +4517,44 @@ spec:
                               Unlike endpoints below, Results is a core platform backend: it is enabled by
                               default (DNS discovery at proxy init) and is not gated by an enabled flag.
                             properties:
+                              caBundleSecretRef:
+                                description: |-
+                                  CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+                                  The operator synchronizes changes and rolls out the proxy when the CA changes.
+                                  Results serves a certificate issued outside the Konflux PKI, so on a cluster
+                                  without the OpenShift service CA this is the only trust anchor the proxy has.
+                                  When omitted the proxy falls back to the service CA, and where that is absent
+                                  it does not verify the Results certificate at all while still sending an
+                                  impersonation-capable token. Set this on clusters without the service CA.
+                                properties:
+                                  key:
+                                    description: Key identifies the PEM-encoded CA
+                                      certificate bundle in the source Secret.
+                                    minLength: 1
+                                    type: string
+                                  name:
+                                    description: Name is the name of the source Secret.
+                                    minLength: 1
+                                    type: string
+                                  namespace:
+                                    description: Namespace is the namespace containing
+                                      the source Secret.
+                                    minLength: 1
+                                    type: string
+                                required:
+                                - key
+                                - name
+                                - namespace
+                                type: object
                               hostname:
                                 description: |-
                                   Hostname overrides DNS discovery for the Results API service.
+                                  It must be a DNS name, for example "results.example.com". An absolute
+                                  name may end with a dot. The proxy template appends :8080, so this
+                                  value is the host only.
                                   When tektonResults is present with an empty hostname, the override is
                                   cleared so DNS discovery is used again.
+                                pattern: ^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$
                                 type: string
                             type: object
                         type: object

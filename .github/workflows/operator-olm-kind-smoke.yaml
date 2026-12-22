@@ -10,6 +10,10 @@ on:
   merge_group:
     types: [checks_requested]
 
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   check-changes:
     name: Check for relevant changes
@@ -32,14 +36,14 @@ jobs:
 
   olm-kind-smoke:
     name: Kind OLM smoke (ARM64)
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     needs: check-changes
     if: needs.check-changes.outputs.operator == 'true'
     env:
       # renovate: datasource=github-releases depName=kubernetes-sigs/kind
       KIND_VERSION: "0.33.0"
       # renovate: datasource=github-releases depName=kubernetes/kubernetes
-      KUBECTL_VERSION: "1.37.1"
+      KUBECTL_VERSION: "1.38.0"
       # Match operator-test-e2e arm64 matrix binary names.
       ARCH: arm64
       KIND_BINARY: kind-linux-arm64
@@ -59,7 +63,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Setup Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e  # v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
         with:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum

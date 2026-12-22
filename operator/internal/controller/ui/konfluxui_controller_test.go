@@ -19,6 +19,7 @@ package ui
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -32,17 +33,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/version"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/segmentbridge"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
@@ -118,6 +123,90 @@ var _ = Describe("KonfluxUI Controller", func() {
 			// envtest (no kubelet → pods never start).
 			waitForReconcile(ctx)
 		})
+
+		It("keeps the UI and Dex ready with two of three Dex replicas ready", func(ctx context.Context) {
+			ui := &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+			ui.Spec.Dex = &konfluxv1alpha1.DexDeploymentSpec{Replicas: 3}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+
+			dexDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: uiNamespace, Name: dexDeploymentName}}
+			proxyDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: uiNamespace, Name: proxyDeploymentName}}
+			children := append([]client.Object{dexDeployment, proxyDeployment}, uiClusterScopedMetricsChildren...)
+			testutil.DeferCleanupParentAndChildren(k8sClient, ui, children...)
+
+			reconciler := &KonfluxUIReconciler{
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				ObjectStore: objectStore,
+			}
+			req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ui)}
+			_, err := reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+
+			// Envtest does not run the Deployment controller or kubelet.
+			dexKey := client.ObjectKeyFromObject(dexDeployment)
+			Expect(k8sClient.Get(ctx, dexKey, dexDeployment)).To(Succeed())
+			Expect(ptr.Deref(dexDeployment.Spec.Replicas, 1)).To(Equal(int32(3)))
+			dexDeployment.Status = appsv1.DeploymentStatus{
+				Replicas:          3,
+				UpdatedReplicas:   3,
+				ReadyReplicas:     2,
+				AvailableReplicas: 2,
+			}
+			Expect(k8sClient.Status().Update(ctx, dexDeployment)).To(Succeed())
+
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(proxyDeployment), proxyDeployment)).To(Succeed())
+			proxyReplicas := ptr.Deref(proxyDeployment.Spec.Replicas, 1)
+			proxyDeployment.Status = appsv1.DeploymentStatus{
+				Replicas:          proxyReplicas,
+				UpdatedReplicas:   proxyReplicas,
+				ReadyReplicas:     proxyReplicas,
+				AvailableReplicas: proxyReplicas,
+			}
+			Expect(k8sClient.Status().Update(ctx, proxyDeployment)).To(Succeed())
+
+			_, err = reconciler.Reconcile(ctx, req)
+			Expect(err).NotTo(HaveOccurred())
+			updated := &konfluxv1alpha1.KonfluxUI{}
+			Expect(k8sClient.Get(ctx, req.NamespacedName, updated)).To(Succeed())
+			Expect(apimeta.IsStatusConditionTrue(updated.GetConditions(), dexKey.String())).To(BeTrue())
+			Expect(apimeta.IsStatusConditionTrue(updated.GetConditions(), condition.TypeReady)).To(BeTrue())
+		})
+
+		It("reports a status update failure when listing owned Deployments fails", func(ctx context.Context) {
+			ui := &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, ui, uiClusterScopedMetricsChildren...)
+
+			cl, err := client.NewWithWatch(testEnv.Cfg, client.Options{Scheme: k8sClient.Scheme()})
+			Expect(err).NotTo(HaveOccurred())
+			listErr := errors.New("deployment list failed")
+			reconciler := &KonfluxUIReconciler{
+				Client: interceptor.NewClient(cl, interceptor.Funcs{
+					List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						// Orphan cleanup uses unstructured lists. Fail only the typed status query.
+						if _, ok := list.(*appsv1.DeploymentList); ok {
+							return listErr
+						}
+						return c.List(ctx, list, opts...)
+					},
+				}),
+				Scheme:      cl.Scheme(),
+				ObjectStore: objectStore,
+			}
+
+			key := client.ObjectKeyFromObject(ui)
+			_, err = reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).To(MatchError(listErr))
+
+			updated := &konfluxv1alpha1.KonfluxUI{}
+			Expect(k8sClient.Get(ctx, key, updated)).To(Succeed())
+			ready := apimeta.FindStatusCondition(updated.GetConditions(), condition.TypeReady)
+			Expect(ready).NotTo(BeNil())
+			Expect(ready.Status).To(Equal(metav1.ConditionFalse))
+			Expect(ready.Reason).To(Equal(condition.ReasonStatusUpdateFailed))
+			Expect(ready.Message).To(Equal("update component statuses: failed to list owned deployments: deployment list failed"))
+		})
 	})
 
 	Context("CLI login configuration", func() {
@@ -169,6 +258,222 @@ var _ = Describe("KonfluxUI Controller", func() {
 		})
 	})
 
+	Context("additionalFQDNs", func() {
+		It("should extend Dex redirect URIs and oauth2-proxy whitelist with relative redirect", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(false),
+							FQDN:    "primary.example.com",
+							AdditionalFQDNs: []string{
+								"alias-a.example.com",
+								"alias-b.example.com",
+								"primary.example.com", // duplicate of primary; ignored
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			Eventually(func(g Gomega) {
+				cmList := &corev1.ConfigMapList{}
+				g.Expect(k8sClient.List(ctx, cmList,
+					client.InNamespace(uiNamespace),
+					client.MatchingLabels{dexConfigMapLabel: "true"},
+				)).To(Succeed())
+				g.Expect(cmList.Items).NotTo(BeEmpty(), "expected a Dex ConfigMap")
+
+				var cfg dex.Config
+				g.Expect(yaml.Unmarshal([]byte(cmList.Items[0].Data[dexConfigKey]), &cfg)).To(Succeed())
+				g.Expect(cfg.Issuer).To(Equal("https://primary.example.com/idp/"))
+
+				var oauth2Client *dex.Client
+				for i := range cfg.StaticClients {
+					if cfg.StaticClients[i].ID == dex.OAuth2ProxyClientID {
+						oauth2Client = &cfg.StaticClients[i]
+						break
+					}
+				}
+				g.Expect(oauth2Client).NotTo(BeNil())
+				g.Expect(oauth2Client.RedirectURIs).To(Equal([]string{
+					"https://primary.example.com/oauth2/callback",
+					"https://alias-a.example.com/oauth2/callback",
+					"https://alias-b.example.com/oauth2/callback",
+				}))
+
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_REVERSE_PROXY"]).To(Equal("true"))
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal("https://primary.example.com/idp/"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal(
+					"primary.example.com,alias-a.example.com,alias-b.example.com",
+				))
+
+				// Operator-managed Ingress stays off; aliases are user-routed.
+				ing := &networkingv1.Ingress{}
+				err := k8sClient.Get(ctx, types.NamespacedName{
+					Name: ingress.IngressName, Namespace: uiNamespace,
+				}, ing)
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("keeps Dex issuer on hostname override while oauth2-proxy callbacks use the UI host", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(false),
+							// Mixed case + :443: relative redirect matches browser Host spelling.
+							FQDN: "UI.Example.COM:443",
+							AdditionalFQDNs: []string{
+								"alias.example.com",
+							},
+						},
+						Dex: &konfluxv1alpha1.DexDeploymentSpec{
+							Config: &dex.DexParams{
+								Hostname: "dex-override.example.com",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			Eventually(func(g Gomega) {
+				cmList := &corev1.ConfigMapList{}
+				g.Expect(k8sClient.List(ctx, cmList,
+					client.InNamespace(uiNamespace),
+					client.MatchingLabels{dexConfigMapLabel: "true"},
+				)).To(Succeed())
+				g.Expect(cmList.Items).NotTo(BeEmpty(), "expected a Dex ConfigMap")
+
+				var cfg dex.Config
+				g.Expect(yaml.Unmarshal([]byte(cmList.Items[0].Data[dexConfigKey]), &cfg)).To(Succeed())
+				g.Expect(cfg.Issuer).To(Equal("https://dex-override.example.com/idp/"))
+
+				var oauth2Client *dex.Client
+				for i := range cfg.StaticClients {
+					if cfg.StaticClients[i].ID == dex.OAuth2ProxyClientID {
+						oauth2Client = &cfg.StaticClients[i]
+						break
+					}
+				}
+				g.Expect(oauth2Client).NotTo(BeNil())
+				g.Expect(oauth2Client.RedirectURIs).To(Equal([]string{
+					"https://ui.example.com/oauth2/callback",
+					"https://alias.example.com/oauth2/callback",
+				}))
+
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				// oauth2-proxy still uses the UI endpoint for login/issuer URLs.
+				g.Expect(envMap["OAUTH2_PROXY_OIDC_ISSUER_URL"]).To(Equal("https://UI.Example.COM:443/idp/"))
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal(
+					"ui.example.com,alias.example.com",
+				))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("reverts oauth2-proxy to absolute redirect when additionalFQDNs are cleared", func(ctx context.Context) {
+			startManager(nil)
+
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled:         ptr.To(false),
+							FQDN:            "primary.example.com",
+							AdditionalFQDNs: []string{"alias.example.com"},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+			waitForReconcile(ctx)
+
+			By("waiting for relative redirect mode with the alias configured")
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal("/oauth2/callback"))
+				g.Expect(envMap["OAUTH2_PROXY_REVERSE_PROXY"]).To(Equal("true"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal(
+					"primary.example.com,alias.example.com",
+				))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("clearing additionalFQDNs")
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, ui)).To(Succeed())
+			ui.Spec.Ingress.AdditionalFQDNs = []string{}
+			Expect(k8sClient.Update(ctx, ui)).To(Succeed())
+
+			By("waiting for absolute redirect mode without reverse-proxy env")
+			Eventually(func(g Gomega) {
+				dep := &appsv1.Deployment{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, dep)).To(Succeed())
+				oauth2 := kubernetes.FindContainer(dep.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+				g.Expect(oauth2).NotTo(BeNil())
+				envMap := make(map[string]string, len(oauth2.Env))
+				for _, env := range oauth2.Env {
+					envMap[env.Name] = env.Value
+				}
+				g.Expect(envMap["OAUTH2_PROXY_REDIRECT_URL"]).To(Equal(
+					"https://primary.example.com/oauth2/callback",
+				))
+				g.Expect(envMap).NotTo(HaveKey("OAUTH2_PROXY_REVERSE_PROXY"))
+				g.Expect(envMap["OAUTH2_PROXY_WHITELIST_DOMAINS"]).To(Equal("primary.example.com"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
 	Context("ensureUISecrets", func() {
 		cleanupSecrets := func(ctx context.Context) {
 			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
@@ -185,7 +490,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			By("ensuring the UI namespace exists")
 			uiNs := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: uiNamespace}}
 			err := k8sClient.Create(ctx, uiNs)
-			if err != nil && !errors.IsAlreadyExists(err) {
+			if err != nil && !apierrors.IsAlreadyExists(err) {
 				Expect(err).NotTo(HaveOccurred())
 			}
 
@@ -528,7 +833,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(k8sClient.Update(ctx, ui)).To(Succeed())
 
 			Eventually(func(g Gomega) {
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: ingress.IngressName, Namespace: uiNamespace,
 				}, &networkingv1.Ingress{}))).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -549,7 +854,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(k8sClient.Update(ctx, ui)).To(Succeed())
 
 			Eventually(func(g Gomega) {
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: ingress.IngressName, Namespace: uiNamespace,
 				}, &networkingv1.Ingress{}))).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -560,7 +865,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			waitForReconcile(ctx)
 
 			By("verifying no Ingress was created")
-			Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 				Name: ingress.IngressName, Namespace: uiNamespace,
 			}, &networkingv1.Ingress{}))).To(BeTrue())
 		})
@@ -780,10 +1085,10 @@ var _ = Describe("KonfluxUI Controller", func() {
 			By("waiting for reconcile to settle")
 			waitForReconcile(ctx)
 
-			Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 				Name: ingress.IngressName, Namespace: uiNamespace,
 			}, &networkingv1.Ingress{}))).To(BeTrue())
-			Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 				Name: consolelink.ConsoleLinkName,
 			}, &consolev1.ConsoleLink{}))).To(BeTrue())
 		})
@@ -1182,7 +1487,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			By("waiting for initial reconcile to complete")
 			waitForReconcile(ctx)
 
-			Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 				Name: consolelink.ConsoleLinkName,
 			}, &consolev1.ConsoleLink{}))).To(BeTrue())
 		})
@@ -1194,7 +1499,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			By("waiting for initial reconcile to complete")
 			waitForReconcile(ctx)
 
-			Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 				Name: consolelink.ConsoleLinkName,
 			}, &consolev1.ConsoleLink{}))).To(BeTrue())
 		})
@@ -1209,7 +1514,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(k8sClient.Update(ctx, ui)).To(Succeed())
 
 			Eventually(func(g Gomega) {
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: consolelink.ConsoleLinkName,
 				}, &consolev1.ConsoleLink{}))).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -1232,7 +1537,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(k8sClient.Update(ctx, ui)).To(Succeed())
 
 			Eventually(func(g Gomega) {
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: consolelink.ConsoleLinkName,
 				}, &consolev1.ConsoleLink{}))).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -2096,7 +2401,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 		})
 
 		// createUI creates the KonfluxUI CR and registers DeferCleanup for it and leftover secrets.
-		createUI := func(ctx context.Context) *konfluxv1alpha1.KonfluxUI {
+		createUI := func(ctx context.Context) {
 			ui := &konfluxv1alpha1.KonfluxUI{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
 			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
 			DeferCleanup(func(ctx context.Context) {
@@ -2105,7 +2410,6 @@ var _ = Describe("KonfluxUI Controller", func() {
 					_ = k8sClient.Delete(ctx, &s) //nolint:gosec
 				}
 			})
-			return ui
 		}
 
 		// createBridgeCR creates a KonfluxSegmentBridge CR and registers DeferCleanup for it.
@@ -2129,7 +2433,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			}
 			if err := k8sClient.Delete(ctx, existing); err == nil {
 				Eventually(func(g Gomega) {
-					g.Expect(errors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(existing), existing))).To(BeTrue())
+					g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKeyFromObject(existing), existing))).To(BeTrue())
 				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 			} else {
 				Expect(client.IgnoreNotFound(err)).NotTo(HaveOccurred())
@@ -2234,7 +2538,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 					Name: updatedName, Namespace: uiNamespace,
 				}, &corev1.Secret{})).To(Succeed())
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: initialName, Namespace: uiNamespace,
 				}, &corev1.Secret{}))).To(BeTrue(), "old segment secret should be deleted")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -2324,7 +2628,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 					Name: updatedName, Namespace: uiNamespace,
 				}, &corev1.Secret{})).To(Succeed())
-				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+				g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
 					Name: initialName, Namespace: uiNamespace,
 				}, &corev1.Secret{}))).To(BeTrue(), "old segment secret should be deleted")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -2533,11 +2837,11 @@ var _ = Describe("KonfluxUI Controller", func() {
 		}
 		metricsReaderCRName := "konflux-ui-proxy-metrics-reader"
 
-		getServiceMonitor := func(ctx context.Context) (*unstructured.Unstructured, error) {
+		getServiceMonitor := func(ctx context.Context) error {
 			sm := &unstructured.Unstructured{}
 			sm.SetGroupVersionKind(serviceMonitorGVK)
 			err := k8sClient.Get(ctx, serviceMonitorNN, sm)
-			return sm, err
+			return err
 		}
 
 		cleanupMetricsResources := func(ctx context.Context) {
@@ -2566,7 +2870,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			})
 
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(err).NotTo(HaveOccurred())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -2597,14 +2901,14 @@ var _ = Describe("KonfluxUI Controller", func() {
 			waitForReconcile(ctx)
 
 			Consistently(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
+				err := getServiceMonitor(ctx)
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 
 			Consistently(func(g Gomega) {
 				cr := &rbacv1.ClusterRole{}
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: metricsReaderCRName}, cr)
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
 	})
@@ -2824,19 +3128,19 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			By("doing nothing when clientSecretHash is empty")
-			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "", endpoint)
+			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "", "", endpoint, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(dep.Spec.Template.Annotations).To(BeNil())
 
 			By("allocating annotations map and setting hash when clientSecretHash is present")
-			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "test-hash-1", endpoint)
+			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "test-hash-1", "", endpoint, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(dep.Spec.Template.Annotations).NotTo(BeNil())
 			Expect(dep.Spec.Template.Annotations[oauth2ProxyClientSecretHashAnnotation]).To(Equal("test-hash-1"))
 
 			By("updating existing annotations map when clientSecretHash changes")
 			dep.Spec.Template.Annotations["other-annotation"] = "value"
-			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "test-hash-2", endpoint)
+			err = applyUIDeploymentCustomizations(dep, &konfluxv1alpha1.KonfluxUI{}, nil, "", "", "test-hash-2", "", endpoint, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(dep.Spec.Template.Annotations["other-annotation"]).To(Equal("value"))
 			Expect(dep.Spec.Template.Annotations[oauth2ProxyClientSecretHashAnnotation]).To(Equal("test-hash-2"))
@@ -2845,7 +3149,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			dexDep := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: dexDeploymentName},
 			}
-			err = applyUIDeploymentCustomizations(dexDep, &konfluxv1alpha1.KonfluxUI{}, nil, "dex-cm", "", "dex-hash", endpoint)
+			err = applyUIDeploymentCustomizations(dexDep, &konfluxv1alpha1.KonfluxUI{}, nil, "dex-cm", "", "dex-hash", "", endpoint, nil)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(dexDep.Spec.Template.Annotations[oauth2ProxyClientSecretHashAnnotation]).To(Equal("dex-hash"))
 		})
@@ -2863,7 +3167,7 @@ func (m *mockDiscoveryClient) ServerResourcesForGroupVersion(groupVersion string
 	if r, ok := m.resources[groupVersion]; ok {
 		return r, nil
 	}
-	return nil, errors.NewNotFound(schema.GroupResource{Group: groupVersion}, "")
+	return nil, apierrors.NewNotFound(schema.GroupResource{Group: groupVersion}, "")
 }
 
 func (m *mockDiscoveryClient) ServerVersion() (*version.Info, error) {

@@ -60,7 +60,7 @@ Follow these steps to onboard your application:
 
 1. Login to [Konflux](https://localhost:9443) as `user2@konflux.dev` (password: `password`).
 2. Click `Create application`.
-3. Verify the workspace is set to `user-ns2`.
+3. For the default local installation, select the `default-tenant` workspace.
 4. Provide a name to the application and click "Add a component".
 5. Under `Git repository url`, copy the **https** link to your fork. This should
    be something similar to `https://github.com/<your-name>/testrepo.git`.

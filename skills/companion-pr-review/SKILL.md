@@ -26,6 +26,9 @@ Parent PRs that stay open after a companion merges are expected. MintMaker
 closes them on its next run when the dependency is superseded — do not propose
 workflows to close them earlier.
 
+**Note:** Lock-file-only PRs are not companion-eligible — see
+[pr-review](../pr-review/SKILL.md).
+
 ## Classify the PR first
 
 | Type | How to recognize | Review? | Approve? | ready-for-merge? |
@@ -43,7 +46,6 @@ Skip review and retro when **both**:
 2. Diff is limited to the companion allowlist:
    - `operator/upstream-kustomizations/**`
    - `.github/scripts/export-third-party-chart-env.sh`
-   - `dependencies/registry/kustomization.yml` (registry digest bumps only)
    - `operator/go.mod` / `operator/go.sum` (OpenShift envtest CRDs from
      `github.com/openshift/api`)
    - `test/go-tests/go.mod` / `test/go-tests/go.sum` (sidecar when Renovate

@@ -29,6 +29,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/condition"
@@ -43,11 +46,11 @@ const (
 )
 
 var _ = Describe("KonfluxInfo Controller", func() {
-	// startManager starts a per-test manager with the given ClusterInfo
-	// and registers a DeferCleanup to stop it when the It block finishes.
+	// startManager starts a per-test manager with the given ClusterInfo,
+	// returns a function to stop it, and registers that function for cleanup.
 	// A per-test manager is needed because the OpenShift tests require a different
 	// ClusterInfo than the default (nil) tests.
-	startManager := func(clusterInfo *clusterinfo.Info) {
+	startManager := func(clusterInfo *clusterinfo.Info) func() {
 		mgrCtx, mgrCancel := context.WithCancel(testEnv.Ctx)
 		mgr := testutil.NewTestManager(testEnv)
 		Expect((&KonfluxInfoReconciler{
@@ -57,10 +60,12 @@ var _ = Describe("KonfluxInfo Controller", func() {
 			ClusterInfo: clusterInfo,
 		}).SetupWithManager(mgr)).To(Succeed())
 		waitForStop := testutil.StartManagerWithContext(mgrCtx, mgr)
-		DeferCleanup(func() {
+		stopManager := func() {
 			mgrCancel()
 			waitForStop()
-		})
+		}
+		DeferCleanup(stopManager)
+		return stopManager
 	}
 
 	Context("When reconciling a resource", func() {
@@ -84,6 +89,251 @@ var _ = Describe("KonfluxInfo Controller", func() {
 			By("verifying the konflux-info namespace was created")
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "konflux-info"}, &corev1.Namespace{})).To(Succeed())
 		})
+	})
+
+	Context("Banner override", func() {
+		expectBannerContent := func(ctx context.Context, want []konfluxv1alpha1.BannerItem) {
+			Eventually(func(g Gomega) {
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: infoNamespace, Name: bannerConfigMapName}, cm)).To(Succeed())
+				g.Expect(cm.Data).To(HaveKey("banner-content.yaml"))
+				var got []konfluxv1alpha1.BannerItem
+				g.Expect(yaml.Unmarshal([]byte(cm.Data["banner-content.yaml"]), &got)).To(Succeed())
+				g.Expect(got).To(Equal(want))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		}
+
+		It("prepends the override across configured banner updates and restores the list when cleared", func(ctx context.Context) {
+			startManager(nil)
+
+			override := konfluxv1alpha1.BannerItem{Summary: "Konflux is degraded", Type: "warning"}
+			welcome := konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"}
+			maintenance := konfluxv1alpha1.BannerItem{Summary: "Scheduled maintenance", Type: "warning"}
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					Banner:         &konfluxv1alpha1.Banner{Items: &[]konfluxv1alpha1.BannerItem{welcome, maintenance}},
+					BannerOverride: &override,
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override, welcome, maintenance})
+
+			By("updating the configured list with the override still active")
+			updatedMaintenance := konfluxv1alpha1.BannerItem{Summary: "Maintenance window extended", Type: "warning"}
+			configured := []konfluxv1alpha1.BannerItem{updatedMaintenance, welcome}
+			updated := cr.DeepCopy()
+			updated.Spec.Banner.Items = &configured
+			Expect(k8sClient.Patch(ctx, updated, client.MergeFrom(cr))).To(Succeed())
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override, updatedMaintenance, welcome})
+
+			By("clearing the override")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"bannerOverride":null}}`)))).To(Succeed())
+			expectBannerContent(ctx, configured)
+		})
+
+		It("recreates the active override after a restart and renders an empty list when cleared", func(ctx context.Context) {
+			stopManager := startManager(nil)
+
+			override := konfluxv1alpha1.BannerItem{Summary: "Service disruption in progress", Type: "danger"}
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec:       konfluxv1alpha1.KonfluxInfoSpec{BannerOverride: &override},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override})
+
+			By("restarting the manager with the override persisted in the API")
+			stopManager()
+			Expect(k8sClient.Delete(ctx, &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: infoNamespace, Name: bannerConfigMapName},
+			})).To(Succeed())
+			startManager(nil)
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{override})
+
+			By("clearing the override without a configured list")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"bannerOverride":null}}`)))).To(Succeed())
+			expectBannerContent(ctx, []konfluxv1alpha1.BannerItem{})
+		})
+	})
+
+	Context("Banner validation", func() {
+		bannerCR := func(item konfluxv1alpha1.BannerItem) *konfluxv1alpha1.KonfluxInfo {
+			return &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					Banner: &konfluxv1alpha1.Banner{Items: &[]konfluxv1alpha1.BannerItem{item}},
+				},
+			}
+		}
+
+		DescribeTable("rejects banners that konflux-ui would skip",
+			func(ctx context.Context, item konfluxv1alpha1.BannerItem, message string) {
+				cr := bannerCR(item)
+				err := k8sClient.Create(ctx, cr)
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring(message))
+			},
+			Entry("start time without a leading zero", konfluxv1alpha1.BannerItem{
+				Summary: "Planned maintenance", Type: "warning", DayOfWeek: ptr.To(1), StartTime: "9:00", EndTime: "11:00",
+			}, "spec.banner.items[0].startTime"),
+			Entry("end time after 23:59", konfluxv1alpha1.BannerItem{
+				Summary: "Planned maintenance", Type: "warning", DayOfWeek: ptr.To(1), StartTime: "09:00", EndTime: "24:00",
+			}, "spec.banner.items[0].endTime"),
+			Entry("year before 1970", konfluxv1alpha1.BannerItem{
+				Summary: "Holiday notice", Type: "info", Year: ptr.To(26), Month: ptr.To(12), DayOfMonth: ptr.To(24),
+				StartTime: "00:00", EndTime: "23:59",
+			}, "spec.banner.items[0].year"),
+			Entry("weekly banner without times", konfluxv1alpha1.BannerItem{
+				Summary: "Weekly maintenance", Type: "info", DayOfWeek: ptr.To(2),
+			}, "startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"),
+			Entry("monthly banner without an end time", konfluxv1alpha1.BannerItem{
+				Summary: "Monthly maintenance", Type: "info", DayOfMonth: ptr.To(15), StartTime: "09:00",
+			}, "startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"),
+			Entry("year and month without dayOfMonth", konfluxv1alpha1.BannerItem{
+				Summary: "Cluster upgrade", Type: "info", Year: ptr.To(2026), Month: ptr.To(12), StartTime: "09:00", EndTime: "12:00",
+			}, "dayOfMonth is required when year or month is set"),
+		)
+
+		It("rejects a banner override that konflux-ui would skip", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					BannerOverride: &konfluxv1alpha1.BannerItem{
+						Summary: "Incident: builds are delayed", Type: "danger", StartTime: "9:30", EndTime: "18:00",
+					},
+				},
+			}
+			err := k8sClient.Create(ctx, cr)
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+			Expect(err.Error()).To(ContainSubstring("spec.bannerOverride.startTime"))
+		})
+
+		DescribeTable("accepts banners that konflux-ui accepts",
+			func(ctx context.Context, item konfluxv1alpha1.BannerItem) {
+				cr := bannerCR(item)
+				Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+			},
+			Entry("without a schedule", konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"}),
+			Entry("with times only", konfluxv1alpha1.BannerItem{
+				Summary: "New feature available", Type: "info", StartTime: "08:00", EndTime: "20:00",
+			}),
+			Entry("weekly", konfluxv1alpha1.BannerItem{
+				Summary: "Weekly maintenance", Type: "info", DayOfWeek: ptr.To(1), StartTime: "09:00", EndTime: "11:00",
+			}),
+			Entry("on Sundays without times, as konflux-ui allows", konfluxv1alpha1.BannerItem{
+				Summary: "Sunday notice", Type: "info", DayOfWeek: ptr.To(0),
+			}),
+			Entry("monthly", konfluxv1alpha1.BannerItem{
+				Summary: "Monthly maintenance", Type: "info", DayOfMonth: ptr.To(15), StartTime: "14:00", EndTime: "18:00",
+			}),
+			Entry("on a date", konfluxv1alpha1.BannerItem{
+				Summary: "Security patch", Type: "danger", Year: ptr.To(2026), Month: ptr.To(3), DayOfMonth: ptr.To(15),
+				StartTime: "00:00", EndTime: "23:59",
+			}),
+		)
+
+		It("treats an empty time as unset", func(ctx context.Context) {
+			cr := bannerCR(konfluxv1alpha1.BannerItem{Summary: "Welcome to Konflux", Type: "info"})
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			By("accepting empty times on a banner without a schedule")
+			Expect(k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(
+				`{"spec":{"banner":{"items":[{"summary":"Welcome to Konflux","type":"info","startTime":"","endTime":""}]}}}`,
+			)))).To(Succeed())
+
+			By("rejecting an empty time on a scheduled banner")
+			err := k8sClient.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(
+				`{"spec":{"banner":{"items":[{"summary":"Planned maintenance","type":"warning","dayOfWeek":1,"startTime":"","endTime":"11:00"}]}}}`,
+			)))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+			Expect(err.Error()).To(ContainSubstring("startTime and endTime are required"))
+		})
+	})
+
+	Context("KFP Git URL", func() {
+		It("reconciles the repository URL and removes the key when cleared", func(ctx context.Context) {
+			startManager(nil)
+
+			const repositoryURL = "https://gitlab.example.com/security/known-false-positives.git"
+			cr := &konfluxv1alpha1.KonfluxInfo{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxInfoSpec{
+					ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+						Data: &konfluxv1alpha1.ClusterConfigData{
+							KFPGitURL:         repositoryURL,
+							DefaultOIDCIssuer: "https://oidc.example.com",
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			By("preserving the URL in the CR and writing the existing ConfigMap key")
+			cmNN := types.NamespacedName{Name: clusterConfigMapName, Namespace: infoNamespace}
+			Eventually(func(g Gomega) {
+				stored := &konfluxv1alpha1.KonfluxInfo{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, stored)).To(Succeed())
+				g.Expect(stored.Spec.GetClusterConfigData().KFPGitURL).To(Equal(repositoryURL))
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+				g.Expect(cm.Data).To(HaveKeyWithValue("kfp-git-url", repositoryURL))
+				g.Expect(cm.Data).NotTo(HaveKey("kfpGitUrl"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("updating and then clearing the repository URL")
+			for _, repositoryURL := range []string{"https://gitlab.example.com/security/updated-false-positives.git", ""} {
+				Eventually(func(g Gomega) {
+					stored := &konfluxv1alpha1.KonfluxInfo{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, stored)).To(Succeed())
+					stored.Spec.ClusterConfig.Data.KFPGitURL = repositoryURL
+					g.Expect(k8sClient.Update(ctx, stored)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					cm := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, cmNN, cm)).To(Succeed())
+					if repositoryURL == "" {
+						g.Expect(cm.Data).NotTo(HaveKey("kfp-git-url"))
+					} else {
+						g.Expect(cm.Data).To(HaveKeyWithValue("kfp-git-url", repositoryURL))
+					}
+					g.Expect(cm.Data).To(HaveKeyWithValue("defaultOIDCIssuer", "https://oidc.example.com"))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			}
+		})
+
+		DescribeTable("rejects repository URLs containing credentials, query parameters, or fragments",
+			func(ctx context.Context, repositoryURL string) {
+				cr := &konfluxv1alpha1.KonfluxInfo{
+					ObjectMeta: metav1.ObjectMeta{Name: CRName},
+					Spec: konfluxv1alpha1.KonfluxInfoSpec{
+						ClusterConfig: &konfluxv1alpha1.ClusterConfig{
+							Data: &konfluxv1alpha1.ClusterConfigData{KFPGitURL: repositoryURL},
+						},
+					},
+				}
+				err := k8sClient.Create(ctx, cr)
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring("kfpGitUrl"))
+				Expect(err.Error()).To(ContainSubstring("URL must not contain credentials (userinfo), query parameters, or fragments."))
+			},
+			Entry("username and password", "https://user:password@gitlab.example.com/security/known-false-positives.git"),
+			Entry("token", "https://token@gitlab.example.com/security/known-false-positives.git"),
+			Entry("SSH address", "git@gitlab.example.com:security/known-false-positives.git"),
+			Entry("query token", "https://gitlab.example.com/security/known-false-positives.git?private_token=secret"),
+			Entry("fragment token", "https://gitlab.example.com/security/known-false-positives.git#access_token=secret"),
+			Entry("bare query delimiter", "https://gitlab.example.com/security/known-false-positives.git?"),
+			Entry("bare fragment delimiter", "https://gitlab.example.com/security/known-false-positives.git#"),
+		)
 	})
 
 	Context("Proxy URL credential validation (CEL)", func() {

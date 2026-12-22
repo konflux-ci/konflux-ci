@@ -181,7 +181,6 @@ spec:
           name: tmp
       dnsPolicy: ClusterFirst
       restartPolicy: OnFailure
-      serviceAccount: chains-secrets-admin
       serviceAccountName: chains-secrets-admin
       terminationGracePeriodSeconds: 30
       volumes:

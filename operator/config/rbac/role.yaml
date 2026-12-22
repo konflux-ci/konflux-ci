@@ -353,6 +353,7 @@ rules:
   - dex
   - konflux-proxy
   - konflux-proxy-namespace-lister
+  - prometheus-konflux-ui-proxy-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -396,6 +397,7 @@ rules:
   resourceNames:
   - namespace-lister-authorizer
   - namespace-lister-metrics-auth-rolebinding
+  - prometheus-namespace-lister-metrics-reader
   resources:
   - clusterrolebindings
   verbs:
@@ -562,6 +564,7 @@ rules:
   resourceNames:
   - namespace-lister-authorizer
   - namespace-lister-metrics-auth-role
+  - namespace-lister-metrics-reader
   resources:
   - clusterroles
   verbs:
@@ -571,6 +574,7 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - release-pipeline-resource-role
+  - release-pipeline-resource-role-core
   - release-service-application-role
   - release-service-component-role
   - release-service-environment-viewer-role

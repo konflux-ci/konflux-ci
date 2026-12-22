@@ -63,6 +63,9 @@ The Tekton Task sets optional env vars from pipeline params (empty by default). 
 |--------|------------------------|-------------|
 | `E2E_INTEGRATION_GO_TEST_EXTRA_ARGS` | `integration-go-test-extra-args` | `go test . ./pkg/...` |
 | `E2E_CONFORMANCE_GO_TEST_EXTRA_ARGS` | `conformance-go-test-extra-args` | `go test ./tests/conformance ...` (after fixed Ginkgo flags) |
+| `E2E_CONFORMANCE_IMAGE` | `conformance-image` | When set, runs the pre-built conformance image as a pod instead of `go test` from source. |
+| `E2E_RELEASE_PIPELINE_TIMEOUT` | `release-pipeline-timeout` (default `30m` on Tekton Kind) | Per-attempt wait for managed release PipelineRun in conformance (Go default `15m` when unset). |
+| `E2E_CONFORMANCE_TEST_TIMEOUT` | `conformance-test-timeout` (default `75m` on Tekton Kind) | Conformance `go test -timeout` / `-test.timeout` (script default `45m` when unset). |
 
 **Local / ad hoc** (from repo root, same semantics as the Task):
 
@@ -81,7 +84,7 @@ Use **one token per flag** where possible (e.g. `-ginkgo.skip=Flaky`). Values wi
 | Script | Purpose |
 |--------|---------|
 | `prepare-conformance-env.sh` | Exports `CUSTOM_DOCKER_BUILD_OCI_TA_MIN_PIPELINE_BUNDLE` from `operator/pkg/manifests/build-service/manifests.yaml` (same pin as GitHub Actions E2E). |
-| `run-conformance-tests.sh` | Runs conformance tests. Requires `GH_ORG`, `GH_TOKEN` (conformance clears `QUAY_TOKEN` for the test run). |
+| `run-conformance-tests.sh` | Runs conformance tests. Two modes: **source** (default, `go test`) and **image** (`E2E_CONFORMANCE_IMAGE` set — runs the pre-built conformance container as a pod with kubeconfig and credentials injected). Requires `GH_ORG`, `GH_TOKEN` (conformance clears `QUAY_TOKEN` for the test run). |
 | `tekton-fetch-kubeconfig.sh` | **Tekton:** decodes kubeconfig from Secret into `/mnt/e2e-shared/kubeconfig`. Args: `SECRET_NAME` `[KEY]`. Env: `POD_NAMESPACE`. |
 | `tekton-copy-shared-tools.sh` | **Tekton:** copies `kubectl`, `yq`, `jq` into `/mnt/e2e-shared/bin` and **`jq`’s shared libraries** (`libjq`, `libonig`) into `/mnt/e2e-shared/lib` for `ubi10/go-toolset` steps. |
 | `tekton-resolve-konflux-cr.sh` | **Tekton:** resolves optional ConfigMap env (`E2E_KONFLUX_CR_YAML`) or `E2E_KONFLUX_CR_PATH` to an absolute CR file path (stdout). |
@@ -104,13 +107,24 @@ Use **one token per flag** where possible (e.g. `-ginkgo.skip=Flaky`). Values wi
 | `KONFLUX_PROXY_AUTH` | `openshift` or `dex`. Default: `dex` when `TEST_ENVIRONMENT=upstream`; otherwise `openshift` if the cluster serves `route.openshift.io` (a kubeadmin password is then required, and a missing one is a hard error, because the OpenShift CR has no Dex static passwords); otherwise `openshift` if `OPENSHIFT_PASSWORD`, `KUBEADMIN_PASSWORD_FILE`, or `SHARED_DIR/kubeadmin-password` is set; else `dex` |
 | `KONFLUX_PROXY_AUTH_METHOD` | Set by the runner: `openshift-oauth` or `dex-password-grant` |
 | `OPENSHIFT_PASSWORD` / `KUBEADMIN_PASSWORD_FILE` / `SHARED_DIR/kubeadmin-password` | Kubeadmin password for OpenShift OAuth (file or env; see runner script) |
+| `OPENSHIFT_IDP` | Identity provider name to select on clusters with an IDP chooser; if unset, auto-selects the single non-`kube:admin` provider when exactly one is present |
 | `KONFLUX_PROXY_ID_TOKEN` | Optional override: skip OAuth and use a pre-obtained Dex `id_token` |
 | `KONFLUX_PROXY_ID_TOKEN_USER1` / `KONFLUX_PROXY_ID_TOKEN_USER2` | Optional per-user tokens for Dex-only specs |
 | `KONFLUX_PROXY_URL` | Proxy base URL (default: `konflux/konflux` `status.uiURL`) |
 | `KONFLUX_PROXY_WAIT_UI_ONLY` | When `true`, `BeforeSuite` waits for `ui.Ready` instead of full Konflux Ready |
 | `KONFLUX_PROXY_TEST_NAMESPACE` | Tenant namespace for proxied API paths (default: `default-tenant`) |
+| `KONFLUX_PROXY_TEST_ADDITIONAL_FQDN` | When `true`, enable CR-mutating additional-FQDN specs even if `REPO_NAME` is not `konflux-ci` |
+| `KONFLUX_PROXY_TEST_KUBEARCHIVE_CA` | When `true`, enable CR-mutating KubeArchive dedicated-CA specs (`proxy-kubearchive-ca`). Off by default; set in GHA Kind e2e (needs a live UI reconciler) |
+| `REPO_NAME` | Prow repo under test; `konflux-ci` enables additional-FQDN specs on OpenShift auth |
 
 On OpenShift CI, Dex-only specs are skipped via `-ginkgo.label-filter='!proxy-dex'`.
+On Dex/Kind runs, CR-mutating additional-FQDN specs (label `proxy-additional-fqdn`)
+are skipped via `-ginkgo.label-filter='!proxy-additional-fqdn'`.
+
+Additional-FQDN specs (`proxy-additional-fqdn`) patch the live Konflux CR, so they
+run only when `REPO_NAME=konflux-ci` (konflux-ci OpenShift Prow) or when
+`KONFLUX_PROXY_TEST_ADDITIONAL_FQDN=true`. Environments where the Konflux CR is
+managed externally keep them filtered out with `!proxy-additional-fqdn`.
 
 ## Override YAML schema
 
