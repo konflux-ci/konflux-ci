@@ -319,15 +319,20 @@ Each upstream uses a different trust anchor:
 | Kubernetes API | Mounted SA CA | `tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt` |
 | Dex | cert-manager Secret | `tls_trust_pool file /mnt/serving-cert/ca.crt` |
 | Namespace-lister | cert-manager Secret (cluster root CA) | `tls_trust_pool file /mnt/cluster-ca/ca-bundle.crt` |
-| Backend services | Platform-dependent | `import /mnt/caddy-snippets/backend-tls.conf` |
 | KubeArchive | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/kubearchive-tls.conf` |
+| Tekton Results | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/tekton-results-tls.conf` |
+| Kite | `caBundleSecretRef` when set; otherwise the service CA or verification disabled | `import /mnt/caddy-snippets/kite-tls.conf` |
 
-Backend TLS is determined at init time by `generate-proxy-config.sh`:
+Backend TLS is determined at init time by `generate-proxy-config.sh`. Each
+route resolves its own anchor, in this order:
+- **`caBundleSecretRef` set**: the operator publishes that bundle and the route
+  verifies against it. The init container fails if the published file is
+  missing or empty, so a configured anchor is never silently skipped.
 - **OpenShift**: uses the service CA from `openshift-service-ca.crt` ConfigMap
   (auto-injected by the service-ca-operator).
-- **Other platforms**: falls back to `tls_insecure_skip_verify`. To use
-  proper verification, deploy cert-manager and configure it to issue
-  certificates trusted by the proxy.
+- **Neither**: falls back to `tls_insecure_skip_verify` and logs a warning. To
+  verify instead, set `caBundleSecretRef` for the route, or deploy cert-manager
+  and configure it to issue certificates the proxy trusts.
 
 KubeArchive can use a dedicated public CA from a Secret in another namespace.
 Configure the source on the Konflux CR (or under `spec.proxy` on a KonfluxUI CR):

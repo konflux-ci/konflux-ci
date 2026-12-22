@@ -52,6 +52,15 @@ jobs:
           PAYLOAD_GIT_REF: ${{ github.event.client_payload.git_ref }}
           EVENT_JSON: ${{ toJSON(github.event) }}
         working-directory: ${{ github.workspace }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag }}
+          INPUT_GIT_REF: ${{ inputs.git_ref }}
+          PAYLOAD_VERSION: ${{ github.event.client_payload.version }}
+          PAYLOAD_IMAGE_TAG: ${{ github.event.client_payload.image_tag }}
+          PAYLOAD_GIT_REF: ${{ github.event.client_payload.git_ref }}
+          EVENT_JSON: ${{ toJSON(github.event) }}
         run: |
           result=$(.github/scripts/extract-payload.sh \
             "${EVENT_NAME}" \
@@ -135,7 +144,7 @@ jobs:
       # 2) The token has workflow scope, required when the release target commit touches workflow files.
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3
         with:
           app-id: ${{ secrets.UPDATE_BOT_APP_ID }}
           private-key: ${{ secrets.UPDATE_BOT_PRIVATE_KEY }}

@@ -220,9 +220,135 @@ deploy_tekton() {
     fi
 }
 
+_osp_installplan_csvs() {
+    local sub_ns="$1"
+    local plan_name="$2"
+    kubectl get installplan "${plan_name}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.clusterServiceVersionNames[*]}' 2>/dev/null || true
+}
+
+_osp_installplan_targets_csv() {
+    local sub_ns="$1"
+    local plan_name="$2"
+    local expected_csv="$3"
+    local csvs
+    csvs="$(_osp_installplan_csvs "${sub_ns}" "${plan_name}")"
+    [[ " ${csvs} " == *" ${expected_csv} "* ]]
+}
+
+_osp_dump_install_diagnostics() {
+    local sub_ns="$1"
+    local sub_name="$2"
+    echo "ERROR: Subscription ${sub_ns}/${sub_name}:" >&2
+    kubectl get subscription "${sub_name}" -n "${sub_ns}" -o yaml >&2 || true
+    echo "ERROR: InstallPlans in ${sub_ns}:" >&2
+    kubectl get installplan -n "${sub_ns}" -o wide >&2 || true
+}
+
+_osp_installplan_heartbeat() {
+    local sub_ns="$1"
+    local sub_name="$2"
+    local waited="$3"
+    local timeout="$4"
+    local ref state cond_type cond_reason cond_msg
+    ref="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)"
+    state="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.state}' 2>/dev/null || true)"
+    cond_type="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].type}' 2>/dev/null || true)"
+    cond_reason="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].reason}' 2>/dev/null || true)"
+    cond_msg="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.status.conditions[-1:].message}' 2>/dev/null || true)"
+    echo "  ⏳ Still waiting for InstallPlan (${waited}s/${timeout}s):" \
+         "installPlanRef=${ref:-<none>} state=${state:-<none>}" \
+         "condition=${cond_type:-<none>}/${cond_reason:-<none>}: ${cond_msg:-<none>}" >&2
+}
+
+approve_openshift_pipelines_installplan() {
+    # With installPlanApproval: Manual, OLM leaves the InstallPlan unapproved.
+    # Only approve the plan that installs Subscription.spec.startingCSV.
+    local sub_ns=openshift-operators
+    local sub_name=openshift-pipelines-operator
+    local timeout=300
+    local heartbeat_every=30
+    local waited=0
+    local expected_csv
+    local plan=""
+
+    expected_csv="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.startingCSV}' 2>/dev/null || true)"
+    if [[ -z "${expected_csv}" ]]; then
+        echo "ERROR: Subscription ${sub_ns}/${sub_name} has no spec.startingCSV;" \
+             "refusing to approve an unbound InstallPlan" >&2
+        return 1
+    fi
+    echo "  ✅ Approving OpenShift Pipelines InstallPlan for startingCSV=${expected_csv}..." >&2
+
+    until [[ -n "${plan}" ]]; do
+        if [[ $waited -ge $timeout ]]; then
+            echo "ERROR: Timed out after ${timeout}s waiting for an InstallPlan" \
+                 "targeting startingCSV=${expected_csv}" >&2
+            _osp_dump_install_diagnostics "${sub_ns}" "${sub_name}"
+            return 1
+        fi
+
+        local ref
+        ref="$(kubectl get subscription "${sub_name}" -n "${sub_ns}" \
+            -o jsonpath='{.status.installPlanRef.name}' 2>/dev/null || true)"
+        if [[ -n "${ref}" ]]; then
+            if _osp_installplan_targets_csv "${sub_ns}" "${ref}" "${expected_csv}"; then
+                plan="${ref}"
+                break
+            fi
+
+            local csvs
+            csvs="$(_osp_installplan_csvs "${sub_ns}" "${ref}")"
+            if [[ -n "${csvs}" ]]; then
+                echo "ERROR: Subscription ${sub_name} InstallPlan ${ref} targets" \
+                     "[${csvs}], expected startingCSV=${expected_csv}" >&2
+                _osp_dump_install_diagnostics "${sub_ns}" "${sub_name}"
+                return 1
+            fi
+        fi
+
+        sleep 5
+        waited=$((waited + 5))
+        if (( waited % heartbeat_every == 0 )); then
+            _osp_installplan_heartbeat "${sub_ns}" "${sub_name}" "${waited}" "${timeout}"
+        fi
+    done
+
+    local approved
+    approved="$(kubectl get installplan "${plan}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.approved}')"
+    if [[ "${approved}" == "true" ]]; then
+        echo "  ℹ️  InstallPlan ${plan} already approved for ${expected_csv}" >&2
+        return 0
+    fi
+
+    echo "  ✅ Approving InstallPlan ${plan} for ${expected_csv}" >&2
+    if ! kubectl patch installplan "${plan}" -n "${sub_ns}" \
+          --type merge -p '{"spec":{"approved":true}}'; then
+        echo "ERROR: Failed to patch InstallPlan ${plan} to approved=true" \
+             "(startingCSV=${expected_csv})" >&2
+        return 1
+    fi
+
+    approved="$(kubectl get installplan "${plan}" -n "${sub_ns}" \
+        -o jsonpath='{.spec.approved}')"
+    if [[ "${approved}" != "true" ]]; then
+        echo "ERROR: InstallPlan ${plan} still not approved after patch" \
+             "(startingCSV=${expected_csv})" >&2
+        return 1
+    fi
+}
+
 deploy_openshift_pipelines() {
     # Install OpenShift Pipelines Operator via OLM
     kubectl apply -k "${script_path}/dependencies/openshift-pipelines-subscription"
+    approve_openshift_pipelines_installplan
 
     # Wait for TektonConfig CRD to be available (timeout: 10 minutes)
     echo "  ⏳ Waiting for TektonConfig CRD..." >&2
@@ -296,6 +422,8 @@ deploy_upstream_tekton() {
     echo "  🔐 Setting up Tekton Chains RBAC..." >&2
     kubectl apply -k "${script_path}/dependencies/tekton-chains-rbac"
     wait_for_chains_signing_secret tekton-pipelines
+    # Results TLS from konflux-issuer runs after Konflux Ready (issuer is
+    # operator-managed; see scripts/ensure-tekton-results-tls.sh).
 }
 
 deploy_cert_manager() {
