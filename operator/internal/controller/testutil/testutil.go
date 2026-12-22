@@ -237,7 +237,12 @@ func DeleteAndWait(ctx context.Context, c client.Client, obj client.Object) {
 		return
 	}
 	Expect(err).NotTo(HaveOccurred())
-	Expect(c.Delete(ctx, obj)).To(Succeed())
+	if err := c.Delete(ctx, obj); err != nil {
+		if errors.IsNotFound(err) {
+			return
+		}
+		Expect(err).NotTo(HaveOccurred())
+	}
 	Eventually(func(g Gomega) {
 		err := c.Get(ctx, key, obj)
 		if errors.IsNotFound(err) {
