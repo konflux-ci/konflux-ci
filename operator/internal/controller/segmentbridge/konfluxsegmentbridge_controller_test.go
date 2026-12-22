@@ -146,6 +146,62 @@ var _ = Describe("KonfluxSegmentBridge Controller", func() {
 		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 	}
 
+	It("deploys the Sumo job on Kubernetes, repairs drift, suspends, and removes it independently", func(ctx context.Context) {
+		startManager(nil)
+		cr := &konfluxv1alpha1.KonfluxSegmentBridge{ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			Spec: konfluxv1alpha1.KonfluxSegmentBridgeSpec{Sumo: &konfluxv1alpha1.SegmentBridgeSumoSpec{
+				Enabled: true,
+			}}}
+		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+		sumoKey := client.ObjectKey{Name: "segment-bridge-sumo", Namespace: segmentBridgeNamespace}
+		children := append(segmentBridgeChildren(), &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Name: sumoKey.Name, Namespace: sumoKey.Namespace}})
+		testutil.DeferCleanupParentAndChildren(k8sClient, cr, children...)
+		waitForSumo := func(check func(Gomega, *batchv1.CronJob)) {
+			Eventually(func(g Gomega) {
+				cj := &batchv1.CronJob{}
+				if err := k8sClient.Get(ctx, sumoKey, cj); err != nil {
+					g.Expect(err).NotTo(HaveOccurred())
+					return
+				}
+				check(g, cj)
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		}
+		waitForSumo(func(g Gomega, cj *batchv1.CronJob) {
+			g.Expect(metav1.IsControlledBy(cj, cr)).To(BeTrue())
+			g.Expect(cj.Spec.Suspend).To(Equal(ptr.To(false)))
+		})
+
+		By("repairing schedule drift through the CronJob watch")
+		waitForSumo(func(g Gomega, cj *batchv1.CronJob) {
+			cj.Spec.Schedule = "* * * * *"
+			g.Expect(k8sClient.Update(ctx, cj)).To(Succeed())
+		})
+		waitForSumo(func(g Gomega, cj *batchv1.CronJob) {
+			g.Expect(cj.Spec.Schedule).To(Equal("0 */4 * * *"))
+		})
+
+		By("suspending the optional Sumo job through its deployment configuration")
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+			cr.Spec.Sumo.Suspend = true
+			g.Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		waitForSumo(func(g Gomega, cj *batchv1.CronJob) {
+			g.Expect(cj.Spec.Suspend).To(Equal(ptr.To(true)))
+		})
+
+		By("removing only the optional Sumo job when disabled")
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(cr), cr)).To(Succeed())
+			cr.Spec.Sumo.Enabled = false
+			g.Expect(k8sClient.Update(ctx, cr)).To(Succeed())
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		Eventually(func(g Gomega) {
+			g.Expect(errors.IsNotFound(k8sClient.Get(ctx, sumoKey, &batchv1.CronJob{}))).To(BeTrue())
+			g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: cronJobName, Namespace: segmentBridgeNamespace}, &batchv1.CronJob{})).To(Succeed())
+		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+	})
+
 	Context("When reconciling a resource", func() {
 		Context("with no-op default segment key", func() {
 			BeforeEach(func() { startManager(nil) })

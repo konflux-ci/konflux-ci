@@ -514,7 +514,7 @@ var _ = Describe("Konflux Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("should pass through telemetry.spec.cronJob to the child SegmentBridge CR", func(ctx context.Context) {
+		It("should pass through telemetry configuration to the child SegmentBridge CR", func(ctx context.Context) {
 			startManager(createTestClusterInfo())
 
 			By("creating Konflux CR with telemetry.spec.cronJob overrides")
@@ -525,6 +525,7 @@ var _ = Describe("Konflux Controller", func() {
 					Telemetry: &konfluxv1alpha1.TelemetryConfig{
 						Enabled: &enabled,
 						Spec: &konfluxv1alpha1.KonfluxSegmentBridgeSpec{
+							Sumo: &konfluxv1alpha1.SegmentBridgeSumoSpec{Enabled: true, Suspend: true},
 							CronJob: &konfluxv1alpha1.ContainerSpec{
 								Env: []corev1.EnvVar{
 									{Name: "HTTP_PROXY", Value: "http://proxy.example.com:3128"},
@@ -541,6 +542,7 @@ var _ = Describe("Konflux Controller", func() {
 			sb := &konfluxv1alpha1.KonfluxSegmentBridge{}
 			Eventually(func(g Gomega) {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: segmentbridge.CRName}, sb)).To(Succeed())
+				g.Expect(sb.Spec.Sumo).To(Equal(cr.Spec.Telemetry.Spec.Sumo))
 				g.Expect(sb.Spec.CronJob).NotTo(BeNil())
 				g.Expect(sb.Spec.CronJob.Env).To(ContainElement(
 					corev1.EnvVar{Name: "HTTP_PROXY", Value: "http://proxy.example.com:3128"}))
