@@ -68,6 +68,18 @@ spec:
         from source. Used to validate the conformance image as part of CI.
       type: string
       default: ""
+    - name: release-pipeline-timeout
+      description: >-
+        Per-attempt wait for the managed release PipelineRun in conformance
+        (E2E_RELEASE_PIPELINE_TIMEOUT). Kind on IBM is slower to schedule TaskRuns than GHA.
+      type: string
+      default: "30m"
+    - name: conformance-test-timeout
+      description: >-
+        Conformance suite wall-clock ceiling (go test -timeout / -test.timeout;
+        E2E_CONFORMANCE_TEST_TIMEOUT). Must exceed release-pipeline-timeout plus earlier suite steps.
+      type: string
+      default: "75m"
   stepTemplate:
     volumeMounts:
       - name: repo
@@ -76,7 +88,7 @@ spec:
         mountPath: /mnt/e2e-shared
   steps:
     - name: clone-repository
-      image: quay.io/konflux-ci/task-runner:v3@sha256:0428af436f6942544009e38ef452a6b747e9ec79ab22fd402a3d59585984cf81
+      image: quay.io/konflux-ci/task-runner:v5@sha256:dc396062b050229b8dd43964b7c6653146f1ad5936c98b8d8914c5422ca7186f
       env:
         - name: GIT_URL
           value: $(params.git-url)
@@ -98,7 +110,7 @@ spec:
         git -C "${REPO_ROOT}" fetch --depth "${GIT_DEPTH}" origin "${GIT_REVISION}"
         git -C "${REPO_ROOT}" checkout -q FETCH_HEAD
     - name: fetch-kubeconfig
-      image: quay.io/konflux-ci/task-runner:v3@sha256:0428af436f6942544009e38ef452a6b747e9ec79ab22fd402a3d59585984cf81
+      image: quay.io/konflux-ci/task-runner:v5@sha256:dc396062b050229b8dd43964b7c6653146f1ad5936c98b8d8914c5422ca7186f
       workingDir: /mnt/konflux-ci/repo
       env:
         - name: POD_NAMESPACE
@@ -111,7 +123,7 @@ spec:
         cd /mnt/konflux-ci/repo
         exec bash scripts/operator-e2e/tekton-fetch-kubeconfig.sh "$(params.cluster-access-secret)" "$(params.kubeconfig-secret-key)"
     - name: copy-shared-tools
-      image: quay.io/konflux-ci/task-runner:v3@sha256:0428af436f6942544009e38ef452a6b747e9ec79ab22fd402a3d59585984cf81
+      image: quay.io/konflux-ci/task-runner:v5@sha256:dc396062b050229b8dd43964b7c6653146f1ad5936c98b8d8914c5422ca7186f
       workingDir: /mnt/konflux-ci/repo
       script: |
         #!/bin/bash
@@ -126,7 +138,7 @@ spec:
           cpu: "2"
           memory: "8Gi"
       workingDir: /mnt/konflux-ci/repo
-      image: registry.access.redhat.com/ubi10/go-toolset@sha256:290ba654458e9a269b1509d10e6ebbd3c2b2456570e73e73201adb3ee54fb244
+      image: registry.access.redhat.com/ubi10/go-toolset@sha256:91eacae433d01c621797f6c07beb86a9ccb4952cf4d839e6c55c71ba2bf2c34e
       env:
         - name: GH_ORG
           valueFrom:
@@ -151,4 +163,6 @@ spec:
         exec env \
           E2E_KONFLUX_READY_TIMEOUT="$(params.konflux-ready-timeout)" \
           E2E_RELEASE_TA_OCI_STORAGE="$(params.release-ta-oci-storage)" \
+          E2E_RELEASE_PIPELINE_TIMEOUT="$(params.release-pipeline-timeout)" \
+          E2E_CONFORMANCE_TEST_TIMEOUT="$(params.conformance-test-timeout)" \
           bash scripts/operator-e2e/tekton-run-e2e-tests.sh /mnt/konflux-ci/repo

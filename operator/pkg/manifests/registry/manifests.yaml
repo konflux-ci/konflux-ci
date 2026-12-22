@@ -73,7 +73,7 @@ spec:
       containers:
       - args:
         - /etc/zot/config.json
-        image: quay.io/konflux-ci/zot@sha256:68898c1db12d3e5d8ecbac72c98ea88b7d521040ac952e03b5ca9aeb2b6cd6dc
+        image: quay.io/konflux-ci/zot@sha256:e9508c4231d592584f8b7eb10d51726d179562a193f91848762d35e121d3018c
         livenessProbe:
           initialDelaySeconds: 15
           periodSeconds: 20
@@ -128,10 +128,12 @@ spec:
   dnsNames:
   - localhost
   - registry-service.kind-registry
+  duration: 2160h
   isCA: true
   issuerRef:
     kind: ClusterIssuer
     name: konflux-issuer
+  renewBefore: 720h
   secretName: local-registry-tls
   subject:
     organizations:

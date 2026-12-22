@@ -33,7 +33,7 @@ spec:
       include:
       - '@redhat'
     data:
-    - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=02d9af8ee540d66401c32c5e257a3195470e956b
+    - github.com/konflux-ci/konflux-operator-trusted-sources//data?ref=0cac5201ad682de912e6ce3424eef79ccb7688c0
     name: Default
     policy:
-    - oci::quay.io/conforma/release-policy:latest@sha256:2df9ba13162aded3e3eda3165530e68871fe6ac095c9b3d77b9dd711a51006eb
+    - oci::quay.io/conforma/release-policy:latest@sha256:36366e418d4fa734c2ef33ae8e79d0d7e179b3e57cc5b96683de83d814ca4e17

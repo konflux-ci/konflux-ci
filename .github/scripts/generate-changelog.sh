@@ -59,7 +59,7 @@ shift 2
 # =====================================
 # Strong adoption:  release-service, integration-service, ui (konflux-ui)
 # Partial adoption: build-service, image-controller, application-api
-# Not adopted:      enterprise-contract (conforma/crds), internal-services
+# Not adopted:      enterprise-contract (conforma/crds)
 #
 # Components without upstream git references (no changelog possible):
 #   rbac, info, cert-manager, default-tenant, registry
@@ -69,12 +69,11 @@ shift 2
 #
 # Add new components here to extend changelog coverage.
 declare -A COMPONENT_CONFIG=(
-  ["application-api"]="operator/upstream-kustomizations/application-api/kustomization.yaml|redhat-appstudio/application-api|konflux-ci/application-api|Application API|ref"
+  ["application-api"]="operator/upstream-kustomizations/application-api/kustomization.yaml|konflux-ci/application-api|konflux-ci/application-api|Application API|ref"
   ["build-service"]="operator/upstream-kustomizations/build-service/core/kustomization.yaml|konflux-ci/build-service|konflux-ci/build-service|Build Service|ref"
   ["enterprise-contract"]="operator/upstream-kustomizations/enterprise-contract/core/kustomization.yaml|conforma/crds|conforma/crds|Enterprise Contract|ref"
   ["image-controller"]="operator/upstream-kustomizations/image-controller/core/kustomization.yaml|konflux-ci/image-controller|konflux-ci/image-controller|Image Controller|ref"
   ["integration-service"]="operator/upstream-kustomizations/integration/core/kustomization.yaml|konflux-ci/integration-service|konflux-ci/integration-service|Integration Service|ref"
-  ["internal-services"]="operator/upstream-kustomizations/release/internal-services/kustomization.yaml|redhat-appstudio/internal-services|redhat-appstudio/internal-services|Internal Services|ref"
   ["namespace-lister"]="operator/upstream-kustomizations/namespace-lister/kustomization.yaml|quay.io/konflux-ci/namespace-lister|konflux-ci/namespace-lister|Namespace Lister|digest"
   ["release-service"]="operator/upstream-kustomizations/release/core/kustomization.yaml|konflux-ci/release-service|konflux-ci/release-service|Release Service|ref"
   ["ui"]="operator/upstream-kustomizations/ui/core/proxy/kustomization.yaml|quay.io/konflux-ci/konflux-ui|konflux-ci/konflux-ui|UI|digest"

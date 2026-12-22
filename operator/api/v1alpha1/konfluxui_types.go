@@ -70,6 +70,27 @@ type IngressSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Hostname string `json:"hostname,omitempty"`
+	// AdditionalFQDNs lists optional alternate public hostnames for the UI.
+	// When set, the operator adds matching oauth2-proxy whitelist domains and Dex
+	// oauth2-proxy client redirect URIs, and configures oauth2-proxy to use a
+	// relative redirect URL so the OAuth callback returns to the hostname the user
+	// accessed. Dex login (/idp/auth) and the oauth2-proxy OIDC issuer stay on the
+	// primary UI endpoint (from fqdn/hostname). spec.dex.config.hostname (and
+	// optional port) only changes the Dex ConfigMap issuer and the OpenShift
+	// connector callback. Browsers on an alias must be able to reach the primary
+	// UI host over HTTPS. The primary endpoint also remains the managed Ingress
+	// host and ConsoleLink target.
+	// The operator does not create Ingress, Route, or certificate resources for these
+	// hostnames; you must provide external routing (and TLS) yourself for the UI and
+	// /oauth2/* on each alias. Routing /idp on aliases is not required for login.
+	// Each entry uses the same format as fqdn (host or host:port). Entries that match
+	// the resolved primary host are ignored.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$`
+	AdditionalFQDNs []string `json:"additionalFQDNs,omitempty"`
 	// Annotations to add to the ingress resource.
 	// +optional
 	Annotations map[string]string `json:"annotations,omitempty"`
@@ -110,10 +131,23 @@ type ProxyDeploymentSpec struct {
 // TektonResultsSpec configures the Tekton Results proxy route.
 type TektonResultsSpec struct {
 	// Hostname overrides DNS discovery for the Results API service.
+	// It must be a DNS name, for example "results.example.com". An absolute
+	// name may end with a dot. The proxy template appends :8080, so this
+	// value is the host only.
 	// When tektonResults is present with an empty hostname, the override is
 	// cleared so DNS discovery is used again.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
+	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+	// The operator synchronizes changes and rolls out the proxy when the CA changes.
+	// Results serves a certificate issued outside the Konflux PKI, so on a cluster
+	// without the OpenShift service CA this is the only trust anchor the proxy has.
+	// When omitted the proxy falls back to the service CA, and where that is absent
+	// it does not verify the Results certificate at all while still sending an
+	// impersonation-capable token. Set this on clusters without the service CA.
+	// +optional
+	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
 }
 
 // ProxyEndpointsSpec configures optional backend endpoints proxied by the UI reverse proxy.
@@ -121,11 +155,11 @@ type ProxyEndpointsSpec struct {
 	// Kite enables the Kite plugin endpoint.
 	// When enabled, requests to /api/k8s/plugins/kite/ are proxied to the Kite backend.
 	// +optional
-	Kite *EndpointSpec `json:"kite,omitempty"`
+	Kite *KiteEndpointSpec `json:"kite,omitempty"`
 	// KubeArchive enables the KubeArchive plugin endpoint.
 	// When enabled, requests to /api/k8s/plugins/kubearchive/ are proxied to the KubeArchive backend.
 	// +optional
-	KubeArchive *EndpointSpec `json:"kubearchive,omitempty"`
+	KubeArchive *KubeArchiveEndpointSpec `json:"kubearchive,omitempty"`
 	// Watson enables the Watson chatbot endpoint.
 	// When enabled, requests to /api/chatbot/ are proxied to the IBM Watson Assistant API.
 	// +optional
@@ -139,8 +173,49 @@ type EndpointSpec struct {
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 	// Hostname overrides the default backend service address.
+	// It must be a DNS name. An absolute name may end with a dot.
+	// Kite may include a numeric port, for example
+	// "kite.example.svc.cluster.local:8443", because its template does not
+	// append one. KubeArchive's template appends :8081, so that hostname is
+	// the host only, for example "archive.example.svc.cluster.local".
+	// Empty uses the default address for that endpoint.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
+}
+
+// KiteEndpointSpec configures the Kite proxy endpoint and its CA trust.
+type KiteEndpointSpec struct {
+	EndpointSpec `json:",inline"`
+	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+	// The operator synchronizes changes and rolls out the proxy when the CA changes.
+	// When omitted, the proxy uses its existing platform CA behavior.
+	// +optional
+	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
+}
+
+// KubeArchiveEndpointSpec configures the KubeArchive proxy endpoint and its CA trust.
+type KubeArchiveEndpointSpec struct {
+	EndpointSpec `json:",inline"`
+	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
+	// The operator synchronizes changes and rolls out the proxy when the CA changes.
+	// When omitted, the proxy uses its existing platform CA behavior.
+	// +optional
+	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
+}
+
+// CABundleSecretReference identifies a Secret key containing public CA certificates.
+// Only the selected key is copied; private keys must not be included in the bundle.
+type CABundleSecretReference struct {
+	// Namespace is the namespace containing the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Namespace string `json:"namespace"`
+	// Name is the name of the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// Key identifies the PEM-encoded CA certificate bundle in the source Secret.
+	// +kubebuilder:validation:MinLength=1
+	Key string `json:"key"`
 }
 
 // WatsonEndpointSpec configures the Watson chatbot endpoint.
@@ -150,8 +225,11 @@ type WatsonEndpointSpec struct {
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 	// Hostname overrides the Watson API host.
-	// Defaults to api.us-east.assistant.watson.cloud.ibm.com.
+	// It must be a DNS name with an optional numeric port. An absolute name
+	// may end with a dot.
+	// Defaults to api.us-east.assistant.watson.cloud.ibm.com when empty.
 	// +optional
+	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
 	Hostname string `json:"hostname,omitempty"`
 	// SecretName is the name of the Secret containing the Watson API key.
 	// The Secret must have a key named API_KEY with the pre-encoded Basic auth

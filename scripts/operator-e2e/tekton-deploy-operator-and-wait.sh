@@ -28,11 +28,12 @@ cleanup() {
 trap cleanup EXIT
 
 OPERATOR_LOG=/mnt/e2e-shared/operator-manager.log
-echo "Out-of-cluster operator: make install, install-user-rbac, build (foreground)..."
+echo "Out-of-cluster operator: make install, install-user-rbac, install-release-rbac, build (foreground)..."
 (
   cd "${REPO_ROOT}/operator"
   make install
   make install-user-rbac
+  make install-release-rbac
   VERSION="$(git rev-parse HEAD)" make build
 )
 echo "Starting bin/manager (logs: ${OPERATOR_LOG})..."
@@ -51,3 +52,6 @@ if ! kubectl wait --for=condition=Ready konflux konflux --timeout="${E2E_KONFLUX
   exit 1
 fi
 echo "✓ Konflux is ready (out-of-cluster operator)"
+
+# Kind: Results TLS from konflux-issuer (SKIP_CLUSTER_ISSUER during deps).
+bash "${REPO_ROOT}/scripts/ensure-tekton-results-tls.sh" "${REPO_ROOT}"

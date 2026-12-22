@@ -1,4 +1,4 @@
-# Kind on AWS (tekton-integration-catalog) -> clone inside deploy/e2e Tasks -> operator E2E
+# Kind on IBM VSI (tekton-integration-catalog) -> clone inside deploy/e2e Tasks -> operator E2E
 # (overrides optional) -> deprovision.
 #
 # The deploy Task builds and runs bin/manager in-process
@@ -30,7 +30,7 @@ metadata:
   name: operator-e2e-pipeline
 spec:
   description: >-
-    Provision Kind (AWS), clone konflux-ci inside Tasks, deploy Konflux to Ready (skip in-cluster Kind),
+    Provision Kind on IBM VSI, clone konflux-ci inside Tasks, deploy Konflux to Ready (skip in-cluster Kind),
     run e2e integration + conformance in a separate Task, then deprovision.
   params:
     - name: SNAPSHOT
@@ -96,21 +96,25 @@ spec:
     - name: oci-container-repo
       type: string
       description: >-
-        OCI registry/repo prefix for kind-aws provision/deprovision artifacts (logs/state); no tag
+        OCI registry/repo prefix for kind-ibm provision/deprovision artifacts (logs/state); no tag
         suffix (PipelineRun name is appended). Must be set by the PipelineRun.
     - name: oci-container-repo-credentials-secret
       type: string
       description: >-
         Name of a Secret in the PipelineRun namespace with registry credentials for the
-        oci-container-repo prefix (kind-aws oci-credentials for artifact push/pull). Must be set by the PipelineRun.
-    - name: aws-credentials-secret
+        oci-container-repo prefix (kind-ibm oci-credentials for artifact push/pull). Must be set by the PipelineRun.
+    - name: ibmcloud-credentials-secret
       type: string
-      description: AWS credentials secret name for kind-aws-provision
-      default: konflux-mapt-us-east-1
-    - name: deprovision-aws-credentials-secret
+      description: IBM Cloud API and COS HMAC credentials Secret name.
+      default: ibmcloud-mapt-credentials
+    - name: region
       type: string
-      description: AWS secret for kind-aws-deprovision (often same as provision; override if your catalog differs)
-      default: konflux-mapt-us-east-1
+      description: IBM Cloud region in which to provision the VSI.
+      default: us-south
+    - name: zone
+      type: string
+      description: IBM Cloud zone in which to provision the VSI.
+      default: us-south-2
     - name: release-ta-oci-storage
       type: string
       description: Optional OCI ref for conformance trusted-artifacts
@@ -134,16 +138,44 @@ spec:
         the pre-built image as a Kubernetes pod with credentials injected, instead of
         compiling from source.
       default: ""
+    - name: release-pipeline-timeout
+      type: string
+      description: >-
+        Per-attempt wait for the managed release PipelineRun in conformance
+        (E2E_RELEASE_PIPELINE_TIMEOUT). Default is higher than local/GHA (15m) for Kind on IBM.
+      default: "30m"
+    - name: conformance-test-timeout
+      type: string
+      description: >-
+        Conformance suite wall-clock ceiling (E2E_CONFORMANCE_TEST_TIMEOUT / go test -timeout).
+        Default is higher than local/GHA (45m) so it covers the longer release wait on Kind.
+      default: "75m"
     - name: catalog-url
       type: string
       default: https://github.com/konflux-ci/tekton-integration-catalog.git
     - name: catalog-revision
       type: string
       description: >-
-        Pinned commit of tekton-integration-catalog for kind-aws and other catalog tasks (bump when upgrading tasks).
+        Pinned commit of tekton-integration-catalog for kind-ibm and other catalog tasks (bump when upgrading tasks).
       # renovate: datasource=git-refs depName=https://github.com/konflux-ci/tekton-integration-catalog
-      default: 24ed4b2be4ff378d2d688b7bc380e47ef99a3eba
+      default: f5ddf2fd00eb481f5cbb81855419af633df92c78
   tasks:
+    # IBM VSI instance names are limited to 40 characters. PipelineRun names are
+    # too long and PR numbers can collide across repositories, so derive a short
+    # run-unique ID from the PipelineRun UID and reuse it for provision/deprovision.
+    - name: generate-cluster-id
+      taskSpec:
+        results:
+          - name: cluster-id
+            description: Short globally unique IBM-safe cluster identifier.
+        steps:
+          - name: hash-pipeline-run-uid
+            image: registry.access.redhat.com/ubi10/go-toolset@sha256:91eacae433d01c621797f6c07beb86a9ccb4952cf4d839e6c55c71ba2bf2c34e
+            script: |
+              #!/usr/bin/env bash
+              set -o errexit -o nounset -o pipefail
+              suffix="$(printf '%s' '$(context.pipelineRun.uid)' | sha256sum | cut -c1-16)"
+              printf 'ibm-%s' "${suffix}" > "$(results.cluster-id.path)"
     - name: test-metadata
       when:
         - input: $(params.SNAPSHOT)
@@ -162,6 +194,8 @@ spec:
         - name: SNAPSHOT
           value: $(params.SNAPSHOT)
     - name: provision-kind-cluster
+      runAfter:
+        - generate-cluster-id
       taskRef:
         resolver: git
         params:
@@ -170,16 +204,20 @@ spec:
           - name: revision
             value: $(params.catalog-revision)
           - name: pathInRepo
-            value: tasks/mapt-oci/kind-aws-spot/provision/0.2/kind-aws-provision.yaml
+            value: tasks/mapt-oci/kind-ibm-provision/0.3/kind-ibm-provision.yaml
       params:
-        - name: secret-aws-credentials
-          value: $(params.aws-credentials-secret)
+        - name: secret-ibmcloud-credentials
+          value: $(params.ibmcloud-credentials-secret)
+        - name: catalog-url
+          value: $(params.catalog-url)
+        - name: catalog-revision
+          value: $(params.catalog-revision)
         - name: cluster-access-secret-name
           value: kfg-$(context.pipelineRun.name)
         - name: id
-          value: $(context.pipelineRun.name)
+          value: $(tasks.generate-cluster-id.results.cluster-id)
         - name: tags
-          value: owner=konflux-ci,project=konflux-ci,created-by=operator-e2e-pipeline
+          value: owner=konflux-ci,project=konflux-ci,created-by=operator-e2e-pipeline,component=konflux-operator
         - name: debug
           value: "false"
         - name: ownerKind
@@ -193,16 +231,56 @@ spec:
         - name: oci-credentials
           value: $(params.oci-container-repo-credentials-secret)
         - name: extra-port-mappings
-          value: >-
-            '[{\"containerPort\":30012,\"hostPort\":8180,\"protocol\":\"TCP\"}]'
-        - name: cpus
-          value: "16"
-        - name: memory
-          value: "32"
-        - name: spot
-          value: "false"
+          value: '[{"containerPort":30012,"hostPort":8180,"protocol":"TCP"}]'
+        - name: region
+          value: $(params.region)
+        - name: zone
+          value: $(params.zone)
+        - name: backed-url
+          value: s3://konflux-mapt-state/mapt/kind/$(tasks.generate-cluster-id.results.cluster-id)
+        - name: compute-sizes
+          value: cxf-24x48
+        # Override catalog default v1.34. mapt v0.14.5 maps v1.37 → Kind 0.33
+        # (same as GHA); K8s ≥1.36 enables MutatingAdmissionPolicy for Tekton
+        # TaskRun request shrinking in deploy-deps.sh.
+        - name: version
+          value: v1.37
         - name: harden-control-plane
           value: "true"
+        - name: apiserver-cpu
+          value: "1500m"
+        - name: apiserver-memory
+          value: "3Gi"
+        - name: apiserver-max-inflight
+          value: "400"
+        - name: apiserver-max-mutating-inflight
+          value: "200"
+        - name: controller-manager-cpu
+          value: "1000m"
+        - name: controller-manager-memory
+          value: "2Gi"
+        - name: scheduler-cpu
+          value: "500m"
+        - name: scheduler-memory
+          value: "1Gi"
+        - name: etcd-cpu
+          value: "2000m"
+        - name: etcd-memory
+          value: "4Gi"
+        - name: containerd-memory-min
+          value: "4G"
+        - name: containerd-gomaxprocs
+          value: "6"
+        - name: containerd-gomemlimit
+          value: "8GiB"
+        - name: containerd-max-concurrent-downloads
+          value: "30"
+        - name: max-pods
+          value: "250"
+        - name: max-parallel-image-pulls
+          value: "10"
+        - name: coredns-replicas
+          value: "2"
     - name: deploy-konflux-pac
       runAfter:
         - provision-kind-cluster
@@ -315,6 +393,10 @@ spec:
           value: $(params.conformance-go-test-extra-args)
         - name: conformance-image
           value: $(params.conformance-image)
+        - name: release-pipeline-timeout
+          value: $(params.release-pipeline-timeout)
+        - name: conformance-test-timeout
+          value: $(params.conformance-test-timeout)
     - name: konflux-e2e-tests-its
       runAfter:
         - deploy-konflux-its
@@ -348,6 +430,10 @@ spec:
           value: $(params.conformance-go-test-extra-args)
         - name: conformance-image
           value: $(params.conformance-image)
+        - name: release-pipeline-timeout
+          value: $(params.release-pipeline-timeout)
+        - name: conformance-test-timeout
+          value: $(params.conformance-test-timeout)
   finally:
     - name: deprovision-kind-cluster
       taskRef:
@@ -358,12 +444,20 @@ spec:
           - name: revision
             value: $(params.catalog-revision)
           - name: pathInRepo
-            value: tasks/mapt-oci/kind-aws-spot/deprovision/0.1/kind-aws-deprovision.yaml
+            value: tasks/mapt-oci/kind-ibm-deprovision/0.1/kind-ibm-deprovision.yaml
       params:
-        - name: secret-aws-credentials
-          value: $(params.deprovision-aws-credentials-secret)
+        - name: secret-ibmcloud-credentials
+          value: $(params.ibmcloud-credentials-secret)
+        - name: catalog-url
+          value: $(params.catalog-url)
+        - name: catalog-revision
+          value: $(params.catalog-revision)
         - name: id
-          value: $(context.pipelineRun.name)
+          value: $(tasks.generate-cluster-id.results.cluster-id)
+        - name: region
+          value: $(params.region)
+        - name: backed-url
+          value: s3://konflux-mapt-state/mapt/kind/$(tasks.generate-cluster-id.results.cluster-id)
         - name: cluster-access-secret
           value: kfg-$(context.pipelineRun.name)
         - name: oci-container

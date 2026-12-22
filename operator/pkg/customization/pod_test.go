@@ -240,6 +240,16 @@ func TestWithAnnotations(t *testing.T) {
 		g.Expect(p.annotations).To(gomega.HaveKeyWithValue("key2", "val2"))
 	})
 
+	t.Run("merges annotations when already initialized", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		p := NewPodOverlay(
+			WithAnnotations(map[string]string{"key1": "val1"}),
+			WithAnnotations(map[string]string{"key2": "val2"}),
+		)
+		g.Expect(p.annotations).To(gomega.HaveKeyWithValue("key1", "val1"))
+		g.Expect(p.annotations).To(gomega.HaveKeyWithValue("key2", "val2"))
+	})
+
 	t.Run("empty annotations is no-op", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		p := NewPodOverlay(WithAnnotations(nil))
@@ -304,6 +314,20 @@ func TestApplyToPodTemplateSpec(t *testing.T) {
 
 		g.Expect(template.Annotations).To(gomega.HaveKeyWithValue("example.com/hash", "abc123"))
 		g.Expect(template.Annotations).To(gomega.HaveKeyWithValue("example.com/existing", "existing-val"))
+		g.Expect(template.Annotations).NotTo(gomega.HaveKey("example.com/clear"))
+	})
+
+	t.Run("initializes annotations map when template annotations are nil", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		p := NewPodOverlay(
+			WithAnnotation("example.com/hash", "abc123"),
+			WithAnnotation("example.com/clear", ""),
+		)
+
+		template := &corev1.PodTemplateSpec{}
+		err := p.ApplyToPodTemplateSpec(template)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(template.Annotations).To(gomega.HaveKeyWithValue("example.com/hash", "abc123"))
 		g.Expect(template.Annotations).NotTo(gomega.HaveKey("example.com/clear"))
 	})
 

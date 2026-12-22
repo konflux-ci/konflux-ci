@@ -15,7 +15,6 @@ operator/go.sum
 .github/scripts/cancel-operator-e2e-on-verify-failure.sh
 .github/scripts/export-third-party-chart-env.sh
 operator/pkg/manifests/rebuild-upstream-manifests.sh
-.github/workflows/update-upstream-manifests.yaml
 .github/workflows/update-third-party-manifests.yaml
 .github/scripts/update-third-party-manifests.sh
 .github/workflows/renovate-manifest-companion.yaml

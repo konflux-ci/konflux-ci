@@ -18,7 +18,7 @@ package releaseservice
 
 import (
 	"context"
-
+	"slices"
 	"time"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -30,6 +30,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -83,8 +84,6 @@ type rsCRDInfo struct {
 }
 
 var rsManagedCRDs = []rsCRDInfo{
-	{"internalrequests.appstudio.redhat.com", "InternalRequest"},
-	{"internalservicesconfigs.appstudio.redhat.com", "InternalServicesConfig"},
 	{"releaseplanadmissions.appstudio.redhat.com", "ReleasePlanAdmission"},
 	{"releaseplans.appstudio.redhat.com", "ReleasePlan"},
 	{"releases.appstudio.redhat.com", "Release"},
@@ -99,10 +98,21 @@ func rsCRDEntries() []TableEntry {
 	return entries
 }
 
-func rsCRDEntriesNameOnly() []TableEntry {
-	entries := make([]TableEntry, len(rsManagedCRDs))
-	for i, c := range rsManagedCRDs {
-		entries[i] = Entry(c.kind, c.name)
+// rsCRDEntriesNameOnlyForServedDisable returns managed CRDs safe to use in the
+// "restores CRD spec when version is disabled" table. ReleaseServiceConfig is
+// omitted: the controller Owns it via an unstructured informer, so setting
+// served=false removes the API, the informer cannot sync, workers never start,
+// and the reconciler cannot restore the CRD (self-deadlock). That failure also
+// poisons later specs in the suite. RSC CRD drift uses a non-serving tamper in
+// "restores ReleaseServiceConfig CRD spec when shortNames are cleared"; RSC
+// object drift is covered by "restores ReleaseServiceConfig spec when modified".
+func rsCRDEntriesNameOnlyForServedDisable() []TableEntry {
+	entries := make([]TableEntry, 0, len(rsManagedCRDs))
+	for _, c := range rsManagedCRDs {
+		if c.kind == releaseServiceConfigKind {
+			continue
+		}
+		entries = append(entries, Entry(c.kind, c.name))
 	}
 	return entries
 }
@@ -1303,6 +1313,64 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
+		// ReleaseServiceConfig is Owns()'d via an unstructured informer, so the
+		// served=false CRD drift table skips it (self-deadlock). Tamper shortNames
+		// instead: same CRD watch → SSA restore path, without unserving the API.
+		It("restores ReleaseServiceConfig CRD spec when shortNames are cleared", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			crdNN := types.NamespacedName{Name: "releaseserviceconfigs.appstudio.redhat.com"}
+
+			By("waiting for CRD creation with expected shortNames")
+			var originalShortNames []string
+			Eventually(func(g Gomega) {
+				crd := &apiextensionsv1.CustomResourceDefinition{}
+				g.Expect(k8sClient.Get(ctx, crdNN, crd)).To(Succeed())
+				g.Expect(crd.Spec.Names.ShortNames).NotTo(BeEmpty())
+				originalShortNames = append([]string(nil), crd.Spec.Names.ShortNames...)
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			// If restore fails or the suite is interrupted, put shortNames back so
+			// later specs are not poisoned by a tampered shared CRD.
+			DeferCleanup(func(ctx context.Context) {
+				Eventually(func(g Gomega) {
+					crd := &apiextensionsv1.CustomResourceDefinition{}
+					err := k8sClient.Get(ctx, crdNN, crd)
+					if errors.IsNotFound(err) {
+						return
+					}
+					g.Expect(err).NotTo(HaveOccurred())
+					if slices.Equal(crd.Spec.Names.ShortNames, originalShortNames) {
+						return
+					}
+					crd.Spec.Names.ShortNames = append([]string(nil), originalShortNames...)
+					g.Expect(k8sClient.Update(ctx, crd)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			})
+
+			By("clearing the CRD shortNames")
+			var afterTamperRV string
+			Eventually(func(g Gomega) {
+				crd := &apiextensionsv1.CustomResourceDefinition{}
+				g.Expect(k8sClient.Get(ctx, crdNN, crd)).To(Succeed())
+				crd.Spec.Names.ShortNames = nil
+				g.Expect(k8sClient.Update(ctx, crd)).To(Succeed())
+				afterTamperRV = crd.ResourceVersion
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying SSA restores shortNames")
+			Eventually(func(g Gomega) {
+				crd := &apiextensionsv1.CustomResourceDefinition{}
+				g.Expect(k8sClient.Get(ctx, crdNN, crd)).To(Succeed())
+				g.Expect(crd.ResourceVersion).NotTo(Equal(afterTamperRV), "controller has not reconciled yet")
+				g.Expect(crd.Spec.Names.ShortNames).To(Equal(originalShortNames))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
 		DescribeTable("restores CRD spec when version is disabled",
 			func(ctx context.Context, crdName string) {
 				cr := &konfluxv1alpha1.KonfluxReleaseService{
@@ -1312,6 +1380,24 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 				DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
 
 				crdNN := types.NamespacedName{Name: crdName}
+
+				// If restore fails or the suite is interrupted, re-enable serving so
+				// later specs are not poisoned by an unserved managed CRD.
+				DeferCleanup(func(ctx context.Context) {
+					Eventually(func(g Gomega) {
+						crd := &apiextensionsv1.CustomResourceDefinition{}
+						err := k8sClient.Get(ctx, crdNN, crd)
+						if errors.IsNotFound(err) {
+							return
+						}
+						g.Expect(err).NotTo(HaveOccurred())
+						if len(crd.Spec.Versions) == 0 || crd.Spec.Versions[0].Served {
+							return
+						}
+						crd.Spec.Versions[0].Served = true
+						g.Expect(k8sClient.Update(ctx, crd)).To(Succeed())
+					}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+				})
 
 				By("waiting for CRD creation with served=true")
 				Eventually(func(g Gomega) {
@@ -1339,8 +1425,194 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 					g.Expect(crd.Spec.Versions[0].Served).To(BeTrue())
 				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 			},
-			rsCRDEntriesNameOnly(),
+			rsCRDEntriesNameOnlyForServedDisable(),
 		)
+	})
+
+	Context("Customization propagation", func() {
+		It("writes retryablePipelines onto ReleaseServiceConfig when set on the CR", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxReleaseServiceSpec{
+					KonfluxReleaseServiceConfigSpec: konfluxv1alpha1.KonfluxReleaseServiceConfigSpec{
+						RetryablePipelines: []konfluxv1alpha1.RetryablePipeline{
+							{
+								URL:        "https://github.com/konflux-ci/release-service-catalog.git",
+								Revision:   ".*",
+								PathInRepo: "pipelines/managed/fbc-release/fbc-release.yaml",
+								RetryPolicy: konfluxv1alpha1.RetryPolicy{
+									MaxRetries: 1,
+									DisableOn: &konfluxv1alpha1.RetryDisableOn{
+										Tags: []string{`.*\{\{\s*incrementer\s*\}\}.*`},
+									},
+									Mitigations: &konfluxv1alpha1.RetryMitigations{
+										OOMKill: &konfluxv1alpha1.OOMKillMitigation{
+											Multiplier: "2",
+											MaxComputeResources: &konfluxv1alpha1.ComputeResources{
+												Limits: corev1.ResourceList{
+													corev1.ResourceMemory: resource.MustParse("8Gi"),
+												},
+												Requests: corev1.ResourceList{
+													corev1.ResourceMemory: resource.MustParse("8Gi"),
+												},
+											},
+										},
+										Timeout: &konfluxv1alpha1.TimeoutMitigation{
+											Pipeline: &konfluxv1alpha1.TimeoutAdjustment{
+												Increment:  "30m",
+												MaxTimeout: "12h",
+											},
+											Task: &konfluxv1alpha1.TimeoutAdjustment{
+												Increment:  "15m",
+												MaxTimeout: "7h",
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+
+			rscNN := types.NamespacedName{
+				Name:      releaseServiceConfigName,
+				Namespace: releaseServiceNamespace,
+			}
+
+			Eventually(func(g Gomega) {
+				rsc := newReleaseServiceConfig()
+				g.Expect(k8sClient.Get(ctx, rscNN, rsc)).To(Succeed())
+				spec, ok := rsc.Object["spec"].(map[string]interface{})
+				g.Expect(ok).To(BeTrue())
+				pipelines, ok := spec["retryablePipelines"].([]interface{})
+				g.Expect(ok).To(BeTrue(), "retryablePipelines must be present")
+				g.Expect(pipelines).To(HaveLen(1))
+
+				first, _ := pipelines[0].(map[string]interface{})
+				g.Expect(first["url"]).To(Equal("https://github.com/konflux-ci/release-service-catalog.git"))
+				g.Expect(first["pathInRepo"]).To(Equal("pipelines/managed/fbc-release/fbc-release.yaml"))
+
+				policy, _ := first["retryPolicy"].(map[string]interface{})
+				g.Expect(policy["maxRetries"]).To(BeNumerically("==", 1))
+
+				disableOn, _ := policy["disableOn"].(map[string]interface{})
+				tags, _ := disableOn["tags"].([]interface{})
+				g.Expect(tags).To(HaveLen(1))
+
+				mitigations, _ := policy["mitigations"].(map[string]interface{})
+				oomKill, _ := mitigations["oomKill"].(map[string]interface{})
+				g.Expect(oomKill["multiplier"]).To(Equal("2"))
+
+				maxResources, _ := oomKill["maxComputeResources"].(map[string]interface{})
+				limits, _ := maxResources["limits"].(map[string]interface{})
+				g.Expect(limits["memory"]).To(Equal("8Gi"))
+				requests, _ := maxResources["requests"].(map[string]interface{})
+				g.Expect(requests["memory"]).To(Equal("8Gi"))
+
+				timeout, _ := mitigations["timeout"].(map[string]interface{})
+				pipelineTimeout, _ := timeout["pipeline"].(map[string]interface{})
+				g.Expect(pipelineTimeout["increment"]).To(Equal("30m"))
+				g.Expect(pipelineTimeout["maxTimeout"]).To(Equal("12h"))
+				taskTimeout, _ := timeout["task"].(map[string]interface{})
+				g.Expect(taskTimeout["increment"]).To(Equal("15m"))
+				g.Expect(taskTimeout["maxTimeout"]).To(Equal("7h"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("writes EmptyDirOverrides onto ReleaseServiceConfig when set on the CR", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxReleaseServiceSpec{
+					KonfluxReleaseServiceConfigSpec: konfluxv1alpha1.KonfluxReleaseServiceConfigSpec{
+						EmptyDirOverrides: []konfluxv1alpha1.EmptyDirOverride{
+							{
+								URL:        ".*",
+								Revision:   "main",
+								PathInRepo: "pipelines/managed/fbc-release/fbc-release.yaml",
+							},
+							{
+								URL:        "https://github.com/example/repo",
+								Revision:   ".*",
+								PathInRepo: "pipelines/test.yaml",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+
+			rscNN := types.NamespacedName{
+				Name:      releaseServiceConfigName,
+				Namespace: releaseServiceNamespace,
+			}
+
+			Eventually(func(g Gomega) {
+				rsc := newReleaseServiceConfig()
+				g.Expect(k8sClient.Get(ctx, rscNN, rsc)).To(Succeed())
+				spec, ok := rsc.Object["spec"].(map[string]interface{})
+				g.Expect(ok).To(BeTrue())
+				overrides, ok := spec["EmptyDirOverrides"].([]interface{})
+				g.Expect(ok).To(BeTrue(), "EmptyDirOverrides must be present")
+				g.Expect(overrides).To(HaveLen(2))
+
+				first, _ := overrides[0].(map[string]interface{})
+				g.Expect(first["url"]).To(Equal(".*"))
+				g.Expect(first["revision"]).To(Equal("main"))
+				g.Expect(first["pathInRepo"]).To(Equal("pipelines/managed/fbc-release/fbc-release.yaml"))
+
+				second, _ := overrides[1].(map[string]interface{})
+				g.Expect(second["url"]).To(Equal("https://github.com/example/repo"))
+				g.Expect(second["revision"]).To(Equal(".*"))
+				g.Expect(second["pathInRepo"]).To(Equal("pipelines/test.yaml"))
+				g.Expect(spec).NotTo(HaveKey("retryablePipelines"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("omits EmptyDirOverrides from ReleaseServiceConfig when not set", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+
+			rscNN := types.NamespacedName{
+				Name:      releaseServiceConfigName,
+				Namespace: releaseServiceNamespace,
+			}
+
+			Eventually(func(g Gomega) {
+				rsc := newReleaseServiceConfig()
+				g.Expect(k8sClient.Get(ctx, rscNN, rsc)).To(Succeed())
+				spec, ok := rsc.Object["spec"].(map[string]interface{})
+				g.Expect(ok).To(BeTrue())
+				g.Expect(spec).NotTo(HaveKey("EmptyDirOverrides"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("omits retryablePipelines from ReleaseServiceConfig when not set", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+
+			rscNN := types.NamespacedName{
+				Name:      releaseServiceConfigName,
+				Namespace: releaseServiceNamespace,
+			}
+
+			Eventually(func(g Gomega) {
+				rsc := newReleaseServiceConfig()
+				g.Expect(k8sClient.Get(ctx, rscNN, rsc)).To(Succeed())
+				spec, ok := rsc.Object["spec"].(map[string]interface{})
+				g.Expect(ok).To(BeTrue())
+				g.Expect(spec).NotTo(HaveKey("retryablePipelines"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
 	})
 
 	Context("Component metrics gating via Reconcile", Serial, func() {
@@ -1371,11 +1643,11 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			}
 		}
 
-		getServiceMonitor := func(ctx context.Context) (*unstructured.Unstructured, error) {
+		getServiceMonitor := func(ctx context.Context) error {
 			sm := &unstructured.Unstructured{}
 			sm.SetGroupVersionKind(serviceMonitorGVK)
 			err := k8sClient.Get(ctx, serviceMonitorNN, sm)
-			return sm, err
+			return err
 		}
 
 		BeforeEach(func(ctx context.Context) {
@@ -1404,7 +1676,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			testutil.DeferCleanupParentAndChildren(k8sClient, releaseService, metricsScrapeChildren()...)
 
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(err).NotTo(HaveOccurred())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -1454,7 +1726,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			// Wait for orphan cleanup from the disabled reconcile (and any stale
 			// enabled reconcile racing the CR recreate) before Consistently.
 			Eventually(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
@@ -1465,7 +1737,7 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			Consistently(func(g Gomega) {
-				_, err := getServiceMonitor(ctx)
+				err := getServiceMonitor(ctx)
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 

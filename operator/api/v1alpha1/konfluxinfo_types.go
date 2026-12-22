@@ -35,9 +35,13 @@ type KonfluxInfoSpec struct {
 	PublicInfo *PublicInfo `json:"publicInfo,omitempty"`
 
 	// Banner defines the configuration for the banner-content.yaml ConfigMap.
-	// If not specified, an empty banner array will be used.
 	// +optional
 	Banner *Banner `json:"banner,omitempty"`
+
+	// BannerOverride defines a runtime banner rendered before the configured banners.
+	// If not specified, only the configured banners are rendered.
+	// +optional
+	BannerOverride *BannerItem `json:"bannerOverride,omitempty"`
 
 	// ClusterConfig defines cluster-wide key-value configuration.
 	// The key-value pairs will be stored in a ConfigMap named "cluster-config"
@@ -73,6 +77,10 @@ type PublicInfo struct {
 	// StatusPageUrl is the URL to the status page
 	// +optional
 	StatusPageUrl string `json:"statusPageUrl,omitempty"`
+
+	// HelpPortalUrl is the URL to the help portal shown in the UI.
+	// +optional
+	HelpPortalUrl string `json:"helpPortalUrl,omitempty"`
 
 	// RBAC contains RBAC role definitions
 	// +optional
@@ -157,7 +165,15 @@ type RBACRole struct {
 	DisplayName string `json:"displayName,omitempty"`
 }
 
+// The rules below match the banner validation in konflux-ui, which skips
+// banners that fail it. konflux-ui only requires the times when the first set
+// field of year, month, dayOfWeek and dayOfMonth is non-zero, so a Sunday
+// (dayOfWeek 0) banner does not need them. An empty time is omitted from the
+// banner ConfigMap, so it counts as unset.
+
 // BannerItem contains individual banner configuration
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month) || (has(self.dayOfWeek) ? self.dayOfWeek != 0 : has(self.dayOfMonth))) || (has(self.startTime) && size(self.startTime) > 0 && has(self.endTime) && size(self.endTime) > 0)",message="startTime and endTime are required when year, month, dayOfWeek or dayOfMonth is set"
+// +kubebuilder:validation:XValidation:rule="!(has(self.year) || has(self.month)) || has(self.dayOfMonth)",message="dayOfMonth is required when year or month is set"
 type BannerItem struct {
 	// Summary is the banner text (5-500 chars, supports Markdown)
 	// +kubebuilder:validation:MinLength=5
@@ -169,10 +185,12 @@ type BannerItem struct {
 	Type string `json:"type"`
 
 	// StartTime is the start time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	StartTime string `json:"startTime,omitempty"`
 
 	// EndTime is the end time in HH:mm format (required if date fields are set)
+	// +kubebuilder:validation:Pattern=`^(([01][0-9]|2[0-3]):[0-5][0-9])?$`
 	// +optional
 	EndTime string `json:"endTime,omitempty"`
 
@@ -181,6 +199,8 @@ type BannerItem struct {
 	TimeZone string `json:"timeZone,omitempty"`
 
 	// Year is the year for one-time banners
+	// +kubebuilder:validation:Minimum=1970
+	// +kubebuilder:validation:Maximum=9999
 	// +optional
 	Year *int `json:"year,omitempty"`
 
@@ -349,22 +369,46 @@ type ClusterConfigData struct {
 	// +optional
 	// +kubebuilder:validation:XValidation:rule="!self.contains('@')",message="URL must not contain credentials (userinfo). Use a Secret for proxy authentication."
 	PackageRegistryProxyCargoURL string `json:"packageRegistryProxyCargoUrl,omitempty"`
+
+	// EnableCBOMGenerationTask enables the task which generates a CBOM in build pipelines.
+	// When true, the "enable-cbom-generation-task" key is set to "true" in the cluster-config ConfigMap.
+	// When false, the key is set to "false". When nil (omitted), the key is absent.
+	// +optional
+	EnableCBOMGenerationTask *bool `json:"enableCBOMGenerationTask,omitempty"`
+
+	// AdditionalCBOMGenerationRulesImage is the image used by the CBOM generation task
+	// for loading additional rules.
+	// Written as "additional-cbom-generation-rules-image" in the cluster-config ConfigMap.
+	// +optional
+	AdditionalCBOMGenerationRulesImage string `json:"additionalCBOMGenerationRulesImage,omitempty"`
+
+	// KFPGitURL is the Git repository URL for Known False Positives.
+	// Written as "kfp-git-url" in the cluster-config ConfigMap.
+	// When empty or omitted, the key is absent from the ConfigMap.
+	// Do not embed credentials in this URL — the ConfigMap is readable by all authenticated users.
+	// Query parameters and fragments are not allowed because they can contain credentials.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!self.contains('@') && !self.contains('?') && !self.contains('#')",message="URL must not contain credentials (userinfo), query parameters, or fragments."
+	KFPGitURL string `json:"kfpGitUrl,omitempty"`
 }
 
-// ConfigMap key constants for cluster-config proxy fields.
+// ConfigMap key constants for cluster-config fields.
 // These are the kebab-case keys written to the ConfigMap, mapped from camelCase CRD fields.
 const (
-	ClusterConfigKeyAllowCacheProxy                = "allow-cache-proxy"
-	ClusterConfigKeyHTTPProxy                      = "http-proxy"
-	ClusterConfigKeyNoProxy                        = "no-proxy"
-	ClusterConfigKeyAllowPackageRegistryProxy      = "allow-package-registry-proxy"
-	ClusterConfigKeyPackageRegistryProxyNpmURL     = "package-registry-proxy-npm-url"
-	ClusterConfigKeyPackageRegistryProxyYarnURL    = "package-registry-proxy-yarn-url"
-	ClusterConfigKeyPackageRegistryProxyGomodURL   = "package-registry-proxy-gomod-url"
-	ClusterConfigKeyPackageRegistryProxyPipURL     = "package-registry-proxy-pip-url"
-	ClusterConfigKeyPackageRegistryProxyPnpmURL    = "package-registry-proxy-pnpm-url"
-	ClusterConfigKeyPackageRegistryProxyBundlerURL = "package-registry-proxy-bundler-url"
-	ClusterConfigKeyPackageRegistryProxyCargoURL   = "package-registry-proxy-cargo-url"
+	ClusterConfigKeyAllowCacheProxy                    = "allow-cache-proxy"
+	ClusterConfigKeyHTTPProxy                          = "http-proxy"
+	ClusterConfigKeyNoProxy                            = "no-proxy"
+	ClusterConfigKeyAllowPackageRegistryProxy          = "allow-package-registry-proxy"
+	ClusterConfigKeyPackageRegistryProxyNpmURL         = "package-registry-proxy-npm-url"
+	ClusterConfigKeyPackageRegistryProxyYarnURL        = "package-registry-proxy-yarn-url"
+	ClusterConfigKeyPackageRegistryProxyGomodURL       = "package-registry-proxy-gomod-url"
+	ClusterConfigKeyPackageRegistryProxyPipURL         = "package-registry-proxy-pip-url"
+	ClusterConfigKeyPackageRegistryProxyPnpmURL        = "package-registry-proxy-pnpm-url"
+	ClusterConfigKeyPackageRegistryProxyBundlerURL     = "package-registry-proxy-bundler-url"
+	ClusterConfigKeyPackageRegistryProxyCargoURL       = "package-registry-proxy-cargo-url"
+	ClusterConfigKeyEnableCBOMGenerationTask           = "enable-cbom-generation-task"
+	ClusterConfigKeyAdditionalCBOMGenerationRulesImage = "additional-cbom-generation-rules-image"
+	ClusterConfigKeyKFPGitURL                          = "kfp-git-url"
 )
 
 // All is an iterator that yields all non-empty key-value pairs from ClusterConfigData.
@@ -492,6 +536,21 @@ func (d ClusterConfigData) All(yield func(key, value string) bool) {
 	}
 	if d.PackageRegistryProxyCargoURL != "" {
 		if !yield(ClusterConfigKeyPackageRegistryProxyCargoURL, d.PackageRegistryProxyCargoURL) {
+			return
+		}
+	}
+	if d.EnableCBOMGenerationTask != nil {
+		if !yield(ClusterConfigKeyEnableCBOMGenerationTask, strconv.FormatBool(*d.EnableCBOMGenerationTask)) {
+			return
+		}
+	}
+	if d.AdditionalCBOMGenerationRulesImage != "" {
+		if !yield(ClusterConfigKeyAdditionalCBOMGenerationRulesImage, d.AdditionalCBOMGenerationRulesImage) {
+			return
+		}
+	}
+	if d.KFPGitURL != "" {
+		if !yield(ClusterConfigKeyKFPGitURL, d.KFPGitURL) {
 			return
 		}
 	}

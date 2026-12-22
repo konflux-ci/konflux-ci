@@ -161,7 +161,7 @@ spec:
           value: X-User
         - name: AUTH_GROUPS_HEADER
           value: X-Group
-        image: quay.io/konflux-ci/namespace-lister@sha256:95bdfa65d841c9bb2b1e497c9810f1adf7719d5c68471a2a6df82f4e2b35f8a5
+        image: quay.io/konflux-ci/namespace-lister@sha256:8bcf19dd06cdffff6735d96f2d6952c4244e4ea0434689f8083afcda1a0b6509
         livenessProbe:
           httpGet:
             path: /healthz
@@ -221,9 +221,11 @@ spec:
   dnsNames:
   - namespace-lister.namespace-lister.svc
   - namespace-lister.namespace-lister.svc.cluster.local
+  duration: 2160h
   issuerRef:
     kind: ClusterIssuer
     name: konflux-issuer
+  renewBefore: 720h
   secretName: namespace-lister-tls
 ---
 apiVersion: monitoring.coreos.com/v1

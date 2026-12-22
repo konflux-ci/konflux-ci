@@ -53,6 +53,13 @@ type KonfluxIntegrationServiceConfigSpec struct {
 	// +kubebuilder:validation:MinLength=2
 	FinallyTimeout string `json:"finallyTimeout,omitempty"`
 
+	// ConsoleName is the display name shown in PR status comments (e.g. "My Konflux").
+	// Maps to the CONSOLE_NAME env var on the controller-manager container.
+	// Takes precedence over any CONSOLE_NAME entry in integrationControllerManager.manager.env.
+	// When omitted, the upstream integration-service default applies.
+	// +optional
+	ConsoleName string `json:"consoleName,omitempty"`
+
 	// SnapshotGarbageCollector defines customizations for the snapshot GC CronJob container
 	// (resources, env vars).
 	// +optional
@@ -82,6 +89,23 @@ type KonfluxIntegrationServiceConfigSpec struct {
 	// +optional
 	// +kubebuilder:validation:Pattern=`^[0-9]+$`
 	MinSnapshotsToKeepPerComponent string `json:"minSnapshotsToKeepPerComponent,omitempty"`
+
+	// TrustedCA retargets the baked-in extra-file CA mount to a ConfigMap in
+	// the integration-service namespace. Additional CAs are added at
+	// /etc/ssl/certs/ca-custom-bundle.crt; the image trust store is not
+	// replaced.
+	//
+	// When omitted, the volume stays optional and points at ConfigMap
+	// trusted-ca / key ca-bundle.crt (platform-injected on OpenShift).
+	//
+	// When set, the volume uses spec.name and spec.key with optional: false
+	// so the pod will not start until the ConfigMap exists. The mount path
+	// is unchanged. spec.name may be trusted-ca. On OpenShift the operator
+	// does not create ConfigMap trusted-ca while this field is set; it
+	// deletes a leftover operator-owned trusted-ca so the name can be reused.
+	// Clearing the field restores the platform-injected ConfigMap.
+	// +optional
+	TrustedCA *TrustedCAConfigMap `json:"trustedCA,omitempty"`
 }
 
 // KonfluxIntegrationServiceSpec defines the desired state of KonfluxIntegrationService.

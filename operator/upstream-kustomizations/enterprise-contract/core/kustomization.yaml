@@ -1,7 +1,7 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - https://github.com/conforma/crds/config/crd?ref=6366064f873709f379670d7435d42b5c6e787296
+  - https://github.com/conforma/crds/config/crd?ref=c9cc5926265f1b1d7e66423dc359fabedc970548
   - ns.yaml
   - configmap-viewer-role.yaml
   - public-ecp-rbac.yaml
@@ -14,9 +14,9 @@ configMapGenerator:
   - name: ec-defaults
     namespace: enterprise-contract-service
     literals:
-      - verify_ec_task_bundle=quay.io/conforma/tekton-task:latest@sha256:a3146c72652985deb8f220b00796bc5f5e4106de1effc9625248acf9e23d501b
+      - verify_ec_task_bundle=quay.io/conforma/tekton-task:latest@sha256:f677c8f42d30a42b1123fd5e05d70803ad90420ca84235dac0ef082c20d3a2f7
       - verify_ec_task_git_url=https://github.com/conforma/cli.git
-      - verify_ec_task_git_revision=286f4573b1f0b4f3ed3b1b6bbccb3c184246baf5
+      - verify_ec_task_git_revision=76dace19a3400efa3f3a39e80d76d96a9dd75ed9
       - verify_ec_task_git_pathInRepo=tasks/verify-enterprise-contract/0.1/verify-enterprise-contract.yaml
       - verify_conforma_task_ta_git_pathInRepo=tasks/verify-conforma-konflux-ta/0.1/verify-conforma-konflux-ta.yaml
 

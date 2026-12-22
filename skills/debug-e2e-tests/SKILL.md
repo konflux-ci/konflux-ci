@@ -308,7 +308,7 @@ A Konflux microservice is broken. Identify which service from the logs, then map
 | Integration Service | `konflux-ci/integration-service` | `operator/upstream-kustomizations/integration/` |
 | Release Service | `konflux-ci/release-service` | `operator/upstream-kustomizations/release/` |
 | Image Controller | `konflux-ci/image-controller` | `operator/upstream-kustomizations/image-controller/` |
-| Application API (CRDs) | `redhat-appstudio/application-api` | `operator/upstream-kustomizations/application-api/` |
+| Application API (CRDs) | `konflux-ci/application-api` | `operator/upstream-kustomizations/application-api/` |
 | Enterprise Contract | `conforma/crds` | `operator/upstream-kustomizations/enterprise-contract/` |
 
 Check the pinned commit SHA in the kustomization to identify which upstream version is deployed, then inspect that repo for relevant issues or recent changes.
@@ -347,7 +347,7 @@ wrong image content, unexpected data in pipeline results, one arch passes
 while the other fails, or tests that break only when CI is busy.
 
 **Fix:** ensure every concurrent job uses unique external resource names. See
-`operator/hack/setup-release.sh` `--image-name-prefix` (`-I`) for an example.
+`operator/upstream-kustomizations/cli/setup-release.sh` `--image-name-prefix` (`-I`) for an example.
 
 ### Output Format
 

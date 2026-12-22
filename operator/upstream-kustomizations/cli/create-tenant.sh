@@ -15,7 +15,6 @@ Required arguments:
 Example:
   $(basename "$0") -n my-tenant -u user1@konflux.dev
 EOF
-    exit 1
 }
 
 # Parse arguments
@@ -31,23 +30,27 @@ while [[ $# -gt 0 ]]; do
             ;;
         -h|--help)
             usage
+            exit 0
             ;;
         *)
-            echo "Unknown option: $1"
-            usage
+            echo "Unknown option: $1" >&2
+            usage >&2
+            exit 1
             ;;
     esac
 done
 
 # Validate required arguments
-if [[ -z "${NAMESPACE}" ]]; then
-    echo "Error: Namespace is required"
-    usage
+if [[ -z "${NAMESPACE:-}" ]]; then
+    echo "Error: Namespace is required" >&2
+    usage >&2
+    exit 1
 fi
 
-if [[ -z "${ADMIN_USER}" ]]; then
-    echo "Error: Admin user is required"
-    usage
+if [[ -z "${ADMIN_USER:-}" ]]; then
+    echo "Error: Admin user is required" >&2
+    usage >&2
+    exit 1
 fi
 
 echo "🏗️  Creating Konflux tenant namespace: ${NAMESPACE}"
@@ -61,34 +64,6 @@ metadata:
   name: ${NAMESPACE}
   labels:
     konflux-ci.dev/type: tenant
-EOF
-
-# Create the konflux-integration-runner ServiceAccount
-echo "👤 Creating konflux-integration-runner ServiceAccount..."
-kubectl apply -f - <<EOF
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: konflux-integration-runner
-  namespace: ${NAMESPACE}
-EOF
-
-# Create RoleBinding for konflux-integration-runner ServiceAccount
-echo "🔗 Creating RoleBinding for konflux-integration-runner..."
-kubectl apply -f - <<EOF
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: konflux-integration-runner
-  namespace: ${NAMESPACE}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: konflux-integration-runner
-subjects:
-- kind: ServiceAccount
-  name: konflux-integration-runner
-  namespace: ${NAMESPACE}
 EOF
 
 # Create RoleBinding for admin user
@@ -113,6 +88,4 @@ echo "✅ Tenant namespace '${NAMESPACE}' created successfully!"
 echo ""
 echo "Resources created:"
 echo "  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type: tenant)"
-echo "  - ServiceAccount: konflux-integration-runner"
-echo "  - RoleBinding: konflux-integration-runner -> ClusterRole/konflux-integration-runner"
 echo "  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions"
