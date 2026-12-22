@@ -1,0 +1,50 @@
+# Konflux-owned copy of OpenShift's nonroot-v2 for release TaskRuns.
+# Do not mutate the platform nonroot-v2 SCC; own this object so we can
+# evolve it (and later expose seccomp via Konflux CR) without fighting upgrades.
+allowHostDirVolumePlugin: false
+allowHostIPC: false
+allowHostNetwork: false
+allowHostPID: false
+allowHostPorts: false
+allowPrivilegeEscalation: false
+allowPrivilegedContainer: false
+allowedCapabilities:
+- NET_BIND_SERVICE
+apiVersion: security.openshift.io/v1
+defaultAddCapabilities: null
+fsGroup:
+  type: RunAsAny
+groups: []
+kind: SecurityContextConstraints
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+    argocd.argoproj.io/sync-wave: "0"
+    kubernetes.io/description: >-
+      Konflux release pipelines SCC (based on OpenShift nonroot-v2).
+      Allows non-root UIDs and runtime/default seccomp for Tekton-injected
+      security contexts. Used by the release-pipeline ServiceAccount.
+  name: konflux-release-pipelines-scc
+priority: null
+readOnlyRootFilesystem: false
+requiredDropCapabilities:
+- ALL
+runAsUser:
+  type: MustRunAsNonRoot
+seLinuxContext:
+  type: MustRunAs
+seccompProfiles:
+- runtime/default
+supplementalGroups:
+  type: RunAsAny
+users: []
+volumes:
+- configMap
+- csi
+- downwardAPI
+- emptyDir
+- ephemeral
+- image
+- persistentVolumeClaim
+- projected
+- secret

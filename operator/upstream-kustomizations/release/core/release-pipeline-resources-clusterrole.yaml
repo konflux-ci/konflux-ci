@@ -51,3 +51,13 @@ rules:
   - get
   - list
   - watch
+# Release TaskRuns use konflux-release-pipelines-scc (nonroot-v2-based),
+# not the build SCC (appstudio-pipelines-scc).
+- apiGroups:
+  - security.openshift.io
+  resources:
+  - securitycontextconstraints
+  resourceNames:
+  - konflux-release-pipelines-scc
+  verbs:
+  - use

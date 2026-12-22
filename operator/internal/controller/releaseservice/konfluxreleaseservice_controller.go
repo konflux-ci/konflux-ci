@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
+	securityv1 "github.com/openshift/api/security/v1"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -47,6 +48,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	crdhandler "github.com/konflux-ci/konflux-ci/operator/internal/controller/handler"
 	"github.com/konflux-ci/konflux-ci/operator/internal/predicate"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/customization"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
@@ -100,6 +102,7 @@ type KonfluxReleaseServiceReconciler struct {
 	client.Client
 	Scheme       *runtime.Scheme
 	ObjectStore  *manifests.ObjectStore
+	ClusterInfo  *clusterinfo.Info
 	TokenCreator kubernetes.TokenCreator
 	// SecretReader loads metrics TLS Secrets; prefer mgr.GetAPIReader() to avoid stale cache.
 	SecretReader        client.Reader
@@ -128,6 +131,8 @@ type KonfluxReleaseServiceReconciler struct {
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations,resourceNames=release-service-mutating-webhook-configuration,verbs=get;patch;delete
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=validatingwebhookconfigurations,resourceNames=release-service-validating-webhook-configuration,verbs=get;patch;delete
 // +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations;validatingwebhookconfigurations,verbs=create;list;watch
+// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,resourceNames=konflux-release-pipelines-scc,verbs=get;patch;delete
+// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,verbs=create;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -267,6 +272,17 @@ func (r *KonfluxReleaseServiceReconciler) applyManifests(ctx context.Context, tc
 			}
 		}
 
+		// Skip OpenShift SecurityContextConstraints when not running on OpenShift
+		if _, isSCC := obj.(*securityv1.SecurityContextConstraints); isSCC {
+			if r.ClusterInfo == nil || !r.ClusterInfo.IsOpenShift() {
+				log.V(1).Info("Skipping OpenShift-specific resource: not running on OpenShift",
+					"kind", "SecurityContextConstraints",
+					"name", obj.GetName(),
+				)
+				continue
+			}
+		}
+
 		if err := common.ApplyMetricsScraperBindingSubjects(releaseServiceNamespace, obj); err != nil {
 			return fmt.Errorf("apply metrics scraper binding subjects for %s: %w", obj.GetName(), err)
 		}
@@ -396,6 +412,12 @@ func (r *KonfluxReleaseServiceReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Owns(rsc, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Watches(&apiextensionsv1.CustomResourceDefinition{},
 			handler.EnqueueRequestsFromMapFunc(crdMapFunc))
+
+	// Conditionally watch SCC only on OpenShift (the API doesn't exist on vanilla Kubernetes)
+	if r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift() {
+		controllerBuilder = controllerBuilder.
+			Owns(&securityv1.SecurityContextConstraints{})
+	}
 
 	if r.TokenCreator != nil {
 		controllerBuilder = controllerBuilder.Owns(

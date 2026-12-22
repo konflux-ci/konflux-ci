@@ -7,8 +7,16 @@ allowPrivilegeEscalation: false
 allowPrivilegedContainer: false
 allowedCapabilities:
 - SETFCAP
+# SYS_CHROOT: konflux-build-cli/buildah need chroot for layer unpack; under
+# unshare.json / RuntimeDefault-like seccomp, chroot(2) is gated on this cap
+# (same need as infra-deployments ROKS buildah SCC + Kyverno inject).
+- SYS_CHROOT
 apiVersion: security.openshift.io/v1
-defaultAddCapabilities: null
+# allowedCapabilities only permits requesting SYS_CHROOT; it does not grant it.
+# defaultAddCapabilities adds it so build steps get the cap without a mutator
+# (Kyverno/MAP/task YAML). Applies to all containers using this SCC.
+defaultAddCapabilities:
+- SYS_CHROOT
 fsGroup:
   type: MustRunAs
 groups:
@@ -27,6 +35,16 @@ runAsUser:
   type: RunAsAny
 seLinuxContext:
   type: MustRunAs
+# localhost/profiles/unshare.json: OpenShift node profile (RuntimeDefault + unshare).
+# buildah/konflux-build-cli need unshare(2); RuntimeDefault returns ENOSYS for it.
+# runtime/default: admit Tekton set-security-context on prepare/place-scripts.
+#
+# Order matters: OpenShift uses the first non-wildcard entry as the default for
+# containers that omit a profile. Put unshare.json first so unset build steps get
+# it; keep runtime/default second so Tekton-injected RuntimeDefault still admits.
+seccompProfiles:
+- localhost/profiles/unshare.json
+- runtime/default
 supplementalGroups:
   type: RunAsAny
 users: []
