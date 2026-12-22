@@ -85,12 +85,49 @@ ensure_proxy_server_tls_secret() {
     rm -rf "${tmp}"
 }
 
+# Deployment Available is not enough: creating Deployments (e.g. Tekton Operator
+# on a spoke) hits mdeployment.kb.io before the webhook Service accepts traffic
+# (connection refused). Wait for caBundle injection and webhook endpoints.
+wait_kueue_webhook_ready() {
+    local kubeconfig=$1
+    local timeout=${2:-120}
+    local waited=0
+    local ca endpoints
+
+    echo "Waiting for Kueue webhook CA bundle..."
+    until ca=$(kc "${kubeconfig}" get mutatingwebhookconfiguration \
+            kueue-mutating-webhook-configuration \
+            -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null) \
+        && [ -n "${ca}" ]; do
+        if [ "${waited}" -ge "${timeout}" ]; then
+            echo "ERROR: Kueue webhook CA bundle not ready after ${timeout}s" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+
+    echo "Waiting for Kueue webhook endpoints..."
+    waited=0
+    until endpoints=$(kc "${kubeconfig}" get endpoints kueue-webhook-service \
+            -n kueue-system -o jsonpath='{.subsets[0].addresses}' 2>/dev/null) \
+        && [ -n "${endpoints}" ]; do
+        if [ "${waited}" -ge "${timeout}" ]; then
+            echo "ERROR: Kueue webhook endpoints not ready after ${timeout}s" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
 install_kueue() {
     local kubeconfig=$1
     echo "Installing Kueue (PipelineRun MultiKueue adapter)..."
     kustomize build "${REPO_ROOT}/dependencies/kueue" \
         | kc "${kubeconfig}" apply --server-side --force-conflicts -f -
     wait_deployments_available "${kubeconfig}" kueue-system kueue-controller-manager
+    wait_kueue_webhook_ready "${kubeconfig}"
 }
 
 # Spoke-only Tekton install. Uses the same dependencies/tekton-* kustomize roots
