@@ -237,7 +237,9 @@ func DeleteAndWait(ctx context.Context, c client.Client, obj client.Object) {
 		return
 	}
 	Expect(err).NotTo(HaveOccurred())
-	Expect(c.Delete(ctx, obj)).To(Succeed())
+	// NotFound is success: a concurrent reconciler may delete the object between Get and
+	// Delete (common in DeferCleanup while the manager is still running).
+	Expect(client.IgnoreNotFound(c.Delete(ctx, obj))).To(Succeed())
 	Eventually(func(g Gomega) {
 		err := c.Get(ctx, key, obj)
 		if errors.IsNotFound(err) {
