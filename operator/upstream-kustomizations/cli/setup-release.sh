@@ -409,6 +409,10 @@ fi
 # Step 12: Create ReleasePlanAdmission
 echo "📋 Creating ReleasePlanAdmission..."
 
+# YAML single-quoted scalars escape an apostrophe by doubling it.
+PRODUCT_NAME_YAML=${PRODUCT_NAME//\'/\'\'}
+PRODUCT_VERSION_YAML=${PRODUCT_VERSION//\'/\'\'}
+
 # Build the components mapping YAML
 COMPONENTS_YAML=""
 for ((i = 0; i < ${#COMPONENTS[@]}; i++)); do
@@ -441,8 +445,8 @@ spec:
           - '{{ git_sha }}'
       components:${COMPONENTS_YAML}
     releaseNotes:
-      product_name: '${PRODUCT_NAME}'
-      product_version: '${PRODUCT_VERSION}'
+      product_name: '${PRODUCT_NAME_YAML}'
+      product_version: '${PRODUCT_VERSION_YAML}'
   pipeline:
     pipelineRef:
       resolver: git
