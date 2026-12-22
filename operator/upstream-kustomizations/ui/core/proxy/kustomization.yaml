@@ -13,7 +13,7 @@ configMapGenerator:
   - generate-proxy-config.sh
   name: proxy-generate-config
 images:
-- digest: sha256:869c66a92b755691442aa1ed63ce28c82cc992f6a1fab8a12fbb17456d5f272b
+- digest: sha256:db96001b5cf05b797114438aa8c959e55fff0d1561fb50f22086a8625a5315a6
   name: quay.io/konflux-ci/konflux-ui
   newName: quay.io/konflux-ci/konflux-ui
 - digest: sha256:e5faee3874e9588ea76ba6139132057ce045fd315199ea16be85e191138d3c1a
