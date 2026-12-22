@@ -62,6 +62,12 @@ patches:
       kind: ClusterRoleBinding
       name: release-service-prometheus-role-binding
     path: remove-prometheus-cluster-role-binding.yaml
+  - target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: ClusterRole
+      name: release-service-manager-role
+    path: manager-role-bind-release-pipeline-patch.yaml
   - patch: |
       - op: add
         path: /metadata/annotations/ignore-check.kube-linter.io~1liveness-port

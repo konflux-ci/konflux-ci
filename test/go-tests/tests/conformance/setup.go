@@ -573,11 +573,13 @@ func dumpDiagnostics(hub *framework.ControllerHub, componentName, appName, names
 		klog.Infof("diagnostic: Application %s/%s has no status conditions", namespace, app.Name)
 	}
 
+	var latestPR *pipelinev1.PipelineRun
 	if prs, err := hub.TektonController.ListAllPipelineRuns(namespace); err != nil {
 		klog.Errorf("diagnostic: could not list PipelineRuns in %s: %v", namespace, err)
 	} else {
 		klog.Infof("diagnostic: PipelineRuns in %s: %d", namespace, len(prs.Items))
-		for _, pr := range prs.Items {
+		for i := range prs.Items {
+			pr := &prs.Items[i]
 			status := "Pending"
 			for _, c := range pr.Status.Conditions {
 				status = fmt.Sprintf("%s (reason: %s)", c.Status, c.Reason)
@@ -587,8 +589,13 @@ func dumpDiagnostics(hub *framework.ControllerHub, componentName, appName, names
 				pr.Labels["pipelinesascode.tekton.dev/sha"],
 				pr.Labels["pipelinesascode.tekton.dev/event-type"],
 				status)
+			if latestPR == nil || pr.CreationTimestamp.After(latestPR.CreationTimestamp.Time) {
+				latestPR = pr
+			}
 		}
 	}
+
+	logBuildPipelineSCCDiagnostics(hub, componentName, namespace, latestPR)
 }
 
 // cleanupManagedResources deletes test-created resources from the managed namespace
