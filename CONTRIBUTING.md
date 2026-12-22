@@ -111,14 +111,13 @@ this file will allow you to ignore or include specific KubeLinter checks.
 
 CI audits workflow files with [zizmor](https://docs.zizmor.sh/) through
 `.github/workflows/zizmor.yaml`, which runs `.github/scripts/run-zizmor.sh`.
-The audit is scoped to the workflows a pull request changes, the same way
-Differential ShellCheck is scoped to the shell scripts it changes, so findings
-elsewhere in the tree do not block unrelated work.
+The audit covers every workflow in `.github/workflows/`, so findings cannot be
+introduced through workflows a pull request does not directly edit.
 
-To run the same audit locally before pushing, pass the workflows you edited:
+To run the same audit locally before pushing, audit the workflows directory:
 
 ```bash
-pipx run zizmor --offline --min-confidence medium .github/workflows/<file>.yaml
+pipx run zizmor --offline --min-confidence medium .github/workflows/
 ```
 
 The finding this most often catches is `template-injection`: a `${{ ... }}`
