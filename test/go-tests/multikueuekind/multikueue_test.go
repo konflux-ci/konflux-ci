@@ -86,6 +86,15 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		GinkgoWriter.Printf("Created PipelineRun %s on hub at %s (sleep-seconds=%s)\n",
 			prName, createdAt.Format(time.RFC3339), sleepSeconds())
 
+		// Clean up the smoke PipelineRun only; leave Kind clusters and the
+		// multikueue-smoke namespace (KFLUXVNGD-1596). Same IgnoreNotFound
+		// pattern as proxy_test DeferCleanup.
+		DeferCleanup(func(ctx context.Context) {
+			Expect(deletePipelineRun(ctx, prName)).To(Succeed())
+		})
+
+		smokeFailDiag := func() string { return formatSmokeDiagnostics(prName) }
+
 		Eventually(func(g Gomega) {
 			got := &pipelinev1.PipelineRun{}
 			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
@@ -96,7 +105,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 				"expected hub admission to set spec.managedBy on PipelineRun %s", prName)
 			g.Expect(*got.Spec.ManagedBy).To(Equal(multiKueueManagedBy),
 				"PipelineRun %s managedBy", prName)
-		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+		}).WithTimeout(2*time.Minute).WithPolling(2*time.Second).Should(Succeed(), smokeFailDiag)
 		GinkgoWriter.Printf("  hub admission set managedBy=%s\n", multiKueueManagedBy)
 
 		var admittedWorkload string
@@ -111,7 +120,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 			g.Expect(conditionIsTrue(wl.Status.Conditions, kueuev1beta2.WorkloadAdmitted)).To(BeTrue(),
 				"Workload/%s Admitted for PipelineRun %s", wl.Name, prName)
 			admittedWorkload = wl.Name
-		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
 		GinkgoWriter.Printf("  hub Workload/%s Admitted=True\n", admittedWorkload)
 
 		var winner string
@@ -132,7 +141,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 			winner = spokesWithPods[0]
 			finalCounts = bySpoke
 			hubPods = hub
-		}).WithTimeout(7*time.Minute + 30*time.Second).WithPolling(5 * time.Second).Should(Succeed())
+		}).WithTimeout(7*time.Minute+30*time.Second).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
 
 		scheduledAt := time.Now()
 		GinkgoWriter.Printf("PipelineRun %s scheduled after %s\n", prName, scheduledAt.Sub(createdAt).Round(time.Millisecond))
@@ -153,7 +162,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 				fmt.Sprintf("PipelineRun %s failed on hub", prName))
 			g.Expect(pipelineRunSucceeded(got)).To(BeTrue(),
 				"PipelineRun %s not Succeeded yet", prName)
-		}).WithTimeout(10 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+		}).WithTimeout(10*time.Minute).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
 
 		succeededAt := time.Now()
 		// Re-check hub after Succeeded so a late hub TaskRun pod cannot slip past.
