@@ -2,21 +2,31 @@ package multikueuekind
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	"sigs.k8s.io/yaml"
 )
 
-const smokeKustomizationRelPath = "dependencies/multicluster-local/smoke"
+const (
+	smokeKustomizationRelPath = "dependencies/multicluster-local/smoke"
+	// Cap each diagnostic API call so a hung cluster cannot block Eventually
+	// failure reporting (and DeferCleanup) indefinitely.
+	smokeDiagAPITimeout = 5 * time.Second
+)
 
 func findRepoRoot() (string, error) {
 	wd, err := os.Getwd()
@@ -145,4 +155,89 @@ func pipelineRunSucceeded(pr *pipelinev1.PipelineRun) bool {
 func pipelineRunFailed(pr *pipelinev1.PipelineRun) bool {
 	cond := pr.Status.GetCondition(apis.ConditionSucceeded)
 	return cond != nil && cond.IsFalse()
+}
+
+// deletePipelineRun removes the named PipelineRun in multikueue-smoke (IgnoreNotFound).
+// Does not tear down Kind clusters or the multikueue-smoke namespace (KFLUXVNGD-1596).
+func deletePipelineRun(ctx context.Context, name string) error {
+	pr := &pipelinev1.PipelineRun{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: smokeNamespace},
+	}
+	return crclient.IgnoreNotFound(hubClient.Delete(ctx, pr))
+}
+
+// formatSmokeDiagnostics returns last-observed hub/spoke state for Eventually
+// failure messages (run name, clusters, Workload/PipelineRun conditions, pod
+// counts). Read-only; does not log kubeconfigs, tokens, or Secret data.
+// Each API call uses a short deadline so a hung cluster cannot stall failure
+// reporting or DeferCleanup.
+func formatSmokeDiagnostics(pipelineRunName string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "smoke diagnostics for PipelineRun %s/%s (hub context %s, spokes=%d)\n",
+		smokeNamespace, pipelineRunName, defaultHubContext, len(spokes))
+
+	got := &pipelinev1.PipelineRun{}
+	prCtx, prCancel := context.WithTimeout(context.Background(), smokeDiagAPITimeout)
+	defer prCancel()
+	if err := hubClient.Get(prCtx, types.NamespacedName{
+		Namespace: smokeNamespace,
+		Name:      pipelineRunName,
+	}, got); err != nil {
+		fmt.Fprintf(&b, "  hub PipelineRun get: %v\n", err)
+	} else {
+		if got.Spec.ManagedBy == nil {
+			fmt.Fprintf(&b, "  hub PipelineRun managedBy=<nil>\n")
+		} else {
+			fmt.Fprintf(&b, "  hub PipelineRun managedBy=%s\n", *got.Spec.ManagedBy)
+		}
+		for _, c := range got.Status.Conditions {
+			fmt.Fprintf(&b, "  hub PipelineRun condition type=%s status=%s reason=%s message=%s\n",
+				c.Type, c.Status, c.Reason, c.Message)
+		}
+	}
+
+	var wlList kueuev1beta2.WorkloadList
+	wlCtx, wlCancel := context.WithTimeout(context.Background(), smokeDiagAPITimeout)
+	defer wlCancel()
+	if err := hubClient.List(wlCtx, &wlList, crclient.InNamespace(smokeNamespace)); err != nil {
+		fmt.Fprintf(&b, "  hub Workload list: %v\n", err)
+	} else if wl := workloadForPipelineRun(&wlList, pipelineRunName); wl == nil {
+		fmt.Fprintf(&b, "  hub Workload: none matched PipelineRun %s (workloads=%d)\n",
+			pipelineRunName, len(wlList.Items))
+	} else {
+		fmt.Fprintf(&b, "  hub Workload/%s\n", wl.Name)
+		for _, c := range wl.Status.Conditions {
+			fmt.Fprintf(&b, "    condition type=%s status=%s reason=%s message=%s\n",
+				c.Type, c.Status, c.Reason, c.Message)
+		}
+		for _, ac := range wl.Status.AdmissionChecks {
+			fmt.Fprintf(&b, "    admissionCheck name=%s state=%s message=%s\n",
+				ac.Name, ac.State, ac.Message)
+		}
+	}
+
+	listOpts := []crclient.ListOption{
+		crclient.InNamespace(smokeNamespace),
+		crclient.MatchingLabels{"tekton.dev/pipelineRun": pipelineRunName},
+	}
+	for _, s := range spokes {
+		var pods corev1.PodList
+		spokeCtx, spokeCancel := context.WithTimeout(context.Background(), smokeDiagAPITimeout)
+		err := s.client.List(spokeCtx, &pods, listOpts...)
+		spokeCancel()
+		if err != nil {
+			fmt.Fprintf(&b, "  spoke %s (%s) pods: list error: %v\n", s.name, s.context, err)
+			continue
+		}
+		fmt.Fprintf(&b, "  spoke %s (%s) TaskRun pods=%d\n", s.name, s.context, len(pods.Items))
+	}
+	var hubPods corev1.PodList
+	hubPodsCtx, hubPodsCancel := context.WithTimeout(context.Background(), smokeDiagAPITimeout)
+	defer hubPodsCancel()
+	if err := hubClient.List(hubPodsCtx, &hubPods, listOpts...); err != nil {
+		fmt.Fprintf(&b, "  hub TaskRun pods: list error: %v\n", err)
+	} else {
+		fmt.Fprintf(&b, "  hub TaskRun pods=%d\n", len(hubPods.Items))
+	}
+	return b.String()
 }

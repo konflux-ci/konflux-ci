@@ -137,11 +137,14 @@ When finished, the script prints stage timings, the hub UI URL
 
 ### Go smoke (same as CI)
 
-After a successful deploy, run the MultiKueue Kind assertions. The suite
-discovers spokes from hub `MultiKueueCluster` objects (whatever deploy
-registered), checks Active/Ready on each, then runs a short PipelineRun and
-asserts TaskRun pods appear on exactly one spoke (and none on the hub or
-other spokes). Default sleep is 30s (`MULTIKUEUE_SLEEP_SECONDS`).
+After a successful deploy, run the MultiKueue Kind assertions
+(KFLUXVNGD-1596). The suite discovers spokes from hub `MultiKueueCluster`
+objects (whatever deploy registered), checks Active/Ready on each, then runs a
+short PipelineRun and asserts TaskRun pods appear on exactly one spoke (and
+none on the hub or other spokes). Default sleep is 30s
+(`MULTIKUEUE_SLEEP_SECONDS`). The suite deletes only that smoke PipelineRun on
+exit (Kind clusters and `multikueue-smoke` stay up). Bounded waits print the
+run name, spoke contexts, and last Workload/PipelineRun state on failure.
 
 Deploy keeps Kind contexts in private per-cluster files under the work dir
 (CWE-59) and prints a merged `kubeconfig` path — point `KUBECONFIG` at that
@@ -149,10 +152,20 @@ merged file (CI does the same). Spoke worker RBAC stays least-privilege
 (CWE-250): cluster-wide discovery watches only; Job/PipelineRun/Workload
 writes are RoleBound to `multikueue-smoke`.
 
+CI runs with one spoke (`SPOKE_COUNT=1`). Exercise both one and two spokes
+locally (same `go test` command discovers whatever MultiKueue registered):
+
 ```bash
+# One spoke (matches CI). Run from the repository root.
+./scripts/deploy-multicluster-local.sh
 export KUBECONFIG=<merged kubeconfig printed by deploy>
-cd test/go-tests
-go test ./multikueuekind/ -v -timeout 45m --ginkgo.v
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
+
+# Two spokes (local AC coverage). Also from the repository root
+# (subshell keeps cwd at root so this block works after the one above).
+SPOKE_COUNT=2 ./scripts/deploy-multicluster-local.sh
+export KUBECONFIG=<merged kubeconfig printed by deploy>
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
 ```
 
 ### Manual long PipelineRun
