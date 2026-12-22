@@ -22,9 +22,12 @@ spec:
           httpsPort: 30011
       proxy:
         replicas: 1
-        # Kind has no OpenShift service CA. ensure-tekton-results-tls.sh issues Results
-        # TLS from konflux-issuer; trust that CA so the proxy verifies Results
-        # instead of tls_insecure_skip_verify.
+        # Kind has no OpenShift service CA. Trust konflux-ca-secret so the proxy
+        # verifies backends instead of tls_insecure_skip_verify:
+        # - Results: ensure-tekton-results-tls.sh issues the leaf from konflux-issuer
+        # - Kite / KubeArchive: proxy e2e issues echo leaves from konflux-issuer
+        #   (see test/go-tests/echo_konflux_tls.go).
+        # When caBundleSecretRef is omitted, OpenShift falls back to the service CA.
         tektonResults:
           caBundleSecretRef:
             namespace: cert-manager
@@ -33,8 +36,16 @@ spec:
         endpoints:
           kite:
             enabled: true
+            caBundleSecretRef:
+              namespace: cert-manager
+              name: konflux-ca-secret
+              key: ca.crt
           kubearchive:
             enabled: true
+            caBundleSecretRef:
+              namespace: cert-manager
+              name: konflux-ca-secret
+              key: ca.crt
           watson:
             enabled: true
             hostname: "echo-watson.test-echo-watson.svc.cluster.local"

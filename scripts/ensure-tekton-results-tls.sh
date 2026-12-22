@@ -4,13 +4,16 @@
 #
 # No-op unless the live Konflux CR sets proxy.tektonResults.caBundleSecretRef
 # (verified Results TLS). Requires konflux/konflux (call AFTER Ready); missing
-# CR fails the script. OpenShift Pipelines uses the service CA instead — no-op
-# there even when a bundle ref is set.
+# CR fails the script. Kind-only leaf replace: on OpenShift this script no-ops
+# so infra/Pipelines keep owning Results TLS (when no dedicated CA is configured
+# the proxy trusts the service CA).
 #
 # Usage: ensure-tekton-results-tls.sh [REPO_ROOT]
 set -euo pipefail
 
 REPO_ROOT="$(cd "${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}" && pwd)"
+# shellcheck source=scripts/helpers/konflux-pki.sh
+source "${REPO_ROOT}/scripts/helpers/konflux-pki.sh"
 
 # Only replace Results TLS when the applied CR asked the proxy to verify it.
 # Konflux must already exist (call after Ready); a missing CR is a hard error.
@@ -21,16 +24,15 @@ if [[ -z "${ca_bundle_name}" ]]; then
 	exit 0
 fi
 
-# OpenShift: Results is covered by the service CA; leave the operator/Pipelines Secret alone.
-# Fail closed if the platform probe fails — an empty/erroring probe must not look like Kind
-# and delete a service-CA-owned Results Secret.
-api_resources_out=""
-if ! api_resources_out="$(kubectl api-resources --api-group=route.openshift.io -o name 2>/dev/null)"; then
-	echo "ERROR: failed to probe route.openshift.io; refusing to modify tekton-results-tls" >&2
+# OpenShift: leave Results TLS to infra/Pipelines (not this Kind helper).
+openshift_rc=0
+konflux_pki_is_openshift || openshift_rc=$?
+if [[ "${openshift_rc}" -eq 2 ]]; then
+	echo "ERROR: refusing to modify tekton-results-tls" >&2
 	exit 1
 fi
-if grep -q 'routes.route.openshift.io' <<<"${api_resources_out}"; then
-	echo "Skipping Tekton Results TLS replace (OpenShift service CA)" >&2
+if [[ "${openshift_rc}" -eq 0 ]]; then
+	echo "Skipping Tekton Results TLS replace (OpenShift; leaf owned outside this script)" >&2
 	exit 0
 fi
 
@@ -39,23 +41,7 @@ if ! kubectl get namespace tekton-pipelines &>/dev/null; then
 	exit 0
 fi
 
-echo "Waiting for konflux-issuer (operator-managed cluster PKI)..." >&2
-for ((_i = 1; _i <= 60; _i++)); do
-	if kubectl get clusterissuer konflux-issuer &>/dev/null &&
-		kubectl get secret konflux-ca-secret -n cert-manager &>/dev/null; then
-		break
-	fi
-	sleep 2
-done
-if ! kubectl get clusterissuer konflux-issuer &>/dev/null; then
-	echo "ERROR: clusterissuer/konflux-issuer not found after waiting" >&2
-	echo "       Ensure Konflux createClusterIssuer has reconciled." >&2
-	exit 1
-fi
-if ! kubectl get secret konflux-ca-secret -n cert-manager &>/dev/null; then
-	echo "ERROR: secret/konflux-ca-secret in cert-manager not found after waiting" >&2
-	exit 1
-fi
+konflux_pki_wait_for_issuer || exit 1
 
 echo "Issuing Tekton Results TLS from konflux-issuer..." >&2
 kubectl apply -k "${REPO_ROOT}/dependencies/tekton-results"

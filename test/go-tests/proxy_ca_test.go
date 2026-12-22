@@ -2,6 +2,7 @@ package go_tests
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -57,8 +58,88 @@ var _ = Describe("Proxy KubeArchive dedicated CA", Label(proxyKubeArchiveCALabel
 		uiNamespace = uiNamespaceForProxyTests()
 	})
 
-	It("uses skip-verify for KubeArchive TLS without a dedicated CA on Kind", func(ctx context.Context) {
-		By("waiting for the proxy Deployment to be available")
+	It("uses the e2e sample konflux-ca bundle for KubeArchive on Kind",
+		Label(proxyKubeArchiveCASampleLabel), func(ctx context.Context) {
+			// Requires konflux-e2e.yaml caBundleSecretRef. Opt out of this It (keep
+			// fallback / wrong-CA) with:
+			// -ginkgo.label-filter='proxy-kubearchive-ca && !proxy-kubearchive-ca-sample'
+			By("checking Konflux CR still points at the e2e sample CA")
+			konflux := &konfluxv1alpha1.Konflux{}
+			Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, konflux)).To(Succeed())
+			ensureKubeArchiveEndpoint(konflux)
+			ref := konflux.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef
+			Expect(ref).NotTo(BeNil(), "expected konflux-e2e.yaml kubearchive.caBundleSecretRef")
+			Expect(ref.Namespace).To(Equal(e2eSampleCABundleNamespace))
+			Expect(ref.Name).To(Equal(e2eSampleCABundleName))
+			Expect(ref.Key).To(Equal(e2eSampleCABundleKey))
+
+			By("waiting for the proxy Deployment to select the sample CA")
+			Eventually(func(g Gomega) {
+				deployment := &appsv1.Deployment{}
+				g.Expect(proxyClient.Get(ctx, client.ObjectKey{Namespace: uiNamespace, Name: proxyDeploymentName}, deployment)).To(Succeed())
+				g.Expect(deployment.Status.AvailableReplicas).To(BeNumerically(">=", 1))
+				path, hasPath := initContainerEnvValue(deployment, generateProxyConfigContainer, kubeArchiveCAPathEnv)
+				g.Expect(hasPath).To(BeTrue(), "expected %s from konflux-e2e caBundleSecretRef", kubeArchiveCAPathEnv)
+				g.Expect(path).To(Equal(kubeArchiveCAPath))
+				g.Expect(deployment.Spec.Template.Annotations).To(HaveKey(kubeArchiveCAHashAnnotation))
+				if epModes.Kite != modeSkip {
+					kitePath, hasKite := initContainerEnvValue(deployment, generateProxyConfigContainer, kiteCAPathEnv)
+					g.Expect(hasKite).To(BeTrue(), "expected %s from konflux-e2e caBundleSecretRef", kiteCAPathEnv)
+					g.Expect(kitePath).To(Equal(kiteCAPath))
+					g.Expect(deployment.Spec.Template.Annotations).To(HaveKey(kiteCAHashAnnotation))
+				}
+			}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
+
+			By("checking generate-proxy-config logs for dedicated CA selection")
+			Eventually(func(g Gomega) {
+				logs, err := kubectlProxyInitLogs(ctx, uiNamespace)
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(logs).To(ContainSubstring(kubeArchiveTLSLogDedicated))
+				g.Expect(logs).NotTo(ContainSubstring(kubeArchiveTLSLogDisabled))
+				if epModes.Kite != modeSkip {
+					g.Expect(logs).To(ContainSubstring(kiteTLSLogDedicated))
+					g.Expect(logs).NotTo(ContainSubstring(kiteTLSLogMissing))
+				}
+			}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
+		})
+
+	It("falls back to skip-verify when caBundleSecretRef is cleared on Kind", func(ctx context.Context) {
+		By("recording original KubeArchive caBundleSecretRef for restore")
+		konflux := &konfluxv1alpha1.Konflux{}
+		Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, konflux)).To(Succeed())
+		ensureKubeArchiveEndpoint(konflux)
+		var originalRef *konfluxv1alpha1.CABundleSecretReference
+		if ref := konflux.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef; ref != nil {
+			copied := *ref
+			originalRef = &copied
+		}
+		restoreState := captureKubeArchiveCARestoreState(ctx, uiNamespace, originalRef)
+
+		By("clearing endpoints.kubearchive.caBundleSecretRef")
+		Expect(proxyClient.Patch(ctx,
+			&konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: konfluxCRName}},
+			client.RawPatch(types.MergePatchType, kubeArchiveCABundleSecretRefClearPatch()),
+		)).To(Succeed())
+		DeferCleanup(func(ctx context.Context) {
+			By("restoring original KubeArchive caBundleSecretRef after skip-verify check")
+			current := &konfluxv1alpha1.Konflux{}
+			Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, current)).To(Succeed())
+			base := current.DeepCopy()
+			ensureKubeArchiveEndpoint(current)
+			if originalRef == nil {
+				Expect(proxyClient.Patch(ctx,
+					&konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: konfluxCRName}},
+					client.RawPatch(types.MergePatchType, kubeArchiveCABundleSecretRefClearPatch()),
+				)).To(Succeed())
+			} else {
+				copied := *originalRef
+				current.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = &copied
+				Expect(proxyClient.Patch(ctx, current, client.MergeFrom(base))).To(Succeed())
+			}
+			waitForKubeArchiveCARestored(ctx, uiNamespace, originalRef, restoreState)
+		})
+
+		By("waiting for the proxy to drop the dedicated CA path")
 		Eventually(func(g Gomega) {
 			deployment := &appsv1.Deployment{}
 			g.Expect(proxyClient.Get(ctx, client.ObjectKey{Namespace: uiNamespace, Name: proxyDeploymentName}, deployment)).To(Succeed())
@@ -78,7 +159,13 @@ var _ = Describe("Proxy KubeArchive dedicated CA", Label(proxyKubeArchiveCALabel
 	})
 
 	Context("with caBundleSecretRef set", func() {
-		var secretName string
+		var (
+			secretName      string
+			originalEnabled bool
+			originalRef     *konfluxv1alpha1.CABundleSecretReference
+			restoreState    kubeArchiveCARestoreState
+			restoredInSpec  bool
+		)
 
 		BeforeAll(func(ctx context.Context) {
 			var err error
@@ -89,12 +176,12 @@ var _ = Describe("Proxy KubeArchive dedicated CA", Label(proxyKubeArchiveCALabel
 			konflux := &konfluxv1alpha1.Konflux{}
 			Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, konflux)).To(Succeed())
 			ensureKubeArchiveEndpoint(konflux)
-			originalEnabled := konflux.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.Enabled
-			var originalRef *konfluxv1alpha1.CABundleSecretReference
+			originalEnabled = konflux.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.Enabled
 			if ref := konflux.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef; ref != nil {
 				copied := *ref
 				originalRef = &copied
 			}
+			restoreState = captureKubeArchiveCARestoreState(ctx, uiNamespace, originalRef)
 
 			By("creating a Secret with a real CA certificate")
 			secret := &corev1.Secret{
@@ -130,74 +217,40 @@ var _ = Describe("Proxy KubeArchive dedicated CA", Label(proxyKubeArchiveCALabel
 			Expect(proxyClient.Patch(ctx, konflux, client.MergeFrom(base))).To(Succeed())
 
 			DeferCleanup(func(ctx context.Context) {
-				By("restoring original KubeArchive CA fields on the Konflux CR")
-				current := &konfluxv1alpha1.Konflux{}
-				Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, current)).To(Succeed())
-				restoreBase := current.DeepCopy()
-				ensureKubeArchiveEndpoint(current)
-				current.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.Enabled = originalEnabled
-				if originalRef == nil {
-					// omitempty would keep a stale ref on MergeFrom; clear with null.
-					Expect(proxyClient.Patch(ctx,
-						&konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: konfluxCRName}},
-						client.RawPatch(types.MergePatchType, kubeArchiveCABundleSecretRefClearPatch()),
-					)).To(Succeed())
-					Expect(proxyClient.Get(ctx, client.ObjectKey{Name: konfluxCRName}, current)).To(Succeed())
-					enabledBase := current.DeepCopy()
-					ensureKubeArchiveEndpoint(current)
-					current.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.Enabled = originalEnabled
-					Expect(proxyClient.Patch(ctx, current, client.MergeFrom(enabledBase))).To(Succeed())
-				} else {
-					copied := *originalRef
-					current.Spec.KonfluxUI.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = &copied
-					Expect(proxyClient.Patch(ctx, current, client.MergeFrom(restoreBase))).To(Succeed())
+				if restoredInSpec {
+					return
 				}
-
-				By("waiting for proxy CA selection to match the restored CR")
-				Eventually(func(g Gomega) {
-					deployment := &appsv1.Deployment{}
-					g.Expect(proxyClient.Get(ctx, client.ObjectKey{Namespace: uiNamespace, Name: proxyDeploymentName}, deployment)).To(Succeed())
-					path, hasPath := initContainerEnvValue(deployment, generateProxyConfigContainer, kubeArchiveCAPathEnv)
-					if originalRef == nil {
-						g.Expect(hasPath).To(BeFalse())
-						g.Expect(deployment.Spec.Template.Annotations).NotTo(HaveKey(kubeArchiveCAHashAnnotation))
-						return
-					}
-					g.Expect(hasPath).To(BeTrue())
-					g.Expect(path).To(Equal(kubeArchiveCAPath))
-					g.Expect(deployment.Spec.Template.Annotations).To(HaveKey(kubeArchiveCAHashAnnotation))
-				}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
+				restoreKubeArchiveCABundleRef(ctx, uiNamespace, originalEnabled, originalRef, restoreState)
 			})
 		})
 
-		It("publishes the CA ConfigMap and points the proxy at it", func(ctx context.Context) {
-			By("waiting for the published CA ConfigMap")
+		It("rejects KubeArchive echo while the wrong CA is trusted, then works after restore", func(ctx context.Context) {
+			if epModes.KubeArchive != modeEcho {
+				Skip("wrong-CA rejection asserts against the Kind echo leaf")
+			}
+
+			waitForKubeArchiveCABundle(ctx, uiNamespace, string(caPEM), restoreState.hash)
+
+			token, err := ExtractToken(proxyClient)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(token).NotTo(BeEmpty())
+			echoPath := kubearchiveEndpoint.BasePath + "echo"
+
+			By("asserting the proxy rejects echo when it trusts the unrelated CA")
 			Eventually(func(g Gomega) {
-				cm := &corev1.ConfigMap{}
-				g.Expect(proxyClient.Get(ctx, client.ObjectKey{
-					Namespace: uiNamespace,
-					Name:      kubeArchiveCAConfigMapName,
-				}, cm)).To(Succeed())
-				g.Expect(cm.Data[kubeArchiveCAConfigMapKey]).To(Equal(string(caPEM)))
+				code, body, getErr := proxyGETStatusBearer(echoPath, token)
+				g.Expect(getErr).NotTo(HaveOccurred())
+				g.Expect(code).To(Equal(http.StatusBadGateway),
+					"expected TLS verification failure through the proxy, got HTTP %d: %s", code, body)
 			}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
 
-			By("waiting for the proxy Deployment to select the dedicated CA")
-			Eventually(func(g Gomega) {
-				deployment := &appsv1.Deployment{}
-				g.Expect(proxyClient.Get(ctx, client.ObjectKey{Namespace: uiNamespace, Name: proxyDeploymentName}, deployment)).To(Succeed())
-				g.Expect(deployment.Status.AvailableReplicas).To(BeNumerically(">=", 1))
-				g.Expect(deployment.Spec.Template.Annotations).To(HaveKey(kubeArchiveCAHashAnnotation))
-				path, ok := initContainerEnvValue(deployment, generateProxyConfigContainer, kubeArchiveCAPathEnv)
-				g.Expect(ok).To(BeTrue())
-				g.Expect(path).To(Equal(kubeArchiveCAPath))
-			}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
+			restoreKubeArchiveCABundleRef(ctx, uiNamespace, originalEnabled, originalRef, restoreState)
+			restoredInSpec = true
 
-			By("checking generate-proxy-config logs for dedicated CA selection")
+			By("asserting KubeArchive echo succeeds after restoring the sample CA")
 			Eventually(func(g Gomega) {
-				logs, err := kubectlProxyInitLogs(ctx, uiNamespace)
-				g.Expect(err).NotTo(HaveOccurred())
-				g.Expect(logs).To(ContainSubstring(kubeArchiveTLSLogDedicated))
-				g.Expect(logs).NotTo(ContainSubstring(kubeArchiveTLSLogDisabled))
+				headers := echoGetG(g, echoPath, token)
+				g.Expect(headers).To(HaveKey("Authorization"))
 			}).WithTimeout(kubeArchiveCARolloutTimeout).WithPolling(kubeArchiveCARolloutInterval).Should(Succeed())
 		})
 	})
