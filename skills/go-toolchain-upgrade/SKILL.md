@@ -45,7 +45,6 @@ Do not ask the author to run them locally. Prow-only paths (`deploy-konflux-on-o
 **Author must identify** (link PRs; external repos may have no agent skills):
 
 - openshift/release — `build_root` / golang tags for konflux-ci jobs; rehearse OpenShift e2e
-- legacy / external consumers — `e2e-test-runner` if `test/go-tests` minimum Go rose
 - `.github/workflows` / `.tekton/` only if this PR changes Go or builder pins there
 
 Paths, PR body template, grep: [reference.md](reference.md). On significant PRs,
@@ -58,7 +57,6 @@ request changes if **Go toolchain impact** is missing.
 | Block every `go.mod` PR for openshift/release | Triage; dependency-only changes = routine |
 | `GOTOOLCHAIN=auto` on RHEL Prow builders | Bump `build_root` image; `local` wins |
 | Match golang tag to cluster variant (`ocp420` → 4.21 golang) | Builder stream ≠ cluster version; see reference |
-| Fix only konflux-ci when `test/go-tests` `go` rose | Rebuild `redhat-appstudio/ci:e2e-test-runner` |
 | Ask author to run `make test` locally | CI already runs on PR |
 
 ## Rationalizations (do not accept)
