@@ -19,7 +19,7 @@ images:
 - digest: sha256:e5faee3874e9588ea76ba6139132057ce045fd315199ea16be85e191138d3c1a
   name: registry.access.redhat.com/hi/oauth2-proxy
   newName: registry.access.redhat.com/hi/oauth2-proxy
-- digest: sha256:eb196e6aa9e9f742fead829abf6dbd81fac0a5104820d076f2c49c7359d1b125
+- digest: sha256:e23d7193378726c52c938518004be9e927f1838b41b537fa3911d84febbeb2be
   name: quay.io/konflux-ci/reverse-proxy
   newName: quay.io/konflux-ci/reverse-proxy
 kind: Kustomization
