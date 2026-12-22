@@ -3,7 +3,7 @@ module github.com/konflux-ci/konflux-ci/test/go-tests
 go 1.27.3
 
 require (
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/codeready-toolchain/api v0.0.0-20261209080720-f53af52b6da4
 	github.com/conforma/crds/api v0.1.53
 	github.com/devfile/library/v2 v2.4.0
