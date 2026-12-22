@@ -2866,8 +2866,10 @@ var _ = Describe("KonfluxUI Controller", func() {
 			})
 
 			Eventually(func(g Gomega) {
-				err := getServiceMonitor(ctx)
-				g.Expect(err).NotTo(HaveOccurred())
+				sm := &unstructured.Unstructured{}
+				sm.SetGroupVersionKind(serviceMonitorGVK)
+				g.Expect(k8sClient.Get(ctx, serviceMonitorNN, sm)).To(Succeed())
+				g.Expect(sm.GetLabels()).To(HaveKeyWithValue("konflux.konflux-ci.dev/metrics", "true"))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			Eventually(func(g Gomega) {
