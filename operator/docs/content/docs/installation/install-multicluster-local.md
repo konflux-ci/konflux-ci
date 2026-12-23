@@ -32,7 +32,10 @@ Export anything you need first, or tear down Multicluster later and re-run
    (standard Konflux, UI on the hub).
 3. **Spokes** — for each spoke, runs `scripts/deploy-spoke-local.sh`
    (`installationType: spoke`: Kind + cert-manager + operator + spoke CR; no Tekton/Kueue yet).
-4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke, registers
+4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke, copies the
+   hub Tekton Chains signing key (`signing-secrets` + `public-key` in
+   `tekton-pipelines`) to every spoke (fingerprint checked per spoke during
+   sync), checks that the hub release public key matches it, registers
    `MultiKueueCluster` + AdmissionCheck, waits until Active, optionally verifies
    hub→spoke API auth.
 
@@ -233,6 +236,76 @@ later steps (private per-cluster files alone are not on the default load path),
 then runs `go test ./multikueuekind/` (Active/Ready on every spoke + short
 PipelineRun with TaskRun pods on exactly one spoke).
 
+## Chains signing key (hub → spokes)
+
+Local MultiKueue uses **one** Tekton Chains cosign key pair for the whole
+environment (see issue
+[#10715](https://github.com/konflux-ci/konflux-ci/issues/10715)).
+
+On this Kind path Chains runs in `tekton-pipelines`, and each spoke receives
+that namespace’s `signing-secrets` and `public-key`. The default release
+policy verifies `k8s://openshift-pipelines/public-key`. The Kind signing Job
+publishes that second public key from the same pair. Wiring refuses to
+continue when the two hub public keys differ. Spokes are not given an
+`openshift-pipelines` namespace.
+
+OpenShift installs are separate. There Chains and its public key live only in
+`openshift-pipelines`, and this local wiring script does not run.
+
+- The hub key comes from the usual `deploy-deps` `tekton-chains-signing-secret`
+  Job (`tekton-pipelines/signing-secrets` + `public-key`, plus
+  `openshift-pipelines/public-key`).
+- Wiring requires non-empty Cosign keys on the hub and each spoke
+  (`cosign.key`, `cosign.password`, `cosign.pub` in `signing-secrets`, and
+  `cosign.pub` in `public-key`), and copies **only** those keys (whitelist) so
+  unexpected Secret entries are not propagated.
+- Re-running bootstrap or adding a spoke reuses the hub key. A different
+  public fingerprint, or a different `cosign.key` / `cosign.password`, is
+  replaced from the hub before MultiKueue registration finishes. A missing
+  key is not treated as present.
+- Fingerprints use a **canonical** form (`openssl pkey -pubin -outform DER |
+  sha256sum`), not raw PEM bytes. The signing Job creates `public-key` via
+  shell command substitution, which strips a trailing newline that
+  `signing-secrets/cosign.pub` may still carry; raw hashes can disagree even
+  when the key material is the same (see [#10753](https://github.com/konflux-ci/konflux-ci/pull/10753)
+  review discussion).
+- This path does **not** cryptographically prove that `cosign.key` derives
+  `cosign.pub` (Cosign keys are password-protected). Kind bootstrap trusts the
+  hub Job that minted the pair. It checks that the required keys exist, that
+  `cosign.key` and `cosign.password` match the hub, and that the public-key
+  fingerprints match.
+- Check fingerprints (public material only; safe to log). The hub release
+  namespace and the Chains namespace must print the same digest, and every
+  spoke Chains namespace must match:
+
+```bash
+# Same DER SHA-256 means the public keys match.
+# pipefail + set -e: missing/invalid keys fail the loop (do not hash empty input).
+# digest: sha256sum on Linux, shasum -a 256 on macOS. Decode via openssl (already
+# required below) so Linux/macOS base64 -d vs -D differences do not matter.
+set -euo pipefail
+digest() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi \
+    | cut -d' ' -f1
+}
+while read -r ctx ns; do
+  echo -n "${ctx} ${ns}: "
+  kubectl --context "${ctx}" get secret public-key -n "${ns}" \
+    -o go-template='{{with index .data "cosign.pub"}}{{.}}{{end}}' \
+    | openssl base64 -d -A \
+    | openssl pkey -pubin -outform DER | digest
+done <<'EOF'
+kind-konflux-hub openshift-pipelines
+kind-konflux-hub tekton-pipelines
+kind-konflux-spoke-1 tekton-pipelines
+EOF
+```
+
+Spoke provenance verification with the hub public key is tracked under
+[#10712](https://github.com/konflux-ci/konflux-ci/issues/10712). Production
+MultiKueue should prefer KMS or Sigstore keyless signing instead of copying a
+long-lived private key.
+
 ## Local bootstrap security notes
 
 These Kind-only mitigations stay in force; do not widen them when fixing
@@ -241,8 +314,10 @@ MultiKueue wiring:
 | Finding | Mitigation |
 |---------|------------|
 | CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns). Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke`. |
-| CWE-59 (symlink / link following) | Kind kubeconfigs and MultiKueue identity files are written under a mode-`700` `mktemp` work dir via temp file + `mv -f` (replace, do not follow a pre-planted symlink). |
+| CWE-59 (symlink / link following) | Kind kubeconfigs and MultiKueue identity files are written under a mode-`700` `mktemp` work dir via temp file + `mv -f` (replace, do not follow a pre-planted symlink). Chains sync uses `mktemp -d` + `umask 077` for temporary key files, then deletes the directory. |
 | CWE-214 (sensitive data on argv) | `mc_render` substitutes SA tokens with Bash parameter expansion so secret values never appear on a child-process argv. |
+| CWE-22 (path traversal) | Chains secret key names with `/` or `..` are refused before writing extract files. |
+| Unexpected Secret keys | Chains sync whitelists Cosign keys only (`cosign.key` / `cosign.password` / `cosign.pub`). |
 
 ## Related
 

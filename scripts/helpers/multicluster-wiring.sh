@@ -453,6 +453,382 @@ verify_spoke_api_from_hub() {
     kc "${hub_kc}" delete pod "${pod}" -n kueue-system --ignore-not-found >/dev/null 2>&1 || true
 }
 
+# Cosign Secret keys we copy (whitelist). Presence of these keys is required
+# on hub and spoke; extras (e.g. x509.pem) are not propagated (#10753).
+CHAINS_SIGNING_SECRET_KEYS=(cosign.key cosign.password cosign.pub)
+CHAINS_PUBLIC_KEY_SECRET_KEYS=(cosign.pub)
+# Kind Chains runs in tekton-pipelines. The default release policy verifies
+# k8s://openshift-pipelines/public-key, and the Kind signing Job publishes
+# that copy from the same key. OpenShift installs keep Chains in
+# openshift-pipelines only and do not use this script.
+CHAINS_NS=tekton-pipelines
+CHAINS_RELEASE_PUBLIC_KEY_NS=openshift-pipelines
+
+# SHA-256 hex digest of stdin (Linux sha256sum or macOS shasum).
+digest_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum | cut -d' ' -f1
+    else
+        shasum -a 256 | cut -d' ' -f1
+    fi
+}
+
+# Canonical public-key fingerprint: parse PEM → DER, then SHA-256.
+# Raw PEM bytes differ when public-key is created via $(cosign public-key ...)
+# (trailing newline stripped) while signing-secrets/cosign.pub keeps it
+# (#10753 review: Yftach / EnMaaS).
+fingerprint_cosign_pub_pem() {
+    need_cmd openssl
+    openssl pkey -pubin -outform DER 2>/dev/null | digest_sha256
+}
+
+fingerprint_cosign_pub_file() {
+    local file=$1
+    [ -s "${file}" ] || return 1
+    fingerprint_cosign_pub_pem <"${file}"
+}
+
+# Base64 of one Secret .data entry. Missing keys yield an empty string.
+# Plain {{index .data "key"}} prints "<no value>" when the key is absent, and
+# that text is non-empty, so a presence check would treat it as a real value.
+chains_secret_data_b64() {
+    local kubeconfig=$1
+    local secret=$2
+    local ns=$3
+    local key=$4
+
+    kc "${kubeconfig}" get secret "${secret}" -n "${ns}" \
+        -o go-template="{{with index .data \"${key}\"}}{{.}}{{end}}"
+}
+
+# True when b64 is a non-empty Secret value. "<no value>" is kubectl's
+# missing-key text, not key material.
+chains_b64_present() {
+    local b64=$1
+    [ -n "${b64}" ] && [ "${b64}" != "<no value>" ]
+}
+
+# Fingerprint cosign.pub from a named Secret. Never prints key material.
+chains_cosign_pub_fingerprint() {
+    local kubeconfig=$1
+    local secret=$2
+    local ns=${3:-${CHAINS_NS}}
+    local b64
+
+    b64=$(chains_secret_data_b64 "${kubeconfig}" "${secret}" "${ns}" cosign.pub 2>/dev/null) || return 1
+    chains_b64_present "${b64}" || return 1
+    decode_b64 "${b64}" | fingerprint_cosign_pub_pem
+}
+
+# Fingerprint of the Chains public key (tekton-pipelines on Kind).
+chains_public_key_fingerprint() {
+    chains_cosign_pub_fingerprint "$1" public-key "${CHAINS_NS}"
+}
+
+# Fingerprint of the public key the default release policy verifies.
+# On Kind this is a second copy of the Chains public key.
+chains_release_public_key_fingerprint() {
+    chains_cosign_pub_fingerprint "$1" public-key "${CHAINS_RELEASE_PUBLIC_KEY_NS}"
+}
+
+# True if Secret has every listed .data key with a non-empty value.
+chains_secret_has_keys() {
+    local kubeconfig=$1
+    local secret=$2
+    local ns=$3
+    shift 3
+    local key b64
+
+    for key in "$@"; do
+        b64=$(chains_secret_data_b64 "${kubeconfig}" "${secret}" "${ns}" "${key}" 2>/dev/null) || return 1
+        chains_b64_present "${b64}" || return 1
+    done
+    return 0
+}
+
+# SHA-256 of one decoded Secret key (exact bytes, including trailing newlines).
+# Missing keys fail. The digest is not printed by this function.
+chains_secret_key_sha256() {
+    local kubeconfig=$1
+    local secret=$2
+    local ns=$3
+    local key=$4
+    local b64
+
+    b64=$(chains_secret_data_b64 "${kubeconfig}" "${secret}" "${ns}" "${key}" 2>/dev/null) || return 1
+    chains_b64_present "${b64}" || return 1
+    # A failed decode must not hash empty stdin and look like a match.
+    ( set -o pipefail; decode_b64 "${b64}" | digest_sha256 )
+}
+
+# True when spoke signing-secrets cosign.key and cosign.password match the hub.
+# Public-key identity is checked separately. Does not decrypt the private key.
+chains_signing_material_matches() {
+    local hub_kc=$1
+    local spoke_kc=$2
+    local ns=$3
+    local key hub_sum spoke_sum
+
+    for key in cosign.key cosign.password; do
+        hub_sum=$(chains_secret_key_sha256 "${hub_kc}" signing-secrets "${ns}" "${key}") || return 1
+        spoke_sum=$(chains_secret_key_sha256 "${spoke_kc}" signing-secrets "${ns}" "${key}") || return 1
+        [ "${hub_sum}" = "${spoke_sum}" ] || return 1
+    done
+}
+
+# Wait until the hub Chains key exists and the release-policy public key
+# matches it. The release copy can appear a moment after tekton-pipelines/public-key
+# while the signing Job is still publishing EXTRA_NAMESPACE.
+ensure_hub_chains_signing_secret() {
+    local kubeconfig=$1
+    local ns=${CHAINS_NS}
+    local waited=0
+    local chains_fp release_fp
+
+    echo "Waiting for hub Chains signing-secrets..."
+    until chains_secret_has_keys "${kubeconfig}" signing-secrets "${ns}" \
+            "${CHAINS_SIGNING_SECRET_KEYS[@]}"; do
+        if [ "${waited}" -ge 180 ]; then
+            echo "ERROR: Hub ${ns}/signing-secrets missing required cosign keys after ${waited}s" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+
+    waited=0
+    echo "Waiting for hub Chains public-key..."
+    until chains_secret_has_keys "${kubeconfig}" public-key "${ns}" \
+            "${CHAINS_PUBLIC_KEY_SECRET_KEYS[@]}"; do
+        if [ "${waited}" -ge 180 ]; then
+            echo "ERROR: Hub ${ns}/public-key not ready after ${waited}s" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+
+    waited=0
+    echo "Waiting for hub ${CHAINS_RELEASE_PUBLIC_KEY_NS}/public-key to match ${ns}/public-key..."
+    until chains_fp=$(chains_public_key_fingerprint "${kubeconfig}" 2>/dev/null) \
+        && release_fp=$(chains_release_public_key_fingerprint "${kubeconfig}" 2>/dev/null) \
+        && [ -n "${chains_fp}" ] \
+        && [ "${release_fp}" = "${chains_fp}" ]; do
+        if [ "${waited}" -ge 180 ]; then
+            echo "ERROR: Hub ${CHAINS_RELEASE_PUBLIC_KEY_NS}/public-key does not match ${ns}/public-key after ${waited}s (release=${release_fp:-missing} chains=${chains_fp:-missing})" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    echo "Hub release public key matches Chains public key (${chains_fp})"
+}
+
+# Extract named Secret keys into dir as files (mode 0600). Only the listed keys
+# are copied (whitelist). Values are not logged. Key names with '/' or '..'
+# are rejected (CWE-22).
+extract_secret_keys() {
+    local kubeconfig=$1
+    local name=$2
+    local ns=$3
+    local dir=$4
+    shift 4
+    local key b64
+
+    if [ "$#" -eq 0 ]; then
+        echo "ERROR: extract_secret_keys requires at least one key name" >&2
+        return 1
+    fi
+    for key in "$@"; do
+        case "${key}" in
+            */*|*..*)
+                echo "ERROR: Refusing unsafe Secret key name '${key}'" >&2
+                return 1
+                ;;
+        esac
+        b64=$(chains_secret_data_b64 "${kubeconfig}" "${name}" "${ns}" "${key}") \
+            || { echo "ERROR: Failed to read ${ns}/${name} key '${key}'" >&2; return 1; }
+        if ! chains_b64_present "${b64}"; then
+            echo "ERROR: Empty value for ${ns}/${name} key '${key}'" >&2
+            return 1
+        fi
+        decode_b64 "${b64}" >"${dir}/${key}" \
+            || { echo "ERROR: Failed to decode ${ns}/${name} key '${key}'" >&2; return 1; }
+        if [ ! -s "${dir}/${key}" ]; then
+            echo "ERROR: Decoded ${ns}/${name} key '${key}' is empty" >&2
+            return 1
+        fi
+        chmod 600 "${dir}/${key}"
+    done
+}
+
+# Recreate a Secret from a kubectl get -o yaml snapshot. Deletes first so
+# immutable Secrets (Cosign signing-secrets) can be restored.
+restore_secret_from_yaml() {
+    local kubeconfig=$1
+    local name=$2
+    local ns=$3
+    local yaml=$4
+
+    [ -s "${yaml}" ] || return 1
+    kc "${kubeconfig}" delete secret "${name}" -n "${ns}" --ignore-not-found >/dev/null
+    kc "${kubeconfig}" apply -f "${yaml}" >/dev/null
+}
+
+# Delete (immutable-safe) then create Secret from files in dir via --from-file.
+# If a Secret already exists, snapshot it first and restore on create failure so a
+# transient API error cannot leave the spoke without a previously usable signer.
+replace_secret_from_dir() {
+    local kubeconfig=$1
+    local name=$2
+    local ns=$3
+    local dir=$4
+    local args=()
+    local f base backup=""
+
+    for f in "${dir}"/*; do
+        [ -f "${f}" ] || continue
+        base=$(basename "${f}")
+        args+=(--from-file="${base}=${f}")
+    done
+    if [ "${#args[@]}" -eq 0 ]; then
+        echo "ERROR: No files to create Secret ${ns}/${name}" >&2
+        return 1
+    fi
+
+    if kc "${kubeconfig}" get secret "${name}" -n "${ns}" >/dev/null 2>&1; then
+        backup="${dir}/.backup-${name}.yaml"
+        kc "${kubeconfig}" get secret "${name}" -n "${ns}" -o yaml >"${backup}" \
+            || { echo "ERROR: Failed to snapshot ${ns}/${name} before replace" >&2; return 1; }
+        chmod 600 "${backup}"
+    fi
+
+    kc "${kubeconfig}" delete secret "${name}" -n "${ns}" --ignore-not-found >/dev/null
+    if kc "${kubeconfig}" create secret generic "${name}" -n "${ns}" "${args[@]}" >/dev/null; then
+        return 0
+    fi
+
+    echo "ERROR: Failed to create ${ns}/${name} after delete" >&2
+    if [ -n "${backup}" ]; then
+        echo "ERROR: Restoring previous ${ns}/${name}" >&2
+        # Object is already gone; apply recreates from the snapshot.
+        if ! kc "${kubeconfig}" apply -f "${backup}" >/dev/null; then
+            echo "ERROR: Restore of ${ns}/${name} also failed" >&2
+        fi
+    fi
+    return 1
+}
+
+# Copy hub Chains signing-secrets + public-key to a spoke (hub is source of truth).
+# Skips rewrite when public fingerprints and private material already match.
+# Temp files use umask 077 (CWE-59).
+sync_chains_signing_secrets_to_spoke() {
+    local hub_kc=$1
+    local spoke_kc=$2
+    local ns=${CHAINS_NS}
+    local hub_fp release_fp spoke_fp signing_fp pub_fp tmp old_umask signing_backup
+
+    hub_fp=$(chains_public_key_fingerprint "${hub_kc}") \
+        || { echo "ERROR: Failed to read hub Chains public-key fingerprint" >&2; exit 1; }
+    # Spokes get the tekton-pipelines key. Release verification reads the
+    # openshift-pipelines copy on the hub; refuse to sync when they differ.
+    release_fp=$(chains_release_public_key_fingerprint "${hub_kc}") \
+        || { echo "ERROR: Failed to read hub ${CHAINS_RELEASE_PUBLIC_KEY_NS}/public-key fingerprint" >&2; exit 1; }
+    if [ "${release_fp}" != "${hub_fp}" ]; then
+        echo "ERROR: Hub ${CHAINS_RELEASE_PUBLIC_KEY_NS}/public-key does not match ${ns}/public-key (release=${release_fp} chains=${hub_fp})" >&2
+        exit 1
+    fi
+
+    # Skip only when the spoke has every required key, both pubs match the hub
+    # (DER fingerprint — tolerant of PEM trailing-newline drift), and
+    # cosign.key / cosign.password match the hub. A missing key must not skip.
+    if chains_secret_has_keys "${spoke_kc}" signing-secrets "${ns}" \
+            "${CHAINS_SIGNING_SECRET_KEYS[@]}" \
+        && chains_secret_has_keys "${spoke_kc}" public-key "${ns}" \
+            "${CHAINS_PUBLIC_KEY_SECRET_KEYS[@]}" \
+        && spoke_fp=$(chains_public_key_fingerprint "${spoke_kc}" 2>/dev/null) \
+        && [ "${spoke_fp}" = "${hub_fp}" ] \
+        && signing_fp=$(chains_cosign_pub_fingerprint "${spoke_kc}" signing-secrets "${ns}" 2>/dev/null) \
+        && [ "${signing_fp}" = "${hub_fp}" ] \
+        && chains_signing_material_matches "${hub_kc}" "${spoke_kc}" "${ns}"; then
+        echo "  Chains signing key already matches hub (${hub_fp})"
+        return 0
+    fi
+
+    echo "  Syncing hub Chains signing-secrets and public-key to spoke..."
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/konflux-chains-sync.XXXXXX")
+    old_umask=$(umask)
+    umask 077
+    # Expand ${tmp} when the trap runs so a quote in TMPDIR cannot break cleanup.
+    trap 'rm -rf -- "${tmp}"' EXIT
+
+    mkdir -p "${tmp}/signing-secrets" "${tmp}/public-key"
+    if ! extract_secret_keys "${hub_kc}" signing-secrets "${ns}" \
+            "${tmp}/signing-secrets" "${CHAINS_SIGNING_SECRET_KEYS[@]}"; then
+        echo "ERROR: Failed to export hub signing-secrets" >&2
+        exit 1
+    fi
+    if ! extract_secret_keys "${hub_kc}" public-key "${ns}" \
+            "${tmp}/public-key" "${CHAINS_PUBLIC_KEY_SECRET_KEYS[@]}"; then
+        echo "ERROR: Failed to export hub public-key" >&2
+        exit 1
+    fi
+
+    # Exported pair must agree (canonical DER) before we touch the spoke.
+    signing_fp=$(fingerprint_cosign_pub_file "${tmp}/signing-secrets/cosign.pub") \
+        || { echo "ERROR: Missing/unparseable cosign.pub in exported signing-secrets" >&2; exit 1; }
+    pub_fp=$(fingerprint_cosign_pub_file "${tmp}/public-key/cosign.pub") \
+        || { echo "ERROR: Missing/unparseable cosign.pub in exported public-key" >&2; exit 1; }
+    if [ "${signing_fp}" != "${pub_fp}" ] || [ "${pub_fp}" != "${hub_fp}" ]; then
+        echo "ERROR: Hub Chains key pair changed during export (signing=${signing_fp} public=${pub_fp} hub=${hub_fp})" >&2
+        exit 1
+    fi
+
+    if ! replace_secret_from_dir "${spoke_kc}" signing-secrets "${ns}" "${tmp}/signing-secrets"; then
+        echo "ERROR: Failed to apply signing-secrets on spoke" >&2
+        exit 1
+    fi
+    if ! replace_secret_from_dir "${spoke_kc}" public-key "${ns}" "${tmp}/public-key"; then
+        echo "ERROR: Failed to apply public-key on spoke" >&2
+        # signing-secrets already moved; roll it back so the spoke is not left
+        # signing with the hub private key while public-key is old or missing.
+        signing_backup="${tmp}/signing-secrets/.backup-signing-secrets.yaml"
+        if [ -s "${signing_backup}" ]; then
+            echo "ERROR: Rolling back spoke signing-secrets after public-key failure" >&2
+            if ! restore_secret_from_yaml "${spoke_kc}" signing-secrets "${ns}" "${signing_backup}"; then
+                echo "ERROR: Rollback of signing-secrets also failed" >&2
+            fi
+        else
+            echo "ERROR: Removing spoke signing-secrets created during failed sync" >&2
+            kc "${spoke_kc}" delete secret signing-secrets -n "${ns}" --ignore-not-found >/dev/null || true
+        fi
+        exit 1
+    fi
+
+    trap - EXIT
+    rm -rf -- "${tmp}"
+    umask "${old_umask}"
+
+    if ! chains_secret_has_keys "${spoke_kc}" signing-secrets "${ns}" \
+            "${CHAINS_SIGNING_SECRET_KEYS[@]}"; then
+        echo "ERROR: Spoke signing-secrets missing required cosign keys after sync" >&2
+        exit 1
+    fi
+    spoke_fp=$(chains_public_key_fingerprint "${spoke_kc}") \
+        || { echo "ERROR: Spoke public-key missing after sync" >&2; exit 1; }
+    signing_fp=$(chains_cosign_pub_fingerprint "${spoke_kc}" signing-secrets "${ns}") \
+        || { echo "ERROR: Spoke signing-secrets cosign.pub missing after sync" >&2; exit 1; }
+    if [ "${spoke_fp}" != "${hub_fp}" ] || [ "${signing_fp}" != "${hub_fp}" ]; then
+        echo "ERROR: Spoke Chains fingerprint mismatch after sync (public=${spoke_fp} signing=${signing_fp} hub=${hub_fp})" >&2
+        exit 1
+    fi
+    if ! chains_signing_material_matches "${hub_kc}" "${spoke_kc}" "${ns}"; then
+        echo "ERROR: Spoke signing-secrets cosign.key or cosign.password does not match hub" >&2
+        exit 1
+    fi
+    echo "  Synced Chains signing key (${hub_fp})"
+}
+
 wire_multikueue() {
     local hub_kc=$1
     shift
@@ -462,12 +838,14 @@ wire_multikueue() {
     echo "Hub: install Kueue + enable TektonConfig kueue Hub..."
     install_kueue "${hub_kc}"
     enable_hub_tekton_kueue "${hub_kc}"
+    ensure_hub_chains_signing_secret "${hub_kc}"
 
     for s in "${spoke_clusters[@]}"; do
         skc="$(kubeconfig_path "${s}")"
         echo "Spoke ${s}: install Kueue + Tekton kueue Spoke..."
         install_kueue "${skc}"
         install_tekton_on_spoke "${skc}"
+        sync_chains_signing_secrets_to_spoke "${hub_kc}" "${skc}"
     done
 
     echo "Configuring queues and MultiKueue registration..."
