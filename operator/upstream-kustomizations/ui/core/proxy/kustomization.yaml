@@ -16,7 +16,7 @@ images:
 - digest: sha256:db96001b5cf05b797114438aa8c959e55fff0d1561fb50f22086a8625a5315a6
   name: quay.io/konflux-ci/konflux-ui
   newName: quay.io/konflux-ci/konflux-ui
-- digest: sha256:2b031526839739c36179a917273494762b9a753dd669afdd03f184f6e50181c8
+- digest: sha256:ce448b27403edd9393dea74dca7eeb21d95ee48c20f5bc62eb6aba9ac9bf3fc1
   name: registry.access.redhat.com/hi/oauth2-proxy
   newName: registry.access.redhat.com/hi/oauth2-proxy
 - digest: sha256:e23d7193378726c52c938518004be9e927f1838b41b537fa3911d84febbeb2be
