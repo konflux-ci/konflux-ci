@@ -18,6 +18,13 @@ Skip review for PRs that only update lock files (`package-lock.json`,
 `yarn.lock`). Approve without sub-agents and apply `ready-for-merge` if CI
 passes. If the diff also touches non-lock files, fall through to normal review.
 
+## CWE security pass
+
+When the fullsend review agent is producing the review result, follow
+[cwe-security-review](../cwe-security-review/SKILL.md) on every review
+that is not skipped. Same skips as this skill: lock-file-only PRs and
+companion-eligible MintMaker/Renovate parents.
+
 ## Upstream / downstream hygiene
 
 This repo is upstream. Diffs must not name specific downstream consumers.
