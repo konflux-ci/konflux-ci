@@ -236,8 +236,8 @@ github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793 h1:MTG0Xx
 github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793/go.mod h1:t5hEF3UxBbxKtVBXrJ80hanQ0IO5dflVybbC6AZeEa8=
 github.com/konflux-ci/image-controller v0.0.0-20261209161633-ddd0b0930c37 h1:tAwtMUEgYmXZKrymhseaog0gXeSWajQqdGWvQ14/C+Y=
 github.com/konflux-ci/image-controller v0.0.0-20261209161633-ddd0b0930c37/go.mod h1:P7W/6Psioe25e1eO3ohtHQqa5LzCYn7nbVyY0+3XV4Q=
-github.com/konflux-ci/integration-service v0.0.0-20261210131941-604d1424ea7b h1:goLMAK/JhuoQGdLVBre0GsJovGT2d+5pMJ+SZXMiay8=
-github.com/konflux-ci/integration-service v0.0.0-20261210131941-604d1424ea7b/go.mod h1:e0rTh4eq0KTC+edcwMaQgBN4icEbOwU38rYiSVDd/Nc=
+github.com/konflux-ci/integration-service v0.0.0-20261220041214-c95a321911cd h1:fgytkPqoKN9lnyprOhvwLoXL6uDkCSg984uMrjjBclw=
+github.com/konflux-ci/integration-service v0.0.0-20261220041214-c95a321911cd/go.mod h1:e0rTh4eq0KTC+edcwMaQgBN4icEbOwU38rYiSVDd/Nc=
 github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825 h1:dx6kcf6cBy9Yub9hzoXPLo899qU4yf1DqdWoXLGyGmA=
 github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825/go.mod h1:pSxVvl3jAjQQG352j9gsxOegTQeY+1SGbVyEXj/PRDQ=
 github.com/konflux-ci/release-service v0.0.0-20261113085544-46488d998d96 h1:3VD/Yy2Cv2R1o76OMhlgKRgU6TNyodlsDdXev9XdS5Q=
