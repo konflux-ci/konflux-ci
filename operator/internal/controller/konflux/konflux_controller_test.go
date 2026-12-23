@@ -46,6 +46,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/info"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/integrationservice"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/internalregistry"
+	"github.com/konflux-ci/konflux-ci/operator/internal/controller/multikueuetenantsync"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/namespacelister"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/rbac"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/releaseservice"
@@ -76,6 +77,7 @@ var _ = Describe("Konflux Controller", func() {
 			&konfluxv1alpha1.KonfluxCLI{ObjectMeta: metav1.ObjectMeta{Name: cli.CRName}},
 			&konfluxv1alpha1.KonfluxInternalRegistry{ObjectMeta: metav1.ObjectMeta{Name: internalregistry.CRName}},
 			&konfluxv1alpha1.KonfluxSegmentBridge{ObjectMeta: metav1.ObjectMeta{Name: segmentbridge.CRName}},
+			&konfluxv1alpha1.KonfluxMultiKueueTenantSync{ObjectMeta: metav1.ObjectMeta{Name: multikueuetenantsync.CRName}},
 			&konfluxv1alpha1.KonfluxImageController{ObjectMeta: metav1.ObjectMeta{Name: imagecontroller.CRName}},
 		}
 	}
@@ -579,6 +581,111 @@ var _ = Describe("Konflux Controller", func() {
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: segmentbridge.CRName},
 					&konfluxv1alpha1.KonfluxSegmentBridge{})
 				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "SegmentBridge CR should be deleted when enabled changes to false")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
+	Context("MultiKueueTenantSync conditional enablement", func() {
+		const resourceName = "konflux"
+
+		It("should not create MultiKueueTenantSync CR when omitted", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			cr := &konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.Konflux{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
+				g.Expect(apimeta.FindStatusCondition(updated.GetConditions(), constant.ConditionTypeReady)).NotTo(BeNil())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			err := k8sClient.Get(ctx, types.NamespacedName{Name: multikueuetenantsync.CRName},
+				&konfluxv1alpha1.KonfluxMultiKueueTenantSync{})
+			Expect(errors.IsNotFound(err)).To(BeTrue())
+		})
+
+		It("should create MultiKueueTenantSync CR when enabled and pass through spec", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			enabled := true
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
+						Enabled: &enabled,
+						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+							Schedule: "*/5 * * * *",
+							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
+								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			Eventually(func(g Gomega) {
+				ts := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: multikueuetenantsync.CRName}, ts)).To(Succeed())
+				g.Expect(ts.Spec.Schedule).To(Equal("*/5 * * * *"))
+				g.Expect(ts.Spec.SpokeKubeconfigSecretRefs).To(HaveLen(1))
+				g.Expect(ts.Spec.SpokeKubeconfigSecretRefs[0].SpokeName).To(Equal("konflux-spoke-1"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("should reject enabled MultiKueueTenantSync without spokeKubeconfigSecretRefs (CEL)", func(ctx context.Context) {
+			enabled := true
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
+						Enabled: &enabled,
+					},
+				},
+			}
+			err := k8sClient.Create(ctx, cr)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("spokeKubeconfigSecretRefs"))
+		})
+
+		It("should delete MultiKueueTenantSync CR when enabled changes to false", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			enabled := true
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
+						Enabled: &enabled,
+						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
+								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: multikueuetenantsync.CRName},
+					&konfluxv1alpha1.KonfluxMultiKueueTenantSync{})).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			updatedKonflux := &konfluxv1alpha1.Konflux{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
+			disabled := false
+			updatedKonflux.Spec.MultiKueueTenantSync = &konfluxv1alpha1.MultiKueueTenantSyncConfig{Enabled: &disabled}
+			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				err := k8sClient.Get(ctx, types.NamespacedName{Name: multikueuetenantsync.CRName},
+					&konfluxv1alpha1.KonfluxMultiKueueTenantSync{})
+				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
@@ -1282,6 +1389,9 @@ var _ = Describe("Konflux Controller", func() {
 				{"image-controller", imagecontroller.CRName, func() client.Object { return &konfluxv1alpha1.KonfluxImageController{} }},
 				{"internal-registry", internalregistry.CRName, func() client.Object { return &konfluxv1alpha1.KonfluxInternalRegistry{} }},
 				{"segment-bridge", segmentbridge.CRName, func() client.Object { return &konfluxv1alpha1.KonfluxSegmentBridge{} }},
+				{"multikueue-tenant-sync", multikueuetenantsync.CRName, func() client.Object {
+					return &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
+				}},
 			}
 		}
 
@@ -1295,6 +1405,14 @@ var _ = Describe("Konflux Controller", func() {
 					ImageController:  &konfluxv1alpha1.ImageControllerConfig{Enabled: boolPtr(true)},
 					InternalRegistry: &konfluxv1alpha1.InternalRegistryConfig{Enabled: boolPtr(true)},
 					Telemetry:        &konfluxv1alpha1.TelemetryConfig{Enabled: boolPtr(true)},
+					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
+						Enabled: boolPtr(true),
+						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
+								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
+							},
+						},
+					},
 				},
 			}
 			Expect(k8sClient.Create(ctx, cr)).To(Succeed())

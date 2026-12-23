@@ -59,6 +59,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/integrationservice"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/internalregistry"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/konflux"
+	"github.com/konflux-ci/konflux-ci/operator/internal/controller/multikueuetenantsync"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/namespacelister"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/rbac"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/releaseservice"
@@ -488,6 +489,15 @@ func main() {
 		ClusterInfo: clusterInfo,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxSegmentBridge")
+		os.Exit(1)
+	}
+	if err = (&multikueuetenantsync.KonfluxMultiKueueTenantSyncReconciler{
+		Client:      mgr.GetClient(),
+		Scheme:      mgr.GetScheme(),
+		APIReader:   mgr.GetAPIReader(),
+		ObjectStore: objectStore,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "KonfluxMultiKueueTenantSync")
 		os.Exit(1)
 	}
 	if err = (&cli.KonfluxCLIReconciler{

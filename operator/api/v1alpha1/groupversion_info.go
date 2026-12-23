@@ -51,6 +51,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&KonfluxInfo{}, &KonfluxInfoList{},
 		&KonfluxIntegrationService{}, &KonfluxIntegrationServiceList{},
 		&KonfluxInternalRegistry{}, &KonfluxInternalRegistryList{},
+		&KonfluxMultiKueueTenantSync{}, &KonfluxMultiKueueTenantSyncList{},
 		&KonfluxNamespaceLister{}, &KonfluxNamespaceListerList{},
 		&KonfluxRBAC{}, &KonfluxRBACList{},
 		&KonfluxReleaseService{}, &KonfluxReleaseServiceList{},

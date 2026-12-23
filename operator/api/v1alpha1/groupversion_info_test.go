@@ -52,6 +52,8 @@ func TestAddToScheme(t *testing.T) {
 		"KonfluxIntegrationServiceList",
 		"KonfluxInternalRegistry",
 		"KonfluxInternalRegistryList",
+		"KonfluxMultiKueueTenantSync",
+		"KonfluxMultiKueueTenantSyncList",
 		"KonfluxNamespaceLister",
 		"KonfluxNamespaceListerList",
 		"KonfluxRBAC",

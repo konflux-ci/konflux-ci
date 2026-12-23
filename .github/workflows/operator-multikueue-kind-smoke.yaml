@@ -46,7 +46,7 @@ jobs:
   multikueue-kind-smoke:
     name: Kind MultiKueue hub+spoke (ARM64)
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 60
+    timeout-minutes: 90
     needs: check-changes
     if: needs.check-changes.outputs.run == 'true'
     env:
@@ -133,7 +133,7 @@ jobs:
           # KUBECONFIG inherited from GITHUB_ENV (merged file from deploy step).
         run: |
           set -euo pipefail
-          go test ./multikueuekind/ -v -timeout 45m --ginkgo.v
+          go test ./multikueuekind/ -v -timeout 60m --ginkgo.v
 
       - name: Collect failure diagnostics
         if: failure()
