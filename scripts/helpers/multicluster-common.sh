@@ -61,14 +61,15 @@ load_image_into_kind() {
     fi
 }
 
+# Decode base64 to stdout. Streams without $(...) so trailing newlines in the
+# decoded bytes are preserved (needed for cosign.password exact compare/copy).
 decode_b64() {
     local data=$1
-    local out
-    if out=$(printf '%s' "${data}" | base64 -d 2>/dev/null); then
-        printf '%s' "${out}"
+    # Linux: base64 -d; macOS: base64 -D (and some Linux builds accept -D).
+    if ( set -o pipefail; printf '%s' "${data}" | base64 -d 2>/dev/null ); then
         return 0
     fi
-    printf '%s' "${data}" | base64 -D
+    ( set -o pipefail; printf '%s' "${data}" | base64 -D )
 }
 
 kc() {
