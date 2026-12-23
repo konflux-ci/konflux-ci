@@ -420,18 +420,19 @@ spec:
                         - message: at least one pipeline with a bundle must be provided
                             when removeDefaults is true
                           rule: '!has(self.removeDefaults) || !self.removeDefaults
-                            || self.pipelines.exists(p, !has(p.removed) || !p.removed)'
+                            || (has(self.pipelines) && self.pipelines.exists(p, !has(p.removed)
+                            || !p.removed))'
                         - message: defaultPipelineName must reference a pipeline in
                             the pipelines list when removeDefaults is true
                           rule: '!has(self.removeDefaults) || !self.removeDefaults
-                            || !has(self.defaultPipelineName) || self.pipelines.exists(p,
-                            p.name == self.defaultPipelineName && (!has(p.removed)
-                            || !p.removed))'
+                            || !has(self.defaultPipelineName) || (has(self.pipelines)
+                            && self.pipelines.exists(p, p.name == self.defaultPipelineName
+                            && (!has(p.removed) || !p.removed)))'
                         - message: defaultPipelineName must not reference a pipeline
                             that is being removed
-                          rule: '!has(self.defaultPipelineName) || !self.pipelines.exists(p,
-                            p.name == self.defaultPipelineName && has(p.removed) &&
-                            p.removed)'
+                          rule: '!has(self.defaultPipelineName) || !has(self.pipelines)
+                            || !self.pipelines.exists(p, p.name == self.defaultPipelineName
+                            && has(p.removed) && p.removed)'
                       trustedCA:
                         description: |-
                           TrustedCA retargets the baked-in extra-file CA mount to a ConfigMap in
