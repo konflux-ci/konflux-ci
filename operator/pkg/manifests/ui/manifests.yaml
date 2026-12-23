@@ -825,7 +825,7 @@ spec:
             secretKeyRef:
               key: cookie-secret
               name: oauth2-proxy-cookie-secret
-        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:2b031526839739c36179a917273494762b9a753dd669afdd03f184f6e50181c8
+        image: registry.access.redhat.com/hi/oauth2-proxy@sha256:ce448b27403edd9393dea74dca7eeb21d95ee48c20f5bc62eb6aba9ac9bf3fc1
         name: oauth2-proxy
         ports:
         - containerPort: 6000
