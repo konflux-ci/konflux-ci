@@ -451,9 +451,7 @@ jobs:
       - name: Set build pipeline bundle (min)
         if: matrix.test_scope == 'integration+e2e'
         working-directory: ${{ github.workspace }}
-        run: |
-          BUNDLE=$(yq eval-all 'select(.kind == "ConfigMap" and .metadata.name == "build-pipeline-config") | .data["config.yaml"]' operator/pkg/manifests/build-service/manifests.yaml | yq eval '.pipelines[] | select(.name == "docker-build-oci-ta-min") | .bundle' -)
-          echo "CUSTOM_DOCKER_BUILD_OCI_TA_MIN_PIPELINE_BUNDLE=$BUNDLE" >> $GITHUB_ENV
+        run: scripts/operator-e2e/prepare-conformance-env.sh "${GITHUB_WORKSPACE}"
 
       - name: Run E2E tests
         if: matrix.test_scope == 'integration+e2e'
