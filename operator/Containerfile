@@ -24,7 +24,9 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
     go build -a \
     -ldflags "-X github.com/konflux-ci/konflux-ci/operator/pkg/version.Version=${OPERATOR_VERSION:-unknown} \
               -X github.com/konflux-ci/konflux-ci/operator/pkg/version.GitCommit=${GIT_COMMIT:-unknown}" \
-    -o /opt/app-root/manager ./cmd/main.go
+    -o /opt/app-root/manager ./cmd/main.go \
+ && CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -a -o /opt/app-root/tenantsync ./cmd/tenantsync
 
 # Use UBI minimal as base image
 FROM registry.access.redhat.com/ubi10/ubi-minimal@sha256:370f1ad9dd0476c032fd13e8d62804ae1d076721300eaa28146ca4c9a9fe0686
@@ -32,6 +34,7 @@ ARG OPERATOR_VERSION
 WORKDIR /
 
 COPY --from=builder /opt/app-root/manager .
+COPY --from=builder /opt/app-root/tenantsync .
 COPY LICENSE /licenses/
 USER 65532:65532
 

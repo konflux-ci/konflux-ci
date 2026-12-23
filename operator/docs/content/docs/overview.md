@@ -35,11 +35,11 @@ any conformant distribution.
 
 - **Installation types** - the `installationType` field controls which services the
   operator deploys. `standard` (default) deploys all core services; `spoke` deploys
-  Info and RBAC by default for MultiKueue spoke clusters. Three optional components
-  (image controller, internal registry, telemetry) have their own `enabled` field
-  and can be toggled independently of the installation type. Enabling the image
-  controller or internal registry in spoke also deploys Cert Manager for TLS.
-  Disabled components are cleaned up automatically - no orphaned resources left behind.
+  Info and RBAC by default for MultiKueue spoke clusters. Optional components have
+  their own `enabled` field and can be toggled independently of the installation
+  type. Enabling the image controller or internal registry in spoke also deploys
+  Cert Manager for TLS. Disabled components are cleaned up automatically - no
+  orphaned resources left behind.
 
 - **Identity provider configuration** - Dex connectors (GitHub, OpenShift, OIDC, LDAP,
   static passwords) are configured directly in the `Konflux` CR, removing the need to
@@ -109,6 +109,7 @@ image controller or internal registry also deploys Cert Manager for TLS.
 | **Image Controller** _(opt-in)_ | any (independent) | Automatically provisions Quay.io image repositories when components are onboarded via the UI. |
 | **Internal Registry** _(opt-in)_ | any (independent) | An in-cluster OCI registry for local or air-gapped environments. |
 | **Telemetry** _(opt-in)_ | any (independent) | Segment bridge for usage telemetry reporting. |
+| **MultiKueue Tenant Sync** _(opt-in)_ | any (independent) | CronJob that syncs labeled tenant Namespaces and LocalQueues from the hub to MultiKueue spokes. |
 
 To learn more about configuring specific components, see the [Guides]({{< relref "guides" >}}) section.
 

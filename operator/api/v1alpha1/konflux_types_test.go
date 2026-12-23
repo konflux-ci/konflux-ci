@@ -121,6 +121,12 @@ func TestKonfluxSpec_StandardDefaults(t *testing.T) {
 	g.Expect(spec.IsImageControllerEnabled()).To(gomega.BeFalse(), "imageController defaults to disabled")
 	g.Expect(spec.IsInternalRegistryEnabled()).To(gomega.BeFalse(), "internalRegistry defaults to disabled")
 	g.Expect(spec.IsTelemetryEnabled()).To(gomega.BeFalse(), "telemetry defaults to disabled")
+	g.Expect(spec.IsMultiKueueTenantSyncEnabled()).To(gomega.BeFalse(),
+		"multiKueueTenantSync defaults to disabled")
+
+	enabled := true
+	spec.MultiKueueTenantSync = &MultiKueueTenantSyncConfig{Enabled: &enabled}
+	g.Expect(spec.IsMultiKueueTenantSyncEnabled()).To(gomega.BeTrue())
 }
 
 // TestKonfluxSpec_ExplicitStandard verifies that explicitly setting

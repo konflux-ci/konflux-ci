@@ -408,7 +408,13 @@ and Integration Service event-type labels:
 
 > **Note:** Kueue, tekton-kueue, multi-platform-controller, and MintMaker are
 > not deployed by the Konflux operator. They are deployed and
-> configured separately.
+> configured separately. The operator can optionally enable
+> `multiKueueTenantSync` (a CronJob that syncs tenant Namespaces/LocalQueues
+> to MultiKueue spokes). **This feature is experimental** — its API and behavior
+> may change in non-backward-compatible ways. Optional `spec.tenantSelector` and
+> `spec.spokeClusterQueue` override the CronJob defaults
+> (`konflux-ci.dev/type=tenant`, `cluster-pipeline-queue`); see
+> [Local MultiKueue (Kind)]({{< relref "../installation/install-multicluster-local" >}}).
 
 - [Kueue documentation](https://kueue.sigs.k8s.io/docs/)
 - [tekton-kueue repository](https://github.com/konflux-ci/tekton-kueue)

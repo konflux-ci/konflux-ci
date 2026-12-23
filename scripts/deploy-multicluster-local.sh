@@ -76,6 +76,8 @@ KIND_MEMORY_GB="${KIND_MEMORY_GB:-6}"
 SKIP_SECRETS="${SKIP_SECRETS:-true}"
 # Default on: #10551 AC requires authenticated hub→spoke API check.
 VERIFY_HUB_SPOKE_API="${VERIFY_HUB_SPOKE_API:-1}"
+# Enable MultiKueue tenant Namespace/LocalQueue sync on the hub (independent of SKIP_SECRETS).
+ENABLE_MULTIKUEUE_TENANT_SYNC="${ENABLE_MULTIKUEUE_TENANT_SYNC:-1}"
 WORK_DIR="${WORK_DIR:-}"
 
 need_cmd kind
@@ -139,6 +141,7 @@ echo "  Spokes:          ${SPOKE_COUNT} × ${SPOKE_CLUSTER_PREFIX}-N (via deploy
 echo "  Install method:  ${OPERATOR_INSTALL_METHOD}"
 echo "  Operator image:  ${OPERATOR_IMG}"
 echo "  Verify API:      ${VERIFY_HUB_SPOKE_API}"
+echo "  Tenant sync:     ${ENABLE_MULTIKUEUE_TENANT_SYNC}"
 echo "  Work dir:        ${WORK_DIR}"
 echo ""
 
@@ -301,6 +304,16 @@ else
     echo "Skipping hub→spoke API verify (VERIFY_HUB_SPOKE_API=${VERIFY_HUB_SPOKE_API})."
 fi
 
+if [ "${ENABLE_MULTIKUEUE_TENANT_SYNC}" = "1" ]; then
+    echo ""
+    echo "=== MultiKueue tenant sync (hub→spoke Namespaces + LocalQueues) ==="
+    mc_stage_start "tenant sync"
+    enable_multikueue_tenant_sync "${HUB_KUBECONFIG}" "${SPOKE_CLUSTERS[@]}"
+    mc_stage_end "tenant sync"
+else
+    echo "Skipping MultiKueue tenant sync (ENABLE_MULTIKUEUE_TENANT_SYNC=${ENABLE_MULTIKUEUE_TENANT_SYNC})."
+fi
+
 EXPECTED_CLUSTERS=$((1 + SPOKE_COUNT))
 ACTUAL_CLUSTERS=$(kind get clusters | grep -cE "^(${HUB_CLUSTER}|${SPOKE_CLUSTER_PREFIX}-[0-9]+)$" || true)
 if [ "${ACTUAL_CLUSTERS}" -lt "${EXPECTED_CLUSTERS}" ]; then
@@ -324,6 +337,9 @@ echo "  Hub kubeconfig:  ${HUB_KUBECONFIG}"
 echo "  Merged kubeconfig (smoke): ${MERGED_KUBECONFIG}"
 echo "  Smoke namespace:  multikueue-smoke"
 echo "  MultiKueueCluster + AdmissionCheck: Active"
+if [ "${ENABLE_MULTIKUEUE_TENANT_SYNC}" = "1" ]; then
+    echo "  Tenant sync:     enabled (CronJob tenant-sync/tenant-sync)"
+fi
 echo ""
 mc_print_stage_timings "${MC_TOTAL_ELAPSED}"
 echo ""

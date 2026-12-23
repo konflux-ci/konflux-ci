@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"time"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -28,6 +29,26 @@ const (
 	kueueQueueNameLabel      = "kueue.x-k8s.io/queue-name"
 	appstudioServiceLabel    = "appstudio.openshift.io/service"
 	appstudioServiceRelease  = "release"
+
+	// Mirror operator constants (cannot import operator/internal from this module).
+	tenantSyncChildCRName      = "konflux-multikueue-tenant-sync"
+	tenantSyncNamespace        = "tenant-sync"
+	tenantSyncCronJobName      = "tenant-sync"
+	operatorNamespace          = "konflux-operator"
+	operatorDeploymentName     = "konflux-operator-controller-manager"
+	operatorManagerContainer   = "manager"
+	tenantSyncContainerName    = "tenantsync"
+	// tenantSyncTestNSPrefix + unique suffix per It (avoids rerun races with
+	// terminating hub/spoke objects from a prior run).
+	tenantSyncTestNSPrefix   = "tenant-sync-smoke-"
+	tenantSyncTestLocalQueue = "pipelines-queue"
+	// tenantSyncUnmanagedLQ is a spoke-only LocalQueue (no sync ownership
+	// markers) used to assert leave-alone during managed LQ GC.
+	tenantSyncUnmanagedLQ = "unmanaged-queue"
+
+	// tenantSyncScheduleWait covers activeDeadlineSeconds (300s) + one
+	// schedule tick (* * * * *) + margin when waiting on the CronJob.
+	tenantSyncScheduleWait = 6 * time.Minute
 )
 
 // spokeTarget is one Kind spoke cluster under test.

@@ -10,8 +10,14 @@ import (
 	. "github.com/onsi/gomega"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
@@ -73,6 +79,214 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 			k := &konfluxv1alpha1.Konflux{}
 			Expect(s.client.Get(context.Background(), types.NamespacedName{Name: "konflux"}, k)).To(Succeed())
 			GinkgoWriter.Printf("  spoke %s Konflux Ready=%v\n", s.name, k.IsReady())
+		}
+	})
+
+	It("has Ready MultiKueue tenant-sync with CronJob using the operator image", func() {
+		Eventually(func(g Gomega) {
+			cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
+			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
+				Name: tenantSyncChildCRName,
+			}, cr)).To(Succeed())
+			ready := apimeta.FindStatusCondition(cr.Status.Conditions, "Ready")
+			g.Expect(ready).NotTo(BeNil(), "Ready condition")
+			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), "Ready: %s", ready.Message)
+		}).WithTimeout(3 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		deploy := &appsv1.Deployment{}
+		Expect(hubClient.Get(context.Background(), types.NamespacedName{
+			Name:      operatorDeploymentName,
+			Namespace: operatorNamespace,
+		}, deploy)).To(Succeed())
+		var operatorImage string
+		for i := range deploy.Spec.Template.Spec.Containers {
+			if deploy.Spec.Template.Spec.Containers[i].Name == operatorManagerContainer {
+				operatorImage = deploy.Spec.Template.Spec.Containers[i].Image
+				break
+			}
+		}
+		Expect(operatorImage).NotTo(BeEmpty(), "manager container image")
+
+		cj := &batchv1.CronJob{}
+		Expect(hubClient.Get(context.Background(), types.NamespacedName{
+			Name:      tenantSyncCronJobName,
+			Namespace: tenantSyncNamespace,
+		}, cj)).To(Succeed())
+		var cjImage string
+		for i := range cj.Spec.JobTemplate.Spec.Template.Spec.Containers {
+			if cj.Spec.JobTemplate.Spec.Template.Spec.Containers[i].Name == tenantSyncContainerName {
+				cjImage = cj.Spec.JobTemplate.Spec.Template.Spec.Containers[i].Image
+				break
+			}
+		}
+		Expect(cjImage).To(Equal(operatorImage),
+			"tenant-sync CronJob must use the co-located operator image")
+		GinkgoWriter.Printf("  tenant-sync CronJob image=%s (matches operator)\n", cjImage)
+	})
+
+	It("syncs a labeled tenant Namespace and LocalQueue to every spoke", func() {
+		ctx := context.Background()
+		tenantNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, tenantNS)
+		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		// Wait for the scheduled CronJob (* * * * *) rather than creating a
+		// manual Job (Forbid does not cover those and can race the schedule).
+		waitManagedNamespaceAndLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		for _, s := range spokes {
+			GinkgoWriter.Printf("  spoke %s has managed NS/%s + LocalQueue/%s\n",
+				s.name, tenantNS, tenantSyncTestLocalQueue)
+		}
+	})
+
+	// #10709 ACs 3–4: LQ delete GCs managed spoke copies (unmanaged left alone);
+	// hub Namespace delete removes managed spoke Namespaces. Label removal does
+	// not delete a managed spoke copy while the hub Namespace still exists.
+	It("GCs managed LocalQueues and Namespaces; preserves unmanaged queues and unlabeled managed NS", func() {
+		ctx := context.Background()
+		tenantNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, tenantNS)
+		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceAndLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		By("creating an unmanaged LocalQueue on every spoke in the synced namespace")
+		for _, s := range spokes {
+			unmanaged := &kueuev1beta2.LocalQueue{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      tenantSyncUnmanagedLQ,
+					Namespace: tenantNS,
+				},
+				Spec: kueuev1beta2.LocalQueueSpec{
+					ClusterQueue: kueuev1beta2.ClusterQueueReference(tenantsync.DefaultSpokeClusterQueue),
+				},
+			}
+			Expect(s.client.Create(ctx, unmanaged)).To(Succeed(), "spoke %s", s.name)
+			DeferCleanup(func() {
+				_ = crclient.IgnoreNotFound(s.client.Delete(context.Background(), unmanaged))
+			})
+		}
+
+		By("removing the hub tenant label; managed spoke Namespace must remain")
+		removeHubTenantLabel(ctx, tenantNS)
+		markerNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, markerNS)
+		createHubLocalQueue(ctx, markerNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceAndLocalQueue(ctx, markerNS, tenantSyncTestLocalQueue)
+		for _, s := range spokes {
+			gotNS := &corev1.Namespace{}
+			Expect(s.client.Get(ctx, types.NamespacedName{Name: tenantNS}, gotNS)).To(Succeed(),
+				"spoke %s", s.name)
+			Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+				"spoke %s managed NS must survive hub label removal", s.name)
+		}
+
+		By("deleting the hub LocalQueue while deselected; managed spoke copies GC, unmanaged stay")
+		deleteHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				err := s.client.Get(ctx, types.NamespacedName{
+					Name: tenantSyncTestLocalQueue, Namespace: tenantNS,
+				}, &kueuev1beta2.LocalQueue{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+					"spoke %s still has managed LocalQueue: %v", s.name, err)
+
+				gotUnmanaged := &kueuev1beta2.LocalQueue{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{
+					Name: tenantSyncUnmanagedLQ, Namespace: tenantNS,
+				}, gotUnmanaged)).To(Succeed(), "spoke %s unmanaged LocalQueue", s.name)
+				g.Expect(gotUnmanaged.Annotations[tenantsync.AnnotationManagedBy]).To(BeEmpty(),
+					"spoke %s unmanaged LocalQueue must not be adopted", s.name)
+
+				gotNS := &corev1.Namespace{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{Name: tenantNS}, gotNS)).To(Succeed(),
+					"spoke %s namespace", s.name)
+			}
+		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+
+		By("deleting the hub Namespace; managed spoke Namespaces are removed")
+		deleteHubNamespace(ctx, tenantNS)
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				err := s.client.Get(ctx, types.NamespacedName{Name: tenantNS}, &corev1.Namespace{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+					"spoke %s still has managed Namespace: %v", s.name, err)
+			}
+		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+
+		for _, s := range spokes {
+			GinkgoWriter.Printf("  spoke %s GC'd managed NS/%s after hub delete\n", s.name, tenantNS)
+		}
+	})
+
+	// #10709 AC5: pre-existing unmanaged spoke Namespace is not adopted; hub
+	// tenant label removal / hub Namespace delete do not delete it.
+	It("does not adopt or delete a pre-existing unmanaged spoke Namespace", func() {
+		ctx := context.Background()
+		unmanagedNS := uniqueTenantSyncNS()
+		// Progress marker: a second hub tenant that sync must create on spokes,
+		// proving a CronJob run happened before we trust the leave-alone asserts.
+		markerNS := uniqueTenantSyncNS()
+
+		By("pre-creating an unmanaged Namespace on every spoke")
+		for _, s := range spokes {
+			ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: unmanagedNS}}
+			Expect(s.client.Create(ctx, ns)).To(Succeed(), "spoke %s", s.name)
+			DeferCleanup(func() {
+				_ = crclient.IgnoreNotFound(s.client.Delete(context.Background(), ns))
+			})
+		}
+
+		By("creating matching hub tenant + a marker tenant that sync must claim")
+		createHubTenantNamespace(ctx, unmanagedNS)
+		createHubLocalQueue(ctx, unmanagedNS, tenantSyncTestLocalQueue)
+		createHubTenantNamespace(ctx, markerNS)
+		createHubLocalQueue(ctx, markerNS, tenantSyncTestLocalQueue)
+
+		By("waiting until the marker tenant is managed on every spoke (sync ran)")
+		waitManagedNamespaceAndLocalQueue(ctx, markerNS, tenantSyncTestLocalQueue)
+
+		By("asserting the pre-existing Namespace was not adopted and got no LocalQueue")
+		for _, s := range spokes {
+			gotNS := &corev1.Namespace{}
+			Expect(s.client.Get(ctx, types.NamespacedName{Name: unmanagedNS}, gotNS)).To(Succeed(),
+				"spoke %s", s.name)
+			Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(BeEmpty(),
+				"spoke %s must not adopt pre-existing Namespace", s.name)
+
+			err := s.client.Get(ctx, types.NamespacedName{
+				Name: tenantSyncTestLocalQueue, Namespace: unmanagedNS,
+			}, &kueuev1beta2.LocalQueue{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+				"spoke %s must not create LocalQueue in unmanaged Namespace: %v", s.name, err)
+		}
+
+		By("removing the hub tenant label; unmanaged spoke Namespace remains")
+		removeHubTenantLabel(ctx, unmanagedNS)
+		Consistently(func(g Gomega) {
+			for _, s := range spokes {
+				gotNS := &corev1.Namespace{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{Name: unmanagedNS}, gotNS)).To(Succeed(),
+					"spoke %s", s.name)
+				g.Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(BeEmpty())
+			}
+		}).WithTimeout(90 * time.Second).WithPolling(5 * time.Second).Should(Succeed())
+
+		By("deleting the hub Namespace; unmanaged spoke Namespace still remains")
+		deleteHubNamespace(ctx, unmanagedNS)
+		// Marker sync/GC continues; wait a full schedule window while asserting
+		// the unmanaged copy is never deleted.
+		Consistently(func(g Gomega) {
+			for _, s := range spokes {
+				gotNS := &corev1.Namespace{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{Name: unmanagedNS}, gotNS)).To(Succeed(),
+					"spoke %s unmanaged Namespace must survive hub delete", s.name)
+				g.Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(BeEmpty())
+			}
+		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+
+		for _, s := range spokes {
+			GinkgoWriter.Printf("  spoke %s kept unmanaged NS/%s\n", s.name, unmanagedNS)
 		}
 	})
 
@@ -301,6 +515,106 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		GinkgoWriter.Printf("  executed on hub (hub pods=%d, spokes empty)\n", len(hubList.Items))
 	})
 })
+
+func uniqueTenantSyncNS() string {
+	return fmt.Sprintf("%s%d", tenantSyncTestNSPrefix, time.Now().UnixNano())
+}
+
+func createHubTenantNamespace(ctx context.Context, name string) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+			Labels: map[string]string{
+				"konflux-ci.dev/type": "tenant",
+			},
+		},
+	}
+	Expect(hubClient.Create(ctx, ns)).To(Succeed())
+	DeferCleanup(func() {
+		if err := crclient.IgnoreNotFound(hubClient.Delete(context.Background(), ns)); err != nil {
+			GinkgoWriter.Printf("  cleanup: hub Namespace/%s: %v\n", name, err)
+		}
+	})
+}
+
+func createHubLocalQueue(ctx context.Context, namespace, name string) {
+	GinkgoHelper()
+	lq := &kueuev1beta2.LocalQueue{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: namespace,
+		},
+		Spec: kueuev1beta2.LocalQueueSpec{
+			ClusterQueue: kueuev1beta2.ClusterQueueReference(tenantsync.DefaultSpokeClusterQueue),
+		},
+	}
+	Expect(hubClient.Create(ctx, lq)).To(Succeed())
+	DeferCleanup(func() {
+		if err := crclient.IgnoreNotFound(hubClient.Delete(context.Background(), lq)); err != nil {
+			GinkgoWriter.Printf("  cleanup: hub LocalQueue/%s/%s: %v\n", namespace, name, err)
+		}
+	})
+}
+
+func waitManagedNamespaceAndLocalQueue(ctx context.Context, namespace, localQueue string) {
+	GinkgoHelper()
+	Eventually(func(g Gomega) {
+		for _, s := range spokes {
+			gotNS := &corev1.Namespace{}
+			g.Expect(s.client.Get(ctx, types.NamespacedName{Name: namespace}, gotNS)).To(Succeed(),
+				"spoke %s missing namespace %s", s.name, namespace)
+			g.Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+				"spoke %s namespace managed-by", s.name)
+
+			gotLQ := &kueuev1beta2.LocalQueue{}
+			g.Expect(s.client.Get(ctx, types.NamespacedName{
+				Name: localQueue, Namespace: namespace,
+			}, gotLQ)).To(Succeed(), "spoke %s missing LocalQueue", s.name)
+			g.Expect(gotLQ.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+				"spoke %s LocalQueue managed-by", s.name)
+			g.Expect(string(gotLQ.Spec.ClusterQueue)).To(Equal(tenantsync.DefaultSpokeClusterQueue))
+		}
+	}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+}
+
+func removeHubTenantLabel(ctx context.Context, name string) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{}
+	Expect(hubClient.Get(ctx, types.NamespacedName{Name: name}, ns)).To(Succeed())
+	delete(ns.Labels, "konflux-ci.dev/type")
+	Expect(hubClient.Update(ctx, ns)).To(Succeed())
+}
+
+func deleteHubLocalQueue(ctx context.Context, namespace, name string) {
+	GinkgoHelper()
+	lq := &kueuev1beta2.LocalQueue{}
+	err := hubClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, lq)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hubClient.Delete(ctx, lq)).To(Succeed())
+	Eventually(func(g Gomega) {
+		err := hubClient.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, &kueuev1beta2.LocalQueue{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "hub LocalQueue still present: %v", err)
+	}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+}
+
+func deleteHubNamespace(ctx context.Context, name string) {
+	GinkgoHelper()
+	ns := &corev1.Namespace{}
+	err := hubClient.Get(ctx, types.NamespacedName{Name: name}, ns)
+	if apierrors.IsNotFound(err) {
+		return
+	}
+	Expect(err).NotTo(HaveOccurred())
+	Expect(hubClient.Delete(ctx, ns)).To(Succeed())
+	Eventually(func(g Gomega) {
+		err := hubClient.Get(ctx, types.NamespacedName{Name: name}, &corev1.Namespace{})
+		g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "hub Namespace still present: %v", err)
+	}).WithTimeout(3 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+}
 
 func sortedKeys(m map[string]int) []string {
 	keys := make([]string, 0, len(m))

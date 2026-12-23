@@ -39,6 +39,22 @@ Export anything you need first, or tear down Multicluster later and re-run
    spoke during sync), checks that the hub release public key matches it,
    registers `MultiKueueCluster` + AdmissionCheck, waits until Active,
    optionally verifies hub→spoke API auth.
+5. **Tenant sync** (default on; **experimental**) — creates spoke kubeconfig
+   Secrets in `tenant-sync` (scoped `tenant-sync-sa` token + Kind DNS rewrite),
+   enables `multiKueueTenantSync` on the hub Konflux CR, then waits for the
+   `KonfluxMultiKueueTenantSync` child CR Ready and verifies the CronJob image
+   matches the operator. Independent of `SKIP_SECRETS`. Set
+   `ENABLE_MULTIKUEUE_TENANT_SYNC=0` to skip.
+   This feature and its API are experimental; spec shape and behavior may change
+   in non-backward-compatible ways.
+   Disabling `multiKueueTenantSync` later deletes the owned `tenant-sync`
+   Namespace (and those Secrets) with the child CR — same pattern as other
+   optional components that own their Namespace (e.g. telemetry /
+   segment-bridge). Re-enable only after recreating the Secrets (re-run this
+   wiring, or let external secret tooling refill them). See
+   [#10785](https://github.com/konflux-ci/konflux-ci/issues/10785).
+   <!-- TODO(#10785): expand optional-component disable / Secret-loss docs beyond
+        this Kind path (peers that own their Namespace). -->
 
 Manifests live under `dependencies/multicluster-local/`. Shared shell helpers are in
 `scripts/helpers/`.
@@ -130,6 +146,7 @@ When finished, the script prints stage timings, the hub UI URL
 | `KIND_MEMORY_GB` | `6` | Memory per Kind cluster (passed to hub `deploy-local`) |
 | `SKIP_SECRETS` | `true` | Passed to hub `deploy-local` |
 | `VERIFY_HUB_SPOKE_API` | `1` | Run authenticated hub→spoke API check (`0` to skip) |
+| `ENABLE_MULTIKUEUE_TENANT_SYNC` | `1` | Enable hub→spoke tenant Namespace/LocalQueue sync CronJob (`0` to skip). Not related to `SKIP_SECRETS` |
 | `FORCE_HUB_REINSTALL` | `0` | Re-run hub `deploy-local` even if Konflux is already Ready |
 | `WORK_DIR` | temp under `/tmp` | Parent for a private mode-`700` subdirectory that holds kubeconfigs and MultiKueue tokens (always created via `mktemp` + replace, not symlink-follow; CWE-59). Never written into the parent itself. Deploy also writes a merged `kubeconfig` there for smoke/`kubectl --context` |
 | `CONTAINER_TOOL` | auto | `docker` or `podman` |
@@ -164,7 +181,8 @@ onto MultiKueue before CEL runs.
 
 After a successful deploy, run the MultiKueue Kind assertions
 (KFLUXVNGD-1596 / #10711). The suite discovers spokes from hub `MultiKueueCluster`
-objects, checks Active/Ready on each, then:
+objects, checks Active/Ready on each, asserts tenant-sync CronJob image
+co-location and scheduled Namespace/LocalQueue sync (when enabled), then:
 
 1. Creates a non-release smoke PipelineRun and asserts TaskRun pods on exactly
    one spoke (none on the hub).
@@ -172,16 +190,19 @@ objects, checks Active/Ready on each, then:
    (`appstudio.openshift.io/service=release`) and asserts TaskRun pods on the
    hub (none on spokes).
 
-Default sleep is 30s (`MULTIKUEUE_SLEEP_SECONDS`). The suite deletes only those
-smoke PipelineRuns on exit (Kind clusters and `multikueue-smoke` stay up).
-Bounded waits print the run name, spoke contexts, and last Workload/PipelineRun
-state on failure.
+Default sleep is 30s (`MULTIKUEUE_SLEEP_SECONDS`). On exit the suite best-effort
+deletes those smoke PipelineRuns and hub smoke tenant Namespace/LocalQueue
+objects; Kind clusters and `multikueue-smoke` stay up. Bounded waits print the
+run name, spoke contexts, and last Workload/PipelineRun state on failure.
 
 Deploy keeps Kind contexts in private per-cluster files under the work dir
 (CWE-59) and prints a merged `kubeconfig` path — point `KUBECONFIG` at that
 merged file (CI does the same). Spoke worker RBAC stays least-privilege
-(CWE-250): cluster-wide discovery watches only; Job/PipelineRun/Workload
-writes are RoleBound to `multikueue-smoke`.
+(CWE-250): MultiKueue uses cluster-wide discovery watches only, with
+Job/PipelineRun/Workload writes RoleBound to `multikueue-smoke`. Tenant-sync
+uses a separate spoke ServiceAccount (`tenant-sync-sa`) limited to Namespace
+and LocalQueue sync (plus ClusterQueue `get` for replace preflight) — not the
+Kind admin kubeconfig.
 
 CI runs with one spoke (`SPOKE_COUNT=1`). Exercise both one and two spokes
 locally (same `go test` command discovers whatever MultiKueue registered):
@@ -190,13 +211,24 @@ locally (same `go test` command discovers whatever MultiKueue registered):
 # One spoke (matches CI). Run from the repository root.
 ./scripts/deploy-multicluster-local.sh
 export KUBECONFIG=<merged kubeconfig printed by deploy>
-( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 60m --ginkgo.v )
 
 # Two spokes (local AC coverage). Also from the repository root
 # (subshell keeps cwd at root so this block works after the one above).
 SPOKE_COUNT=2 ./scripts/deploy-multicluster-local.sh
 export KUBECONFIG=<merged kubeconfig printed by deploy>
-( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 60m --ginkgo.v )
+```
+
+Tenant-sync Kind smoke covers create plus #10709 GC/leave-alone paths (managed
+LocalQueue/Namespace delete, unmanaged LocalQueue preserve, unmanaged Namespace
+non-adoption and label-removal). Those Its wait on the scheduled CronJob, so
+prefer a 60m `go test` timeout when exercising them. Focused filters:
+
+```bash
+export KUBECONFIG=<merged kubeconfig printed by deploy>
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 60m --ginkgo.v \
+  --ginkgo.focus='GCs managed LocalQueues|unmanaged spoke Namespace' )
 ```
 
 ### Manual long PipelineRun
@@ -270,8 +302,9 @@ package, or the operator may run
 `.github/workflows/operator-multikueue-kind-smoke.yaml`, which bootstraps hub+1
 spoke via `deploy-multicluster-local.sh`, writes a merged Kind kubeconfig for
 later steps (private per-cluster files alone are not on the default load path),
-then runs `go test ./multikueuekind/` (Active/Ready on every spoke + short
-PipelineRun with TaskRun pods on exactly one spoke).
+then runs `go test ./multikueuekind/` (Active/Ready on every spoke, scheduled
+tenant Namespace/LocalQueue sync, and a short PipelineRun with TaskRun pods on
+exactly one spoke).
 
 ## Chains signing key (hub → spokes)
 
@@ -350,7 +383,7 @@ MultiKueue wiring:
 
 | Finding | Mitigation |
 |---------|------------|
-| CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns). Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke`. |
+| CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns). Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke`. Spoke `tenant-sync-sa`: Namespace `get`/`list`/`create`/`delete`, LocalQueue `get`/`list`/`create`/`patch`/`delete`, and ClusterQueue `get` only (preflight before LQ replace; no Secret API, no Job/PipelineRun writes). Cluster-wide Namespace/LocalQueue `delete` is required for orphan GC; sync ownership checks do not constrain a stolen hub `tenant-sync-<spoke>` kubeconfig — treat that Secret as blast-radius for those kinds (see `dependencies/multicluster-local/rbac/tenant-sync-sa.yaml`). |
 | CWE-59 (symlink / link following) | Kind kubeconfigs and MultiKueue identity files are written under a mode-`700` `mktemp` work dir via temp file + `mv -f` (replace, do not follow a pre-planted symlink). Chains sync uses `mktemp -d` + `umask 077` for temporary key files, then deletes the directory. |
 | CWE-214 (sensitive data on argv) | `mc_render` substitutes SA tokens with Bash parameter expansion so secret values never appear on a child-process argv. |
 | CWE-22 (path traversal) | Chains secret key names with `/` or `..` are refused before writing extract files. |

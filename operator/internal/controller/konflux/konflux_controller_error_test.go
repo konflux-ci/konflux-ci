@@ -31,6 +31,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
 
 // newTestScheme creates a minimal scheme for unit tests.
@@ -47,6 +49,31 @@ func standardSpec() konfluxv1alpha1.KonfluxSpec {
 	return konfluxv1alpha1.KonfluxSpec{
 		InstallationType: konfluxv1alpha1.InstallationTypeStandard,
 	}
+}
+
+func TestApplyKonfluxMultiKueueTenantSyncRejectsEmptySpokeRefs(t *testing.T) {
+	g := gomega.NewWithT(t)
+	s := newTestScheme()
+	enabled := true
+	owner := &konfluxv1alpha1.Konflux{
+		ObjectMeta: metav1.ObjectMeta{Name: CRName, UID: types.UID("test-uid")},
+		Spec: konfluxv1alpha1.KonfluxSpec{
+			MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
+				Enabled: &enabled,
+			},
+		},
+	}
+	cl := fake.NewClientBuilder().WithScheme(s).WithObjects(owner).Build()
+	tc := tracking.NewClientWithOwnership(cl, tracking.OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     constant.KonfluxOwnerLabel,
+		ComponentLabelKey: constant.KonfluxComponentLabel,
+		Component:         "konflux",
+		FieldManager:      FieldManager,
+	})
+	r := &KonfluxReconciler{Client: cl, Scheme: s}
+	err := r.applyKonfluxMultiKueueTenantSync(context.Background(), tc, owner)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("spokeKubeconfigSecretRefs")))
 }
 
 // TestReconcile_ApplyErrors verifies that each component's apply failure triggers
