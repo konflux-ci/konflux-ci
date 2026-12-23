@@ -85,14 +85,16 @@ ensure_proxy_server_tls_secret() {
     rm -rf "${tmp}"
 }
 
-# Deployment Available is not enough: creating Deployments (e.g. Tekton Operator
-# on a spoke) hits mdeployment.kb.io before the webhook Service accepts traffic
-# (connection refused). Wait for caBundle injection and webhook endpoints.
+# Deployment Available / Endpoints with addresses is not enough: the Service can
+# have backends while mdeployment.kb.io still refuses connections (CI flake after
+# #10727). Wait for caBundle + endpoints, then prove the webhook accepts a
+# server-side dry-run Deployment create. Each of the three phases uses the same
+# timeout budget (default 120s), so worst case is ~3x that before callers proceed.
 wait_kueue_webhook_ready() {
     local kubeconfig=$1
     local timeout=${2:-120}
     local waited=0
-    local ca endpoints
+    local ca endpoints probe_out probe_ret
 
     echo "Waiting for Kueue webhook CA bundle..."
     until ca=$(kc "${kubeconfig}" get mutatingwebhookconfiguration \
@@ -119,6 +121,37 @@ wait_kueue_webhook_ready() {
         sleep 2
         waited=$((waited + 2))
     done
+
+    # Endpoints can exist before the HTTPS listener accepts traffic. Probe the
+    # same mdeployment.kb.io path Tekton Operator apply will hit (dry-run only).
+    # Image is a placeholder name only: --dry-run=server never pulls it.
+    echo "Waiting for Kueue mdeployment.kb.io webhook to accept traffic..."
+    waited=0
+    while true; do
+        probe_ret=0
+        probe_out=$(kc "${kubeconfig}" create deployment kueue-webhook-probe \
+            --image=example.com/kueue-webhook-probe:unused \
+            --dry-run=server -n default 2>&1) || probe_ret=$?
+        if [ "${probe_ret}" -eq 0 ]; then
+            break
+        fi
+        case "${probe_out}" in
+            *mdeployment.kb.io*|*kueue-webhook-service*)
+                if [ "${waited}" -ge "${timeout}" ]; then
+                    printf '%s\n' "${probe_out}" >&2
+                    echo "ERROR: Kueue Deployment mutating webhook not ready after ${timeout}s" >&2
+                    exit 1
+                fi
+                sleep 2
+                waited=$((waited + 2))
+                ;;
+            *)
+                printf '%s\n' "${probe_out}" >&2
+                echo "ERROR: Kueue webhook probe failed with unexpected error" >&2
+                exit 1
+                ;;
+        esac
+    done
 }
 
 install_kueue() {
@@ -130,6 +163,40 @@ install_kueue() {
     wait_kueue_webhook_ready "${kubeconfig}"
 }
 
+# Apply Tekton Operator manifests, retrying transient Kueue webhook refusals.
+# kubectl apply -k is idempotent for objects that already landed on a partial try.
+apply_tekton_operator_with_webhook_retry() {
+    local kubeconfig=$1
+    local attempts=${2:-12}
+    local sleep_s=${3:-5}
+    local i=1
+    local ret err
+
+    while [ "${i}" -le "${attempts}" ]; do
+        ret=0
+        err=$(kc "${kubeconfig}" apply -k "${REPO_ROOT}/dependencies/tekton-operator" 2>&1) || ret=$?
+        if [ "${ret}" -eq 0 ]; then
+            printf '%s\n' "${err}"
+            return 0
+        fi
+        case "${err}" in
+            *mdeployment.kb.io*|*kueue-webhook-service*)
+                printf '%s\n' "${err}" >&2
+                echo "Tekton Operator apply hit Kueue webhook (attempt ${i}/${attempts}); retrying in ${sleep_s}s..." >&2
+                sleep "${sleep_s}"
+                ;;
+            *)
+                printf '%s\n' "${err}" >&2
+                return "${ret}"
+                ;;
+        esac
+        i=$((i + 1))
+    done
+    printf '%s\n' "${err}" >&2
+    echo "ERROR: Tekton Operator apply failed after ${attempts} attempts (Kueue webhook)" >&2
+    return 1
+}
+
 # Spoke-only Tekton install. Uses the same dependencies/tekton-* kustomize roots
 # as deploy-deps for pins, but cannot call deploy-deps (hub-oriented). Parallel
 # waits/overlays here are intentional; keep pins single-sourced under dependencies/.
@@ -137,7 +204,7 @@ install_tekton_on_spoke() {
     local kubeconfig=$1
 
     echo "Installing Tekton Operator on spoke..."
-    kc "${kubeconfig}" apply -k "${REPO_ROOT}/dependencies/tekton-operator"
+    apply_tekton_operator_with_webhook_retry "${kubeconfig}"
     kc "${kubeconfig}" wait --for=condition=Ready \
         -l app=tekton-operator -n tekton-operator pod --timeout=10m
 
