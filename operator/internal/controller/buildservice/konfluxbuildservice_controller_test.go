@@ -2324,6 +2324,36 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, bs)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, bs)
 		})
+
+		It("Should accept defaultPipelineName without pipelines", func(ctx context.Context) {
+			bs := &konfluxv1alpha1.KonfluxBuildService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.NewKonfluxBuildServiceSpec(konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+					PipelineConfig: &konfluxv1alpha1.PipelineConfigSpec{
+						DefaultPipelineName: "docker-build-oci-ta",
+					},
+				}, testutil.DefaultComponentMetricsConfig()),
+			}
+			Expect(k8sClient.Create(ctx, bs)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, bs)
+		})
+
+		It("Should reject removeDefaults with defaultPipelineName when pipelines is omitted", func(ctx context.Context) {
+			bs := &konfluxv1alpha1.KonfluxBuildService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.NewKonfluxBuildServiceSpec(konfluxv1alpha1.KonfluxBuildServiceConfigSpec{
+					PipelineConfig: &konfluxv1alpha1.PipelineConfigSpec{
+						RemoveDefaults:      true,
+						DefaultPipelineName: "some-pipeline",
+					},
+				}, testutil.DefaultComponentMetricsConfig()),
+			}
+			err := k8sClient.Create(ctx, bs)
+			Expect(err).To(HaveOccurred(), "removeDefaults without pipelines should be rejected")
+			Expect(err.Error()).To(ContainSubstring("at least one pipeline with a bundle must be provided when removeDefaults is true"))
+			Expect(err.Error()).To(ContainSubstring("defaultPipelineName must reference a pipeline in the pipelines list when removeDefaults is true"))
+			Expect(err.Error()).NotTo(ContainSubstring("no such key: pipelines"))
+		})
 	})
 })
 

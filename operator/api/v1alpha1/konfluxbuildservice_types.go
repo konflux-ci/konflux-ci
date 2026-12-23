@@ -106,9 +106,9 @@ type KonfluxBuildServiceSpec struct {
 // PipelineConfigSpec defines how the operator should build the build-pipeline-config ConfigMap.
 // +mapType=atomic
 // +kubebuilder:validation:XValidation:rule="!has(self.removeDefaults) || !self.removeDefaults || has(self.defaultPipelineName)",message="defaultPipelineName is required when removeDefaults is true"
-// +kubebuilder:validation:XValidation:rule="!has(self.removeDefaults) || !self.removeDefaults || self.pipelines.exists(p, !has(p.removed) || !p.removed)",message="at least one pipeline with a bundle must be provided when removeDefaults is true"
-// +kubebuilder:validation:XValidation:rule="!has(self.removeDefaults) || !self.removeDefaults || !has(self.defaultPipelineName) || self.pipelines.exists(p, p.name == self.defaultPipelineName && (!has(p.removed) || !p.removed))",message="defaultPipelineName must reference a pipeline in the pipelines list when removeDefaults is true"
-// +kubebuilder:validation:XValidation:rule="!has(self.defaultPipelineName) || !self.pipelines.exists(p, p.name == self.defaultPipelineName && has(p.removed) && p.removed)",message="defaultPipelineName must not reference a pipeline that is being removed"
+// +kubebuilder:validation:XValidation:rule="!has(self.removeDefaults) || !self.removeDefaults || (has(self.pipelines) && self.pipelines.exists(p, !has(p.removed) || !p.removed))",message="at least one pipeline with a bundle must be provided when removeDefaults is true"
+// +kubebuilder:validation:XValidation:rule="!has(self.removeDefaults) || !self.removeDefaults || !has(self.defaultPipelineName) || (has(self.pipelines) && self.pipelines.exists(p, p.name == self.defaultPipelineName && (!has(p.removed) || !p.removed)))",message="defaultPipelineName must reference a pipeline in the pipelines list when removeDefaults is true"
+// +kubebuilder:validation:XValidation:rule="!has(self.defaultPipelineName) || !has(self.pipelines) || !self.pipelines.exists(p, p.name == self.defaultPipelineName && has(p.removed) && p.removed)",message="defaultPipelineName must not reference a pipeline that is being removed"
 type PipelineConfigSpec struct {
 	// RemoveDefaults disables all operator-provided default pipelines.
 	// When true, only user-specified pipelines in the Pipelines list are included.
