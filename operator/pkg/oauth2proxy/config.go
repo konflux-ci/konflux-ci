@@ -41,8 +41,9 @@ const (
 	CABundleSecretKey = "ca.crt"
 	// CABundleFilename is the filename used in the projected volume for the CA certificate
 	CABundleFilename = "ca-bundle.crt"
-	// CABundleMountDir is the directory where the CA bundle is mounted
-	CABundleMountDir = "/etc/ssl/certs"
+	// CABundleMountDir is the dedicated directory where the CA bundle is mounted
+	// (avoids replacing /etc/ssl/certs and hiding system root CAs).
+	CABundleMountDir = "/etc/oauth2-proxy/ca"
 	// CABundleMountPath is the full path where the CA bundle file is located in the container
 	// The file is projected into a directory mount to enable automatic rotation
 	CABundleMountPath = CABundleMountDir + "/" + CABundleFilename
