@@ -1,0 +1,18 @@
+---
+# Base ClusterQueue used on spokes (no MultiKueue AdmissionCheck).
+# The hub ClusterQueue is applied from cluster-queue-hub.yaml.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cluster-pipeline-queue
+spec:
+  queueingStrategy: BestEffortFIFO
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources:
+        - tekton.dev/pipelineruns
+      flavors:
+        - name: default-flavor
+          resources:
+            - name: tekton.dev/pipelineruns
+              nominalQuota: 10

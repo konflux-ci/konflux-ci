@@ -96,7 +96,7 @@ RELEASE_NAME="local-release"
 # Must be a valid Kubernetes label value (no '@'; use '.' for email-like values).
 RELEASE_AUTHOR="konflux-ci.noreply"
 # renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog currentValue=development
-CATALOG_REVISION="b5d10a54ec9f47d80fd16d938a504ac14a6fee17"
+CATALOG_REVISION="fe238399c7a33757c047746da9a0345735b7c1a6"
 IMAGE_NAME_PREFIX=""
 COMPONENTS=()
 
@@ -409,6 +409,10 @@ fi
 # Step 12: Create ReleasePlanAdmission
 echo "📋 Creating ReleasePlanAdmission..."
 
+# YAML single-quoted scalars escape an apostrophe by doubling it.
+PRODUCT_NAME_YAML=${PRODUCT_NAME//\'/\'\'}
+PRODUCT_VERSION_YAML=${PRODUCT_VERSION//\'/\'\'}
+
 # Build the components mapping YAML
 COMPONENTS_YAML=""
 for ((i = 0; i < ${#COMPONENTS[@]}; i++)); do
@@ -441,8 +445,8 @@ spec:
           - '{{ git_sha }}'
       components:${COMPONENTS_YAML}
     releaseNotes:
-      product_name: '${PRODUCT_NAME}'
-      product_version: '${PRODUCT_VERSION}'
+      product_name: '${PRODUCT_NAME_YAML}'
+      product_version: '${PRODUCT_VERSION_YAML}'
   pipeline:
     pipelineRef:
       resolver: git

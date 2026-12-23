@@ -1,0 +1,9 @@
+---
+# Minimal spoke Konflux CR for the MultiKueue Kind environment.
+# installationType: spoke deploys Info and RBAC by default.
+apiVersion: konflux.konflux-ci.dev/v1alpha1
+kind: Konflux
+metadata:
+  name: konflux
+spec:
+  installationType: spoke

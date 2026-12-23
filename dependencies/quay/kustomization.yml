@@ -9,7 +9,7 @@ resources:
   - quay.yaml
 images:
   - name: quay.io/projectquay/quay
-    newTag: "5.0.0@sha256:f0a6c988b34d1456d2799df3112a057b66acaceadfd715ec6b601f4cd8e76391"
+    newTag: "5.0.1@sha256:ec969bcc53cde53c920453deb606c7905cb0b0688b802f7bfa977421b6dc91a1"
   - name: quay.io/sclorg/postgresql-15-c9s
     newTag: "20261202@sha256:60d26c871acef3980287384c0d0dbd8cdddcbbac367ff40f88c15553cc387599"
   - name: quay.io/sclorg/redis-7-c9s

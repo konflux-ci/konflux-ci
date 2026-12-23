@@ -51,6 +51,23 @@ if [ -z "${IMAGE_TAG}" ]; then
   exit 1
 fi
 
+# GITHUB_OUTPUT is parsed as newline-delimited key=value records, so reject
+# newlines and other control characters before writing anything.
+validate_single_line() {
+  local name="$1" value="$2"
+  local LC_ALL=C
+
+  if [[ "${value}" =~ [[:cntrl:]] ]]; then
+    printf 'Error: %s must be a single line without control characters: %q\n' \
+      "${name}" "${value}" >&2
+    exit 1
+  fi
+}
+
+validate_single_line version "${VERSION}"
+validate_single_line image_tag "${IMAGE_TAG}"
+validate_single_line git_ref "${GIT_REF}"
+
 echo "All required inputs validated:" >&2
 echo "  version: ${VERSION}" >&2
 echo "  git_ref: ${GIT_REF}" >&2

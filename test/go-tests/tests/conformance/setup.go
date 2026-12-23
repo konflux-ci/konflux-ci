@@ -210,6 +210,8 @@ func runSetupRelease(appName, componentName, tenantNS, managedNS, releaseName st
 		"-a", appName,
 		"-c", componentName,
 		"-r", releaseName,
+		// The apostrophe checks that the script escapes the name in the ReleasePlanAdmission.
+		"-p", "Konflux's conformance test",
 	}
 	klog.Infof("conformance: running setup-release.sh %v (from ConfigMap konflux-cli/setup-release)", args)
 	cmd := exec.Command(scriptPath, args...)

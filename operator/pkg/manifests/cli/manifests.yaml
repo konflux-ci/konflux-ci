@@ -123,7 +123,7 @@ data:
     be set explicitly, at create time, to a non-serviceaccount identity.\n# Must be
     a valid Kubernetes label value (no '@'; use '.' for email-like values).\nRELEASE_AUTHOR=\"konflux-ci.noreply\"\n#
     renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog
-    currentValue=development\nCATALOG_REVISION=\"b5d10a54ec9f47d80fd16d938a504ac14a6fee17\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
+    currentValue=development\nCATALOG_REVISION=\"fe238399c7a33757c047746da9a0345735b7c1a6\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
     [[ $# -gt 0 ]]; do\n    case $1 in\n        -t|--tenant-namespace)\n            TENANT_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -m|--managed-namespace)\n            MANAGED_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -a|--application)\n            APPLICATION=\"$2\"\n
@@ -241,19 +241,20 @@ data:
     \   SSO_SECRET_CREATED=true\nfi\nif [ \"$SSO_SECRET_CREATED\" == false ]; then\n
     \   echo \"⚠️ Secret 'tpa-realm-client' in namespace 'tsf' not found, skipping
     SSO credentials creation\"\nfi\n\n# Step 12: Create ReleasePlanAdmission\necho
-    \"\U0001F4CB Creating ReleasePlanAdmission...\"\n\n# Build the components mapping
-    YAML\nCOMPONENTS_YAML=\"\"\nfor ((i = 0; i < ${#COMPONENTS[@]}; i++)); do\n    COMPONENT=\"${COMPONENTS[i]}\"\n
-    \   COMPONENTS_YAML=\"${COMPONENTS_YAML}\n        - name: ${COMPONENT}\n          repositories:\n
-    \           - url: ${REPO_IMAGE_URLS[i]}\"\ndone\n\nkubectl apply -f - <<EOF\napiVersion:
-    appstudio.redhat.com/v1alpha1\nkind: ReleasePlanAdmission\nmetadata:\n  name:
-    ${RELEASE_NAME}\n  namespace: ${MANAGED_NS}\n  labels:\n    release.appstudio.openshift.io/auto-release:
+    \"\U0001F4CB Creating ReleasePlanAdmission...\"\n\n# YAML single-quoted scalars
+    escape an apostrophe by doubling it.\nPRODUCT_NAME_YAML=${PRODUCT_NAME//\\'/\\'\\'}\nPRODUCT_VERSION_YAML=${PRODUCT_VERSION//\\'/\\'\\'}\n\n#
+    Build the components mapping YAML\nCOMPONENTS_YAML=\"\"\nfor ((i = 0; i < ${#COMPONENTS[@]};
+    i++)); do\n    COMPONENT=\"${COMPONENTS[i]}\"\n    COMPONENTS_YAML=\"${COMPONENTS_YAML}\n
+    \       - name: ${COMPONENT}\n          repositories:\n            - url: ${REPO_IMAGE_URLS[i]}\"\ndone\n\nkubectl
+    apply -f - <<EOF\napiVersion: appstudio.redhat.com/v1alpha1\nkind: ReleasePlanAdmission\nmetadata:\n
+    \ name: ${RELEASE_NAME}\n  namespace: ${MANAGED_NS}\n  labels:\n    release.appstudio.openshift.io/auto-release:
     'true'\nspec:\n  applications:\n    - ${APPLICATION}\n  origin: ${TENANT_NS}\n
     \ policy: ${CONFORMA_POLICY}\n  data:\n    mapping:\n      defaults:\n        pushSourceContainer:
     false\n        tags:\n          - latest\n          - '{{ git_sha }}'\n      components:${COMPONENTS_YAML}\n
-    \   releaseNotes:\n      product_name: '${PRODUCT_NAME}'\n      product_version:
-    '${PRODUCT_VERSION}'\n  pipeline:\n    pipelineRef:\n      resolver: git\n      ociStorage:
-    ${TA_IMAGE_URL}\n      useEmptyDir: true\n      params:\n        - name: url\n
-    \         value: \"https://github.com/konflux-ci/release-service-catalog.git\"\n
+    \   releaseNotes:\n      product_name: '${PRODUCT_NAME_YAML}'\n      product_version:
+    '${PRODUCT_VERSION_YAML}'\n  pipeline:\n    pipelineRef:\n      resolver: git\n
+    \     ociStorage: ${TA_IMAGE_URL}\n      useEmptyDir: true\n      params:\n        -
+    name: url\n          value: \"https://github.com/konflux-ci/release-service-catalog.git\"\n
     \       - name: revision\n          value: ${CATALOG_REVISION}\n        - name:
     pathInRepo\n          value: \"pipelines/managed/push-to-external-registry/push-to-external-registry.yaml\"\n
     \   serviceAccountName: release-pipeline\n    taskRunSpecs:\n      - pipelineTaskName:
