@@ -58,7 +58,7 @@ jobs:
       CONTAINER_TOOL: podman
       OPERATOR_IMAGE: localhost/konflux-operator:local
       OPERATOR_INSTALL_METHOD: build
-      SPOKE_COUNT: "1"
+      SPOKE_COUNT: "2"
       SKIP_SECRETS: "true"
       VERIFY_HUB_SPOKE_API: "1"
       KIND_MEMORY_GB: "5"
