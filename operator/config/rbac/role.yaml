@@ -234,6 +234,7 @@ rules:
   - konfluxinfoes
   - konfluxintegrationservices
   - konfluxinternalregistries
+  - konfluxmultikueuetenantsyncs
   - konfluxnamespacelisters
   - konfluxrbacs
   - konfluxreleaseservices
@@ -261,6 +262,7 @@ rules:
   - konfluxinfoes/finalizers
   - konfluxintegrationservices/finalizers
   - konfluxinternalregistries/finalizers
+  - konfluxmultikueuetenantsyncs/finalizers
   - konfluxnamespacelisters/finalizers
   - konfluxrbacs/finalizers
   - konfluxreleaseservices/finalizers
@@ -282,6 +284,7 @@ rules:
   - konfluxinfoes/status
   - konfluxintegrationservices/status
   - konfluxinternalregistries/status
+  - konfluxmultikueuetenantsyncs/status
   - konfluxnamespacelisters/status
   - konfluxrbacs/status
   - konfluxreleaseservices/status
@@ -425,6 +428,14 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - segment-bridge
+  resources:
+  - clusterrolebindings
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - tenant-sync
   resources:
   - clusterrolebindings
   verbs:
@@ -601,6 +612,15 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - segment-bridge
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - tenant-sync
   resources:
   - clusterroles
   verbs:

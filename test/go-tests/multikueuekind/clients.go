@@ -22,6 +22,19 @@ const (
 	admissionCheckName  = "multikueue-spokes"
 	defaultSleepSeconds = "30"
 	multiKueueManagedBy = "kueue.x-k8s.io/multikueue"
+
+	// Mirror operator constants (cannot import operator/internal from this module).
+	tenantSyncChildCRName      = "konflux-multikueue-tenant-sync"
+	tenantSyncNamespace        = "tenant-sync"
+	tenantSyncCronJobName      = "tenant-sync"
+	operatorNamespace          = "konflux-operator"
+	operatorDeploymentName     = "konflux-operator-controller-manager"
+	operatorManagerContainer   = "manager"
+	tenantSyncContainerName    = "tenantsync"
+	// tenantSyncTestNSPrefix + unique suffix per It (avoids rerun races with
+	// terminating hub/spoke objects from a prior run).
+	tenantSyncTestNSPrefix   = "tenant-sync-smoke-"
+	tenantSyncTestLocalQueue = "pipelines-queue"
 )
 
 // spokeTarget is one Kind spoke cluster under test.

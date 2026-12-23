@@ -254,3 +254,21 @@ spec:
   #     #   env:
   #     #     - name: HTTP_PROXY
   #     #       value: "http://proxy.example.com:3128"
+  #
+  # multiKueueTenantSync:
+  #   # Syncs tenant namespaces + LocalQueues from hub to MultiKueue spokes (#10709).
+  #   # Defaults to false. Requires spoke kubeconfig Secrets on the hub.
+  #   # CronJob image is the operator's own image (/tenantsync co-located); not CR-settable.
+  #   # spokeKubeconfigSecretRefs requires at least one entry (leave disabled until ready).
+  #   enabled: true
+  #   spec:
+  #     # schedule: "* * * * *"
+  #     spokeKubeconfigSecretRefs:
+  #       - name: tenant-sync-konflux-spoke-1
+  #         namespace: tenant-sync
+  #         key: kubeconfig
+  #         spokeName: konflux-spoke-1
+  #       - name: tenant-sync-konflux-spoke-2
+  #         namespace: tenant-sync
+  #         key: kubeconfig
+  #         spokeName: konflux-spoke-2

@@ -1,0 +1,111 @@
+# MultiKueue tenant Namespace/LocalQueue sync CronJob (issue #10709).
+# Spoke kubeconfig volume mounts are added by the controller from CR refs.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tenant-sync
+  labels:
+    app.kubernetes.io/name: tenant-sync
+    app.kubernetes.io/part-of: konflux
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tenant-sync
+  namespace: tenant-sync
+  labels:
+    app.kubernetes.io/name: tenant-sync
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenant-sync
+  labels:
+    app.kubernetes.io/name: tenant-sync
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["localqueues"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenant-sync
+  labels:
+    app.kubernetes.io/name: tenant-sync
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenant-sync
+subjects:
+  - kind: ServiceAccount
+    name: tenant-sync
+    namespace: tenant-sync
+---
+# No Role for Secrets: the CronJob only reads spoke kubeconfigs from volume
+# mounts (files), never via the Secret API. resourceNames would also be a poor
+# fit — Secret names are dynamic (CR refs / copy-*).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tenant-sync
+  namespace: tenant-sync
+  labels:
+    app.kubernetes.io/name: tenant-sync
+spec:
+  # Forbid: if a Job is still running when the next minute ticks, that tick is
+  # skipped (no backlog). The next run starts on a later schedule after the Job ends.
+  concurrencyPolicy: Forbid
+  schedule: "* * * * *"
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      # Default 5m; controller overwrites from CR spec.cronJob.activeDeadlineSeconds.
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: tenant-sync
+        spec:
+          serviceAccountName: tenant-sync
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: tenantsync
+              # Placeholder; controller always stamps the running operator image
+              # (co-located /tenantsync binary in the operator Containerfile).
+              image: localhost/konflux-operator:local
+              imagePullPolicy: IfNotPresent
+              command:
+                - /tenantsync
+              args:
+                - --in-cluster
+                - --spoke-kubeconfig-dir=/var/run/spoke-kubeconfigs
+              resources:
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop:
+                    - ALL
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              # Additional volumeMounts/volumes for spoke Secrets are injected by the controller.
+          volumes:
+            - name: tmp
+              emptyDir: {}

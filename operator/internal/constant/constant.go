@@ -38,4 +38,8 @@ const (
 	// CronJob and its config Secret, and where any Secret referenced by
 	// spec.segmentKeySecretRef (on KonfluxSegmentBridge) is expected to live.
 	SegmentBridgeNamespace = "segment-bridge"
+	// MultiKueueTenantSyncNamespace hosts the tenant-sync CronJob and the spoke
+	// kubeconfig Secrets referenced by KonfluxMultiKueueTenantSync (required;
+	// Secrets are not copied from other namespaces).
+	MultiKueueTenantSyncNamespace = "tenant-sync"
 )

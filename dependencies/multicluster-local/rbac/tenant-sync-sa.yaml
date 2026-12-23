@@ -1,0 +1,70 @@
+---
+# Tenant-sync spoke identity for Kind bootstrap (hub CronJob mounts a kubeconfig
+# built from this SA). Separate from multikueue-sa (CWE-250): MultiKueue must not
+# gain Namespace create, and tenant-sync must not gain Job/PipelineRun writes.
+# Permissions match operator/pkg/tenantsync spoke operations only.
+#
+# Ownership annotations on managed Namespaces/LocalQueues are how sync decides
+# orphan GC — they are not authz. Do not grant tenants annotation edit on those
+# objects; this SA should remain the writer (see operator/pkg/tenantsync
+# annotation constants).
+#
+# Blast radius: cluster-wide Namespace/LocalQueue delete is required for orphan
+# GC. Ownership checks live only in the sync binary — a stolen hub Secret
+# (tenant-sync-<spoke> kubeconfig / this token) can delete arbitrary spoke
+# Namespaces and LocalQueues via the API. Treat that Secret as spoke-admin for
+# those two kinds; do not copy it into tenant namespaces. Further hardening
+# (admission policy / narrower grants) is optional defense-in-depth, not
+# provided by Kind bootstrap.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tenant-sync-sa
+  namespace: kueue-system
+  labels:
+    app.kubernetes.io/name: tenant-sync
+    app.kubernetes.io/component: spoke-identity
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tenant-sync-sa
+  labels:
+    app.kubernetes.io/name: tenant-sync
+    app.kubernetes.io/component: spoke-identity
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["localqueues"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tenant-sync-sa
+  labels:
+    app.kubernetes.io/name: tenant-sync
+    app.kubernetes.io/component: spoke-identity
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tenant-sync-sa
+subjects:
+  - kind: ServiceAccount
+    name: tenant-sync-sa
+    namespace: kueue-system
+---
+# Bound service-account token used to build the tenant-sync spoke kubeconfig.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tenant-sync-sa-token
+  namespace: kueue-system
+  labels:
+    app.kubernetes.io/name: tenant-sync
+    app.kubernetes.io/component: spoke-identity
+  annotations:
+    kubernetes.io/service-account.name: tenant-sync-sa
+type: kubernetes.io/service-account-token

@@ -10,8 +10,13 @@ import (
 	. "github.com/onsi/gomega"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
@@ -71,6 +76,113 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 			k := &konfluxv1alpha1.Konflux{}
 			Expect(s.client.Get(context.Background(), types.NamespacedName{Name: "konflux"}, k)).To(Succeed())
 			GinkgoWriter.Printf("  spoke %s Konflux Ready=%v\n", s.name, k.IsReady())
+		}
+	})
+
+	It("has Ready MultiKueue tenant-sync with CronJob using the operator image", func() {
+		Eventually(func(g Gomega) {
+			cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
+			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
+				Name: tenantSyncChildCRName,
+			}, cr)).To(Succeed())
+			ready := apimeta.FindStatusCondition(cr.Status.Conditions, "Ready")
+			g.Expect(ready).NotTo(BeNil(), "Ready condition")
+			g.Expect(ready.Status).To(Equal(metav1.ConditionTrue), "Ready: %s", ready.Message)
+		}).WithTimeout(3 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		deploy := &appsv1.Deployment{}
+		Expect(hubClient.Get(context.Background(), types.NamespacedName{
+			Name:      operatorDeploymentName,
+			Namespace: operatorNamespace,
+		}, deploy)).To(Succeed())
+		var operatorImage string
+		for i := range deploy.Spec.Template.Spec.Containers {
+			if deploy.Spec.Template.Spec.Containers[i].Name == operatorManagerContainer {
+				operatorImage = deploy.Spec.Template.Spec.Containers[i].Image
+				break
+			}
+		}
+		Expect(operatorImage).NotTo(BeEmpty(), "manager container image")
+
+		cj := &batchv1.CronJob{}
+		Expect(hubClient.Get(context.Background(), types.NamespacedName{
+			Name:      tenantSyncCronJobName,
+			Namespace: tenantSyncNamespace,
+		}, cj)).To(Succeed())
+		var cjImage string
+		for i := range cj.Spec.JobTemplate.Spec.Template.Spec.Containers {
+			if cj.Spec.JobTemplate.Spec.Template.Spec.Containers[i].Name == tenantSyncContainerName {
+				cjImage = cj.Spec.JobTemplate.Spec.Template.Spec.Containers[i].Image
+				break
+			}
+		}
+		Expect(cjImage).To(Equal(operatorImage),
+			"tenant-sync CronJob must use the co-located operator image")
+		GinkgoWriter.Printf("  tenant-sync CronJob image=%s (matches operator)\n", cjImage)
+	})
+
+	It("syncs a labeled tenant Namespace and LocalQueue to every spoke", func() {
+		ctx := context.Background()
+		tenantNS := fmt.Sprintf("%s%d", tenantSyncTestNSPrefix, time.Now().UnixNano())
+		ns := &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: tenantNS,
+				Labels: map[string]string{
+					"konflux-ci.dev/type": "tenant",
+				},
+			},
+		}
+		Expect(hubClient.Create(ctx, ns)).To(Succeed())
+		DeferCleanup(func() {
+			// Best-effort: cleanup is not product behavior under test.
+			if err := crclient.IgnoreNotFound(hubClient.Delete(context.Background(), ns)); err != nil {
+				GinkgoWriter.Printf("  cleanup: hub Namespace/%s: %v\n", tenantNS, err)
+			}
+		})
+
+		lq := &kueuev1beta2.LocalQueue{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      tenantSyncTestLocalQueue,
+				Namespace: tenantNS,
+			},
+			Spec: kueuev1beta2.LocalQueueSpec{
+				ClusterQueue: kueuev1beta2.ClusterQueueReference(tenantsync.DefaultSpokeClusterQueue),
+			},
+		}
+		Expect(hubClient.Create(ctx, lq)).To(Succeed())
+		DeferCleanup(func() {
+			if err := crclient.IgnoreNotFound(hubClient.Delete(context.Background(), lq)); err != nil {
+				GinkgoWriter.Printf("  cleanup: hub LocalQueue/%s/%s: %v\n",
+					tenantNS, tenantSyncTestLocalQueue, err)
+			}
+		})
+
+		// Wait for the scheduled CronJob (* * * * *) rather than creating a
+		// manual Job (Forbid does not cover those and can race the schedule).
+		// Timeout ≥ activeDeadlineSeconds (300s) + one schedule tick + margin:
+		// a stuck prior Job under Forbid can block the next run until the deadline.
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				gotNS := &corev1.Namespace{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{Name: tenantNS}, gotNS)).To(Succeed(),
+					"spoke %s missing namespace %s", s.name, tenantNS)
+				g.Expect(gotNS.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+					"spoke %s namespace managed-by", s.name)
+
+				gotLQ := &kueuev1beta2.LocalQueue{}
+				g.Expect(s.client.Get(ctx, types.NamespacedName{
+					Name:      tenantSyncTestLocalQueue,
+					Namespace: tenantNS,
+				}, gotLQ)).To(Succeed(), "spoke %s missing LocalQueue", s.name)
+				g.Expect(gotLQ.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+					"spoke %s LocalQueue managed-by", s.name)
+				g.Expect(string(gotLQ.Spec.ClusterQueue)).To(Equal(tenantsync.DefaultSpokeClusterQueue))
+			}
+		}).WithTimeout(6 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		for _, s := range spokes {
+			GinkgoWriter.Printf("  spoke %s has managed NS/%s + LocalQueue/%s\n",
+				s.name, tenantNS, tenantSyncTestLocalQueue)
 		}
 	})
 

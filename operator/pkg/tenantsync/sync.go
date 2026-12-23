@@ -1,0 +1,645 @@
+/*
+Copyright 2025 Konflux CI.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package tenantsync
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Config holds sync defaults the operator will eventually bake into the CronJob.
+type Config struct {
+	// HubID identifies this hub on managed spoke copies. Empty resolves from
+	// the hub kube-system Namespace UID at Sync time.
+	HubID string
+	// TenantSelector selects hub namespaces to sync. Empty uses DefaultTenantSelector.
+	TenantSelector string
+	// SpokeClusterQueue is forced on spoke LocalQueues. Empty uses DefaultSpokeClusterQueue.
+	SpokeClusterQueue string
+	// Logger receives conflict / skip messages (log-only surface for now).
+	Logger logr.Logger
+}
+
+// Spoke is one spoke cluster client the syncer talks to.
+type Spoke struct {
+	Name   string
+	Client client.Client
+}
+
+// Syncer copies selected hub tenant namespaces and LocalQueues to spokes.
+type Syncer struct {
+	Hub    client.Client
+	Spokes []Spoke
+	Config Config
+}
+
+// ErrListHubTenants is wrapped when listing hub tenant namespaces fails.
+// Callers (and tests) use errors.Is to detect Sync reached this hub-list step.
+var ErrListHubTenants = errors.New("list hub tenants")
+
+// Sync runs one full reconcile pass (create / update / orphan GC).
+func (s *Syncer) Sync(ctx context.Context) error {
+	if s.Hub == nil {
+		return fmt.Errorf("hub client is required")
+	}
+	cfg := s.normalizedConfig()
+	log := cfg.Logger
+
+	hubID := cfg.HubID
+	if hubID == "" {
+		var err error
+		hubID, err = ResolveHubID(ctx, s.Hub)
+		if err != nil {
+			return err
+		}
+	}
+	log.Info("starting tenant sync",
+		"hubID", hubID,
+		"tenantSelector", cfg.TenantSelector,
+		"spokeClusterQueue", cfg.SpokeClusterQueue,
+		"spokes", len(s.Spokes),
+	)
+
+	selector, err := labels.Parse(cfg.TenantSelector)
+	if err != nil {
+		return fmt.Errorf("parse tenant selector %q: %w", cfg.TenantSelector, err)
+	}
+
+	var tenants corev1.NamespaceList
+	if err := s.Hub.List(ctx, &tenants, &client.ListOptions{LabelSelector: selector}); err != nil {
+		return fmt.Errorf("%w: %w", ErrListHubTenants, err)
+	}
+
+	expectedNS := map[string]types.UID{}
+	expectedLQ := map[string]types.UID{} // key: namespace/name
+
+	// Hub-side listing failures abort the run (shared inputs). Per-spoke work is
+	// aggregated so one unhealthy spoke does not block others or GC.
+	var spokeErrs []error
+
+	for i := range tenants.Items {
+		ns := &tenants.Items[i]
+		expectedNS[ns.Name] = ns.UID
+		log.Info("syncing tenant", "namespace", ns.Name, "uid", ns.UID)
+
+		var hubLQs LocalQueueList
+		if err := s.Hub.List(ctx, &hubLQs, client.InNamespace(ns.Name)); err != nil {
+			return fmt.Errorf("list LocalQueues in hub namespace %s: %w", ns.Name, err)
+		}
+		for j := range hubLQs.Items {
+			lq := &hubLQs.Items[j]
+			expectedLQ[ns.Name+"/"+lq.Name] = lq.UID
+		}
+
+		for _, spoke := range s.Spokes {
+			if err := s.syncTenantToSpoke(ctx, log, spoke, hubID, cfg.SpokeClusterQueue, ns, hubLQs.Items); err != nil {
+				log.Error(err, "spoke tenant sync failed; continuing other spokes",
+					"spoke", spoke.Name, "namespace", ns.Name)
+				spokeErrs = append(spokeErrs, fmt.Errorf("spoke %s namespace %s: %w", spoke.Name, ns.Name, err))
+			}
+		}
+	}
+
+	for _, spoke := range s.Spokes {
+		if err := s.garbageCollect(ctx, log, spoke, hubID, expectedNS, expectedLQ); err != nil {
+			log.Error(err, "spoke garbage collect failed; continuing other spokes",
+				"spoke", spoke.Name)
+			spokeErrs = append(spokeErrs, fmt.Errorf("spoke %s garbage collect: %w", spoke.Name, err))
+		}
+	}
+
+	if err := errors.Join(spokeErrs...); err != nil {
+		return err
+	}
+	log.Info("tenant sync complete")
+	return nil
+}
+
+// syncTenantToSpoke ensures one hub tenant Namespace/LocalQueues on one spoke.
+func (s *Syncer) syncTenantToSpoke(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID, spokeCQ string,
+	hubNS *corev1.Namespace,
+	hubLQs []LocalQueue,
+) error {
+	claimed, err := s.ensureSpokeNamespace(ctx, log, spoke, hubID, hubNS)
+	if err != nil {
+		return err
+	}
+	// Do not create/update LocalQueues in namespaces we do not manage
+	// (pre-existing unmanaged, other hub, or source-UID mismatch).
+	if !claimed {
+		return nil
+	}
+	for j := range hubLQs {
+		if err := s.ensureSpokeLocalQueue(
+			ctx, log, spoke, hubID, spokeCQ, hubNS.Name, &hubLQs[j]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) normalizedConfig() Config {
+	cfg := s.Config
+	if cfg.TenantSelector == "" {
+		cfg.TenantSelector = DefaultTenantSelector
+	}
+	if cfg.SpokeClusterQueue == "" {
+		cfg.SpokeClusterQueue = DefaultSpokeClusterQueue
+	}
+	if cfg.Logger.GetSink() == nil {
+		cfg.Logger = logr.Discard()
+	}
+	return cfg
+}
+
+// ResolveHubID returns the hub kube-system Namespace UID.
+func ResolveHubID(ctx context.Context, hub client.Client) (string, error) {
+	var ns corev1.Namespace
+	if err := hub.Get(ctx, types.NamespacedName{Name: KubeSystemNamespace}, &ns); err != nil {
+		return "", fmt.Errorf("resolve hub id from %s: %w", KubeSystemNamespace, err)
+	}
+	if ns.UID == "" {
+		return "", fmt.Errorf("resolve hub id: %s has empty UID", KubeSystemNamespace)
+	}
+	return string(ns.UID), nil
+}
+
+// ensureSpokeNamespace creates or validates the spoke copy of a hub tenant
+// namespace. claimed is true when this hub owns the namespace (created now,
+// replaced after hub UID change, or already annotated with matching source
+// UID); callers must not sync LocalQueues when claimed is false.
+func (s *Syncer) ensureSpokeNamespace(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID string,
+	hubNS *corev1.Namespace,
+) (claimed bool, err error) {
+	var existing corev1.Namespace
+	err = spoke.Client.Get(ctx, types.NamespacedName{Name: hubNS.Name}, &existing)
+	if apierrors.IsNotFound(err) {
+		ns := &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: hubNS.Name,
+				Annotations: map[string]string{
+					AnnotationManagedBy:          ManagedByValue,
+					AnnotationSourceHub:          hubID,
+					AnnotationSourceNamespaceUID: string(hubNS.UID),
+				},
+			},
+		}
+		log.Info("creating spoke namespace", "spoke", spoke.Name, "namespace", hubNS.Name)
+		if err := spoke.Client.Create(ctx, ns); err != nil {
+			// Racing creators: re-get and evaluate ownership instead of failing.
+			if !apierrors.IsAlreadyExists(err) {
+				return false, fmt.Errorf("create namespace %s on spoke %s: %w", hubNS.Name, spoke.Name, err)
+			}
+			if err := spoke.Client.Get(ctx, types.NamespacedName{Name: hubNS.Name}, &existing); err != nil {
+				return false, fmt.Errorf("get namespace %s on spoke %s after AlreadyExists: %w",
+					hubNS.Name, spoke.Name, err)
+			}
+		} else {
+			return true, nil
+		}
+	} else if err != nil {
+		return false, fmt.Errorf("get namespace %s on spoke %s: %w", hubNS.Name, spoke.Name, err)
+	}
+
+	// Same name, this hub's markers, but a different source UID: the hub
+	// Namespace was deleted and recreated. GC skips expected names, so
+	// leave-alone would stuck-drift forever — replace the spoke copy.
+	if ownedByThisHub(existing.Annotations, hubID) &&
+		existing.Annotations[AnnotationSourceNamespaceUID] != "" &&
+		existing.Annotations[AnnotationSourceNamespaceUID] != string(hubNS.UID) {
+		return s.replaceSpokeNamespace(ctx, log, spoke, hubID, hubNS, &existing)
+	}
+
+	return evaluateSpokeNamespaceOwnership(log, spoke, hubID, hubNS, &existing)
+}
+
+// replaceSpokeNamespace deletes the stale spoke Namespace (UID precondition)
+// then creates one annotated for the new hub source UID. Used when the hub
+// Namespace is recreated under the same name. Callers sync LocalQueues after
+// a successful claim (claimed=true).
+func (s *Syncer) replaceSpokeNamespace(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID string,
+	hubNS *corev1.Namespace,
+	existing *corev1.Namespace,
+) (claimed bool, err error) {
+	log.Info("replacing spoke namespace after hub source UID change",
+		"spoke", spoke.Name, "namespace", existing.Name,
+		"oldSourceUID", existing.Annotations[AnnotationSourceNamespaceUID],
+		"newSourceUID", hubNS.UID)
+	uid := existing.UID
+	if err := spoke.Client.Delete(ctx, existing, &client.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("delete namespace %s on spoke %s for hub UID replace: %w",
+			existing.Name, spoke.Name, err)
+	}
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: hubNS.Name,
+			Annotations: map[string]string{
+				AnnotationManagedBy:          ManagedByValue,
+				AnnotationSourceHub:          hubID,
+				AnnotationSourceNamespaceUID: string(hubNS.UID),
+			},
+		},
+	}
+	if err := spoke.Client.Create(ctx, ns); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return false, fmt.Errorf("create namespace %s on spoke %s after hub UID replace: %w",
+				hubNS.Name, spoke.Name, err)
+		}
+		var current corev1.Namespace
+		if err := spoke.Client.Get(ctx, types.NamespacedName{Name: hubNS.Name}, &current); err != nil {
+			return false, fmt.Errorf("get namespace %s on spoke %s after replace AlreadyExists: %w",
+				hubNS.Name, spoke.Name, err)
+		}
+		return evaluateSpokeNamespaceOwnership(log, spoke, hubID, hubNS, &current)
+	}
+	return true, nil
+}
+
+func (s *Syncer) ensureSpokeLocalQueue(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID, spokeCQ, namespace string,
+	hubLQ *LocalQueue,
+) error {
+	desired := desiredSpokeLocalQueue(hubID, spokeCQ, namespace, hubLQ)
+
+	var existing LocalQueue
+	err := spoke.Client.Get(ctx, types.NamespacedName{Name: hubLQ.Name, Namespace: namespace}, &existing)
+	if apierrors.IsNotFound(err) {
+		log.Info("creating spoke LocalQueue",
+			"spoke", spoke.Name, "namespace", namespace, "localQueue", hubLQ.Name)
+		if err := spoke.Client.Create(ctx, desired); err != nil {
+			// Racing creators: re-get and continue with ownership / patch path.
+			if !apierrors.IsAlreadyExists(err) {
+				return fmt.Errorf("create LocalQueue %s/%s on spoke %s: %w",
+					namespace, hubLQ.Name, spoke.Name, err)
+			}
+			if err := spoke.Client.Get(ctx, types.NamespacedName{
+				Name: hubLQ.Name, Namespace: namespace,
+			}, &existing); err != nil {
+				return fmt.Errorf("get LocalQueue %s/%s on spoke %s after AlreadyExists: %w",
+					namespace, hubLQ.Name, spoke.Name, err)
+			}
+		} else {
+			return nil
+		}
+	} else if err != nil {
+		return fmt.Errorf("get LocalQueue %s/%s on spoke %s: %w", namespace, hubLQ.Name, spoke.Name, err)
+	}
+
+	// Require the full ownership marker set + exact hub LQ UID before mutate.
+	// Annotations alone are not authz; missing/forged markers → leave alone.
+	if !localQueueOwnedForUpdate(existing.Annotations, hubID, hubLQ.UID) {
+		if existing.Annotations[AnnotationSourceHub] == "" ||
+			existing.Annotations[AnnotationManagedBy] == "" {
+			log.Info("conflict: pre-existing unmanaged LocalQueue; leaving alone",
+				"spoke", spoke.Name, "namespace", namespace, "localQueue", existing.Name)
+			return nil
+		}
+		// Same name, this hub's markers, but a different source UID: the hub
+		// LocalQueue was deleted and recreated. GC skips expected names, so
+		// leave-alone would stuck-drift forever — replace the spoke copy.
+		if ownedByThisHub(existing.Annotations, hubID) &&
+			existing.Annotations[AnnotationSourceLocalQueueUID] != "" &&
+			existing.Annotations[AnnotationSourceLocalQueueUID] != string(hubLQ.UID) {
+			return s.replaceSpokeLocalQueue(ctx, log, spoke, namespace, &existing, desired)
+		}
+		log.Info("keeping LocalQueue; ownership markers incomplete or mismatched",
+			"spoke", spoke.Name, "namespace", namespace, "localQueue", existing.Name,
+			"ownerHub", existing.Annotations[AnnotationSourceHub],
+			"managedBy", existing.Annotations[AnnotationManagedBy],
+			"sourceUID", existing.Annotations[AnnotationSourceLocalQueueUID],
+			"wantUID", hubLQ.UID)
+		return nil
+	}
+
+	// Patch only owned fields so a full Update cannot clear Spec fields this
+	// minimal type does not model (e.g. fairSharing). See LocalQueue docs.
+	original := existing.DeepCopy()
+	patch := existing.DeepCopy()
+	if patch.Annotations == nil {
+		patch.Annotations = map[string]string{}
+	}
+	patch.Annotations[AnnotationManagedBy] = ManagedByValue
+	patch.Annotations[AnnotationSourceHub] = hubID
+	patch.Annotations[AnnotationSourceLocalQueueUID] = string(hubLQ.UID)
+	patch.Spec.ClusterQueue = spokeCQ
+	patch.Spec.StopPolicy = hubLQ.Spec.StopPolicy
+
+	log.Info("reconciling spoke LocalQueue",
+		"spoke", spoke.Name, "namespace", namespace, "localQueue", hubLQ.Name)
+	if err := spoke.Client.Patch(ctx, patch, client.MergeFrom(original)); err != nil {
+		return fmt.Errorf("patch LocalQueue %s/%s on spoke %s: %w", namespace, hubLQ.Name, spoke.Name, err)
+	}
+	return nil
+}
+
+func desiredSpokeLocalQueue(hubID, spokeCQ, namespace string, hubLQ *LocalQueue) *LocalQueue {
+	return &LocalQueue{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: GroupVersion.String(),
+			Kind:       "LocalQueue",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      hubLQ.Name,
+			Namespace: namespace,
+			Annotations: map[string]string{
+				AnnotationManagedBy:           ManagedByValue,
+				AnnotationSourceHub:           hubID,
+				AnnotationSourceLocalQueueUID: string(hubLQ.UID),
+			},
+		},
+		Spec: LocalQueueSpec{
+			ClusterQueue: spokeCQ,
+			StopPolicy:   hubLQ.Spec.StopPolicy,
+		},
+	}
+}
+
+// replaceSpokeLocalQueue deletes the stale spoke LocalQueue (UID precondition)
+// then creates the desired object for the new hub source UID. Used when the hub
+// LocalQueue is recreated under the same name so annotation UID no longer matches.
+func (s *Syncer) replaceSpokeLocalQueue(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	namespace string,
+	existing *LocalQueue,
+	desired *LocalQueue,
+) error {
+	log.Info("replacing spoke LocalQueue after hub source UID change",
+		"spoke", spoke.Name, "namespace", namespace, "localQueue", existing.Name,
+		"oldSourceUID", existing.Annotations[AnnotationSourceLocalQueueUID],
+		"newSourceUID", desired.Annotations[AnnotationSourceLocalQueueUID])
+	uid := existing.UID
+	if err := spoke.Client.Delete(ctx, existing, &client.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete LocalQueue %s/%s on spoke %s for hub UID replace: %w",
+			namespace, existing.Name, spoke.Name, err)
+	}
+	if err := spoke.Client.Create(ctx, desired); err != nil {
+		if !apierrors.IsAlreadyExists(err) {
+			return fmt.Errorf("create LocalQueue %s/%s on spoke %s after hub UID replace: %w",
+				namespace, desired.Name, spoke.Name, err)
+		}
+		// Race: another sync recreated it; re-get and patch if we now own it.
+		var current LocalQueue
+		if err := spoke.Client.Get(ctx, types.NamespacedName{
+			Name: desired.Name, Namespace: namespace,
+		}, &current); err != nil {
+			return fmt.Errorf("get LocalQueue %s/%s on spoke %s after replace AlreadyExists: %w",
+				namespace, desired.Name, spoke.Name, err)
+		}
+		if !localQueueOwnedForUpdate(current.Annotations, desired.Annotations[AnnotationSourceHub],
+			types.UID(desired.Annotations[AnnotationSourceLocalQueueUID])) {
+			return fmt.Errorf("LocalQueue %s/%s on spoke %s exists after replace but ownership mismatch",
+				namespace, desired.Name, spoke.Name)
+		}
+	}
+	return nil
+}
+
+func evaluateSpokeNamespaceOwnership(
+	log logr.Logger,
+	spoke Spoke,
+	hubID string,
+	hubNS *corev1.Namespace,
+	existing *corev1.Namespace,
+) (claimed bool, err error) {
+	if !ownedByThisHub(existing.Annotations, hubID) {
+		if existing.Annotations[AnnotationSourceHub] == "" ||
+			existing.Annotations[AnnotationManagedBy] == "" {
+			log.Info("keeping unmanaged spoke namespace", "spoke", spoke.Name, "namespace", existing.Name)
+			return false, nil
+		}
+		log.Info("keeping spoke namespace owned by other hub",
+			"spoke", spoke.Name, "namespace", existing.Name,
+			"ownerHub", existing.Annotations[AnnotationSourceHub],
+			"managedBy", existing.Annotations[AnnotationManagedBy])
+		return false, nil
+	}
+	if existing.Annotations[AnnotationSourceNamespaceUID] != string(hubNS.UID) {
+		// Nonempty mismatched UID is handled by replaceSpokeNamespace before
+		// this helper runs. Empty/incomplete source UID → leave alone.
+		log.Info("skipping spoke namespace with UID mismatch",
+			"spoke", spoke.Name, "namespace", existing.Name,
+			"want", hubNS.UID, "have", existing.Annotations[AnnotationSourceNamespaceUID])
+		return false, nil
+	}
+	return true, nil
+}
+
+// ownedByThisHub is true when managed-by and source-hub both match this syncer.
+// See package comment on annotation constants: markers are not spoke authz.
+func ownedByThisHub(ann map[string]string, hubID string) bool {
+	return ann[AnnotationManagedBy] == ManagedByValue && ann[AnnotationSourceHub] == hubID
+}
+
+// localQueueOwnedForUpdate requires full markers plus an exact hub LocalQueue UID.
+func localQueueOwnedForUpdate(ann map[string]string, hubID string, hubUID types.UID) bool {
+	return ownedByThisHub(ann, hubID) && ann[AnnotationSourceLocalQueueUID] == string(hubUID)
+}
+
+// localQueueOwnedForGC requires full markers before orphan delete. The hub
+// LocalQueue is already NotFound, so exact UID equality cannot be checked —
+// only that a source UID was recorded. Forged annotations can still pass;
+// rely on spoke RBAC (see annotation constants).
+func localQueueOwnedForGC(ann map[string]string, hubID string) bool {
+	return ownedByThisHub(ann, hubID) && ann[AnnotationSourceLocalQueueUID] != ""
+}
+
+// namespaceOwnedForGC mirrors localQueueOwnedForGC for spoke Namespaces.
+func namespaceOwnedForGC(ann map[string]string, hubID string) bool {
+	return ownedByThisHub(ann, hubID) && ann[AnnotationSourceNamespaceUID] != ""
+}
+
+// garbageCollect deletes spoke Namespaces/LocalQueues that carry this hub's
+// ownership markers when the corresponding hub object is gone. Marker checks
+// reduce accidents; they are not a substitute for locking down annotation
+// edit rights on the spoke (see annotation constants).
+func (s *Syncer) garbageCollect(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID string,
+	expectedNS map[string]types.UID,
+	expectedLQ map[string]types.UID,
+) error {
+	var allNS corev1.NamespaceList
+	if err := spoke.Client.List(ctx, &allNS); err != nil {
+		return fmt.Errorf("list namespaces on spoke %s: %w", spoke.Name, err)
+	}
+
+	for i := range allNS.Items {
+		ns := &allNS.Items[i]
+		if !ownedByThisHub(ns.Annotations, hubID) {
+			continue
+		}
+		if wantUID, ok := expectedNS[ns.Name]; ok {
+			// Name is selected on the hub, but a recreate can leave the spoke
+			// Namespace pointing at a previous hub UID. Mutate already skips
+			// that NS; do not GC its LocalQueues either (would strip queues
+			// from a Namespace we refuse to manage).
+			if ns.Annotations[AnnotationSourceNamespaceUID] != string(wantUID) {
+				log.Info("skipping LocalQueue GC in spoke namespace with UID mismatch",
+					"spoke", spoke.Name, "namespace", ns.Name,
+					"want", wantUID, "have", ns.Annotations[AnnotationSourceNamespaceUID])
+				continue
+			}
+			// Still a selected tenant for this hub UID: GC orphan LocalQueues inside.
+			if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
+				return err
+			}
+			continue
+		}
+
+		// Not in current tenant selection. Delete only if hub NS is gone
+		// (direct lookup without selector).
+		if err := s.deleteSpokeNamespaceIfOrphan(ctx, log, spoke, hubID, ns); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) gcLocalQueuesInNamespace(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID, namespace string,
+	expectedLQ map[string]types.UID,
+) error {
+	var list LocalQueueList
+	if err := spoke.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+		return fmt.Errorf("list LocalQueues in %s on spoke %s: %w", namespace, spoke.Name, err)
+	}
+	for i := range list.Items {
+		lq := &list.Items[i]
+		if !ownedByThisHub(lq.Annotations, hubID) {
+			continue
+		}
+		key := namespace + "/" + lq.Name
+		if _, ok := expectedLQ[key]; ok {
+			continue
+		}
+		if err := s.deleteSpokeLocalQueueIfOrphan(ctx, log, spoke, hubID, namespace, lq); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Syncer) deleteSpokeNamespaceIfOrphan(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID string,
+	spokeNS *corev1.Namespace,
+) error {
+	var hubNS corev1.Namespace
+	err := s.Hub.Get(ctx, types.NamespacedName{Name: spokeNS.Name}, &hubNS)
+	if err == nil {
+		// Hub still has the namespace (even if unlabeled) — keep spoke copy.
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		log.Info("skipping spoke namespace delete; hub lookup failed",
+			"spoke", spoke.Name, "namespace", spokeNS.Name, "error", err.Error())
+		return nil
+	}
+
+	if !namespaceOwnedForGC(spokeNS.Annotations, hubID) {
+		log.Info("skipping spoke namespace delete; ownership markers incomplete or mismatched",
+			"spoke", spoke.Name, "namespace", spokeNS.Name,
+			"ownerHub", spokeNS.Annotations[AnnotationSourceHub],
+			"managedBy", spokeNS.Annotations[AnnotationManagedBy],
+			"sourceUID", spokeNS.Annotations[AnnotationSourceNamespaceUID])
+		return nil
+	}
+
+	log.Info("deleting orphan spoke namespace", "spoke", spoke.Name, "namespace", spokeNS.Name)
+	uid := spokeNS.UID
+	if err := spoke.Client.Delete(ctx, spokeNS, &client.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete namespace %s on spoke %s: %w", spokeNS.Name, spoke.Name, err)
+	}
+	return nil
+}
+
+func (s *Syncer) deleteSpokeLocalQueueIfOrphan(
+	ctx context.Context,
+	log logr.Logger,
+	spoke Spoke,
+	hubID, namespace string,
+	spokeLQ *LocalQueue,
+) error {
+	var hubLQ LocalQueue
+	err := s.Hub.Get(ctx, types.NamespacedName{Name: spokeLQ.Name, Namespace: namespace}, &hubLQ)
+	if err == nil {
+		return nil
+	}
+	if !apierrors.IsNotFound(err) {
+		log.Info("skipping spoke LocalQueue delete; hub lookup failed",
+			"spoke", spoke.Name, "namespace", namespace, "localQueue", spokeLQ.Name, "error", err.Error())
+		return nil
+	}
+
+	if !localQueueOwnedForGC(spokeLQ.Annotations, hubID) {
+		log.Info("skipping spoke LocalQueue delete; ownership markers incomplete or mismatched",
+			"spoke", spoke.Name, "namespace", namespace, "localQueue", spokeLQ.Name,
+			"ownerHub", spokeLQ.Annotations[AnnotationSourceHub],
+			"managedBy", spokeLQ.Annotations[AnnotationManagedBy],
+			"sourceUID", spokeLQ.Annotations[AnnotationSourceLocalQueueUID])
+		return nil
+	}
+
+	log.Info("deleting orphan spoke LocalQueue",
+		"spoke", spoke.Name, "namespace", namespace, "localQueue", spokeLQ.Name)
+	uid := spokeLQ.UID
+	if err := spoke.Client.Delete(ctx, spokeLQ, &client.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("delete LocalQueue %s/%s on spoke %s: %w", namespace, spokeLQ.Name, spoke.Name, err)
+	}
+	return nil
+}

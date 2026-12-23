@@ -869,3 +869,159 @@ wire_multikueue() {
     kc "${hub_kc}" wait --for=condition=Ready tektonconfig/config --timeout=2m \
         || echo "WARNING: TektonConfig not Ready yet (often SyncerService on Kind); MultiKueue registration succeeded."
 }
+
+# --- MultiKueue tenant sync (optional operator component, Kind bootstrap) ---
+# Independent of SKIP_SECRETS (Quay/image-controller). Uses a dedicated spoke
+# ServiceAccount (Namespace + LocalQueue only) — not Kind admin kubeconfigs —
+# same pattern as create_spoke_multikueue_identity, separate trust boundary.
+
+# Fixed names matching the operator (not env-overridable): Secrets must live in
+# tenant-sync, CronJob name is embedded, and the child CR name is CEL-validated.
+TENANT_SYNC_NAMESPACE="tenant-sync"
+TENANT_SYNC_SECRET_KEY="kubeconfig"
+TENANT_SYNC_CRONJOB_NAME="tenant-sync"
+TENANT_SYNC_CHILD_CR_NAME="konflux-multikueue-tenant-sync"
+
+# Create tenant-sync-sa on the spoke and write a token kubeconfig under WORK_DIR.
+# Prints the kubeconfig path (for hub Secret mount). Separate from multikueue-sa.
+create_spoke_tenant_sync_identity() {
+    local spoke=$1
+    local kubeconfig
+    kubeconfig="$(kubeconfig_path "${spoke}")"
+
+    echo "Creating tenant-sync ServiceAccount on spoke '${spoke}'..." >&2
+    kc "${kubeconfig}" apply -f "${MC_DIR}/rbac/tenant-sync-sa.yaml" >&2
+
+    local waited=0
+    local token=""
+    until token=$(kc "${kubeconfig}" get secret tenant-sync-sa-token -n kueue-system \
+            -o jsonpath='{.data.token}' 2>/dev/null) && [ -n "${token}" ]; do
+        if [ "${waited}" -ge 120 ]; then
+            echo "ERROR: Timed out waiting for tenant-sync-sa-token on ${spoke}" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+
+    local ca_data
+    ca_data=$(kc "${kubeconfig}" config view --minify --raw \
+        -o jsonpath='{.clusters[0].cluster.certificate-authority-data}')
+    [ -n "${ca_data}" ] || { echo "ERROR: Failed to read CA data for spoke ${spoke}" >&2; exit 1; }
+
+    local plain_token out out_tmp
+    plain_token=$(decode_b64 "${token}" | tr -d '\n')
+    out="${WORK_DIR}/${spoke}-tenant-sync.kubeconfig"
+    out_tmp=$(mktemp "${WORK_DIR}/${spoke}-tenant-sync.XXXXXX")
+    umask 077
+    mc_render "${MC_DIR}/tenant-sync/spoke-kubeconfig.yaml.in" \
+        "SPOKE_NAME=${spoke}" \
+        "CA_DATA=${ca_data}" \
+        "TOKEN=${plain_token}" \
+        >"${out_tmp}"
+    chmod 600 "${out_tmp}"
+    mv -f "${out_tmp}" "${out}"
+    printf '%s\n' "${out}"
+}
+
+# Create hub Secrets tenant-sync-<spoke> for CronJob mounts (scoped spoke SA).
+create_tenant_sync_spoke_secrets() {
+    local hub_kc=$1
+    shift
+    local spoke secret spoke_kc
+
+    kc "${hub_kc}" create namespace "${TENANT_SYNC_NAMESPACE}" --dry-run=client -o yaml \
+        | kc "${hub_kc}" apply -f - >/dev/null
+
+    for spoke in "$@"; do
+        spoke_kc="$(create_spoke_tenant_sync_identity "${spoke}")"
+        secret="tenant-sync-${spoke}"
+        echo "Upserting ${TENANT_SYNC_NAMESPACE}/${secret} (tenant-sync-sa kubeconfig)..."
+        kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" create secret generic "${secret}" \
+            --from-file="${TENANT_SYNC_SECRET_KEY}=${spoke_kc}" \
+            --dry-run=client -o yaml | kc "${hub_kc}" apply -f - >/dev/null
+        kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" label secret "${secret}" \
+            app.kubernetes.io/name=tenant-sync \
+            app.kubernetes.io/component=spoke-kubeconfig \
+            "multikueue.konflux-ci.dev/spoke=${spoke}" \
+            --overwrite >/dev/null
+    done
+}
+
+# Patch hub Konflux to enable multiKueueTenantSync with Secret refs for each spoke.
+patch_hub_konflux_tenant_sync() {
+    local hub_kc=$1
+    shift
+    local spoke refs first=1
+    refs='['
+    for spoke in "$@"; do
+        [ "${first}" -eq 1 ] || refs+=','
+        first=0
+        refs+=$(printf '{"name":"tenant-sync-%s","namespace":"%s","key":"%s","spokeName":"%s"}' \
+            "${spoke}" "${TENANT_SYNC_NAMESPACE}" "${TENANT_SYNC_SECRET_KEY}" "${spoke}")
+    done
+    refs+=']'
+
+    echo "Enabling multiKueueTenantSync on hub Konflux CR..."
+    kc "${hub_kc}" patch konflux konflux --type merge -p "{
+      \"spec\": {
+        \"multiKueueTenantSync\": {
+          \"enabled\": true,
+          \"spec\": {
+            \"spokeKubeconfigSecretRefs\": ${refs}
+          }
+        }
+      }
+    }"
+}
+
+wait_tenant_sync_ready() {
+    local hub_kc=$1
+    local waited=0 status="" op_img cj_img
+
+    echo "Waiting for KonfluxMultiKueueTenantSync/${TENANT_SYNC_CHILD_CR_NAME} Ready..."
+    until status=$(kc "${hub_kc}" get konfluxmultikueuetenantsync "${TENANT_SYNC_CHILD_CR_NAME}" \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null) \
+            && [ "${status}" = "True" ]; do
+        if [ "${waited}" -ge 300 ]; then
+            kc "${hub_kc}" get konfluxmultikueuetenantsync "${TENANT_SYNC_CHILD_CR_NAME}" -o yaml >&2 || true
+            echo "ERROR: KonfluxMultiKueueTenantSync/${TENANT_SYNC_CHILD_CR_NAME} did not become Ready" >&2
+            exit 1
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+
+    echo "Waiting for CronJob ${TENANT_SYNC_NAMESPACE}/${TENANT_SYNC_CRONJOB_NAME}..."
+    waited=0
+    until kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" get cronjob "${TENANT_SYNC_CRONJOB_NAME}" >/dev/null 2>&1; do
+        if [ "${waited}" -ge 180 ]; then
+            echo "ERROR: CronJob/${TENANT_SYNC_CRONJOB_NAME} not created in ${TENANT_SYNC_NAMESPACE}" >&2
+            exit 1
+        fi
+        sleep 3
+        waited=$((waited + 3))
+    done
+
+    op_img=$(kc "${hub_kc}" -n konflux-operator get deploy konflux-operator-controller-manager \
+        -o jsonpath='{.spec.template.spec.containers[?(@.name=="manager")].image}')
+    cj_img=$(kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" get cronjob "${TENANT_SYNC_CRONJOB_NAME}" \
+        -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[?(@.name=="tenantsync")].image}')
+    if [ -z "${op_img}" ] || [ -z "${cj_img}" ] || [ "${op_img}" != "${cj_img}" ]; then
+        echo "ERROR: tenant-sync CronJob image (${cj_img}) must match operator manager image (${op_img})" >&2
+        exit 1
+    fi
+    echo "  CronJob image matches operator: ${cj_img}"
+}
+
+# Kind-only: Secrets + enable component + wait for CronJob image co-location.
+# Usage: enable_multikueue_tenant_sync <hub_kubeconfig> <spoke> [<spoke>...]
+enable_multikueue_tenant_sync() {
+    local hub_kc=$1
+    shift
+    [ "$#" -ge 1 ] || { echo "ERROR: enable_multikueue_tenant_sync needs at least one spoke" >&2; exit 1; }
+
+    create_tenant_sync_spoke_secrets "${hub_kc}" "$@"
+    patch_hub_konflux_tenant_sync "${hub_kc}" "$@"
+    wait_tenant_sync_ready "${hub_kc}"
+}

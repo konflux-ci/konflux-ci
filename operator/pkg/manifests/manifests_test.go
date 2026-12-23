@@ -14,8 +14,8 @@ import (
 
 func TestAllComponents(t *testing.T) {
 	components := AllComponents()
-	if len(components) != 15 {
-		t.Errorf("expected 15 components, got %d", len(components))
+	if len(components) != 16 {
+		t.Errorf("expected 16 components, got %d", len(components))
 	}
 }
 
@@ -39,6 +39,7 @@ func TestGetManifest(t *testing.T) {
 		{Info, false},
 		{Registry, false},
 		{SegmentBridge, false},
+		{MultiKueueTenantSync, false},
 		{Component("nonexistent"), true},
 	}
 
@@ -62,8 +63,8 @@ func TestGetAllManifests(t *testing.T) {
 		t.Fatalf("GetAllManifests() error = %v", err)
 	}
 
-	if len(manifests) != 15 {
-		t.Errorf("expected 15 manifests, got %d", len(manifests))
+	if len(manifests) != 16 {
+		t.Errorf("expected 16 manifests, got %d", len(manifests))
 	}
 
 	for component, content := range manifests {
