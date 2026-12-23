@@ -176,6 +176,10 @@ func TestWithCABundle(t *testing.T) {
 	g.Expect(c.VolumeMounts).To(HaveLen(1))
 	g.Expect(c.VolumeMounts[0].Name).To(Equal(CABundleVolumeName))
 	g.Expect(c.VolumeMounts[0].MountPath).To(Equal(CABundleMountDir))
+	g.Expect(c.VolumeMounts[0].MountPath).NotTo(
+		Equal("/etc/ssl/certs"),
+		"mount path should not replace system CA directory",
+	)
 	g.Expect(c.VolumeMounts[0].SubPath).To(Equal(""), "subPath should be empty to enable rotation")
 	g.Expect(c.VolumeMounts[0].ReadOnly).To(BeTrue())
 }
