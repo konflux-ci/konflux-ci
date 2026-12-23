@@ -11,10 +11,13 @@ TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
 KITE_CA_PATH=${KITE_CA_PATH:-}
 
 # A DNS name with an optional trailing dot and an optional numeric port.
-# Empty is valid: Tekton Results uses it to clear an override. Keep this
-# aligned with the kubebuilder Pattern on the proxy hostname fields and with
-# proxyBackendHostnamePattern in the UI reconciler.
-proxy_hostname_pattern='^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$'
+# Every dot-separated label is 1-63 characters, starts and ends with an
+# alphanumeric character and may contain hyphens in between, so consecutive
+# dots are rejected. The port is 1-65535. Empty is valid: Tekton Results uses
+# it to clear an override. Keep this aligned with the kubebuilder Pattern on
+# the proxy hostname fields and with proxyBackendHostnamePattern in the UI
+# reconciler.
+proxy_hostname_pattern='^$|^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.?(:([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?$'
 
 for cmd in sed getent printf; do
   command -v "${cmd}" >/dev/null 2>&1 || { echo "required command not found: ${cmd}"; exit 1; }

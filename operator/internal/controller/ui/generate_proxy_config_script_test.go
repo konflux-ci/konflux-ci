@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -373,6 +374,29 @@ var _ = Describe("generate-proxy-config.sh", func() {
 			"WATSON_ENABLED":          "true",
 			"WATSON_HOSTNAME":         "watson.example/extra",
 		}, "WATSON_HOSTNAME", "watson.example/extra", []string{"watson.caddy", "watson-tls.conf"}),
+		Entry("Tekton Results with consecutive dots", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "results..example.com",
+		}, "TEKTON_RESULTS_HOSTNAME", "results..example.com", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results label starting with a hyphen", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "-results.example.com",
+		}, "TEKTON_RESULTS_HOSTNAME", "-results.example.com", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results label ending with a hyphen", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "results-.example.com",
+		}, "TEKTON_RESULTS_HOSTNAME", "results-.example.com", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results label longer than 63 characters", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": strings.Repeat("a", 64) + ".example.com",
+		}, "TEKTON_RESULTS_HOSTNAME", strings.Repeat("a", 64)+".example.com", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results with an underscore", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "results_example.com",
+		}, "TEKTON_RESULTS_HOSTNAME", "results_example.com", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results with port zero", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "results.example.com:0",
+		}, "TEKTON_RESULTS_HOSTNAME", "results.example.com:0", []string{"tekton-results.caddy"}),
+		Entry("Kite with port above 65535", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+			"KITE_ENABLED":            "true",
+			"KITE_HOSTNAME":           "kite.example.com:99999",
+		}, "KITE_HOSTNAME", "kite.example.com:99999", []string{"kite.caddy"}),
 	)
 })
 
