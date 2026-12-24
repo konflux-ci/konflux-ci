@@ -28,6 +28,10 @@ jobs:
           GH_TOKEN: ${{ secrets.KONFLUX_CI_BOT_PAT }}
         run: .github/scripts/list-draft-community-operator-pr.sh
 
+      # The tag is scraped out of a PR body in another repository, so it is
+      # untrusted text. It is bound to an env var already, and the scraping
+      # script now refuses anything that is not a plain tag name, so this step
+      # cannot be reached with one.
       - name: Update PR branch and mark ready
         if: steps.list.outputs.count == '1'
         env:

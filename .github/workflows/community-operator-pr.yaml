@@ -24,6 +24,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
+      # A git tag name may legally contain $(), backticks, ';', '|' and quotes,
+      # and a workflow_dispatch input is unconstrained. Both are bound to env
+      # vars already, which keeps them out of the script text, so this adds the
+      # other half and requires a plain tag name before the value reaches
+      # $GITHUB_OUTPUT and the step below that holds the bot PAT.
       - name: Determine release tag
         id: release
         env:
@@ -35,6 +40,10 @@ jobs:
             RELEASE_TAG="${RELEASE_TAG_FROM_EVENT}"
           else
             RELEASE_TAG="${RELEASE_TAG_FROM_INPUT}"
+          fi
+          if [[ ! "${RELEASE_TAG}" =~ ^[A-Za-z0-9][A-Za-z0-9._/+-]*$ ]]; then
+            echo "Error: release tag contains disallowed characters: '${RELEASE_TAG}'" >&2
+            exit 1
           fi
           echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "Using release tag: ${RELEASE_TAG}"
