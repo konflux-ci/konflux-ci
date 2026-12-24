@@ -4,7 +4,8 @@ name: Renovate manifest companion PR
 # bumps third-party versions in .github/scripts/export-third-party-chart-env.sh,
 # or bumps github.com/openshift/api in operator/go.mod, open/update a bot branch and
 # PR with regenerated manifests (do not push to the bot's PR branch).
-# kustomize, helm, and yq are expected on PATH (ubuntu-latest image).
+# helm and yq are expected on PATH (ubuntu-latest image). kustomize is installed at the
+# version in operator/.kustomize-version.
 
 on:
   pull_request:
@@ -87,6 +88,19 @@ jobs:
             exit 1
           fi
 
+      - name: Install kustomize
+        run: |
+          set -euo pipefail
+          # Same version as the operator Makefile (Renovate tracks the file).
+          version="$(tr -d ' \r\n' < operator/.kustomize-version)"
+          version="v${version#v}"
+          mkdir -p "${RUNNER_TEMP}/kustomize"
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/${version}/kustomize_${version}_linux_amd64.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}/kustomize" kustomize
+          # GITHUB_PATH prepends this directory to PATH for later steps,
+          # ahead of the runner's own /usr/local/bin/kustomize.
+          echo "${RUNNER_TEMP}/kustomize" >> "${GITHUB_PATH}"
+
       - name: Run companion
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
@@ -94,6 +108,7 @@ jobs:
           SOURCE_PR: ${{ github.event.pull_request.number }}
           SKIP_IMAGE_VERIFY: ${{ contains(github.event.pull_request.labels.*.name, 'skip-image-verify') && 'true' || '' }}
         run: |
+          test "$(command -v kustomize)" = "${RUNNER_TEMP}/kustomize/kustomize"
           set +e
           bash .github/scripts/renovate-manifest-companion.sh
           rc=$?
