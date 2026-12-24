@@ -51,10 +51,27 @@ the diff.
 
 ## What to emit
 
-The review body cannot carry a freeform security section. Put each
-weakness in `findings`. Do not add a Security (CWE) heading, a table, or
-a "no weaknesses" sentence to the body. When this pass finds nothing,
-add no finding for it.
+Put each weakness in `findings`. When this pass finds nothing, add no
+finding for it. Do not add a Security (CWE) heading or a table.
+
+The review `body` must acknowledge that this skill ran and what it
+found. That sentence is required on every review this skill applies to,
+including when the pass finds nothing and the rest of the body is
+"Looks good to me". Place it after the hidden SHA comment and after any
+required scope line, and before `## Review` or `Looks good to me`.
+Do not drop it to satisfy a "no summary", "no footer", or "no freeform
+verification" rule. It records that this pass ran. It does not claim
+CI or runtime verification.
+
+Use one sentence, and nothing more for this pass:
+
+- Nothing found, exactly: `Used the cwe-security-review skill. No CWE-699 weaknesses introduced or surfaced.`
+- Weaknesses found, exactly: `Used the cwe-security-review skill. CWE-699 weaknesses are commented on the lines that introduced or surfaced them.`
+- Pass not finished: `Used the cwe-security-review skill. CWE security review did not finish: <short error>.`
+
+The sentence does not replace a weakness finding. A weakness is still
+one finding, as below. Do not put the weakness write-up in the body.
+The comment is the finding on that diff line.
 
 Each weakness is one finding:
 
@@ -62,11 +79,18 @@ Each weakness is one finding:
 - `category` is an existing review-result category. Prefer a security
   category that matches the weakness. Do not invent a category; an
   unknown category is rejected and the review does not post.
-- `file` and `line` are required. They name a line in the diff hunk
-  that introduces or surfaces the weakness. When the sink already
-  existed, use the changed line that makes it reachable. When the
-  change deletes a control, use the deleted line when a review comment
-  can attach there, and otherwise the nearest line in that hunk.
+- `file` and `line` are required. They are the line the inline
+  comment attaches to: the line that introduces or surfaces the
+  weakness. Fullsend posts that comment on the diff only when `line`
+  is a line number on the new side of a hunk (an added line, or a
+  context line in the hunk). A line that exists only on the old side
+  does not become a line comment.
+  - Introduced: `line` is the added line that contains the weakness.
+  - Surfaced by new code: `line` is the added line that makes the
+    existing weakness reachable.
+  - Surfaced by a deleted control: `line` is the nearest new-side
+    line in that same hunk. The description names the deleted
+    control. Do not set `line` to the old-file line number.
 - `description` starts with the CWE ID and name, then `Introduced` or
   `Surfaced`, then how this change causes it.
 - `remediation` says what to change so the weakness is not introduced
@@ -86,7 +110,8 @@ CWE-78 Improper Neutralization of Special Elements used in an OS Command ('OS Co
 ```
 
 If the diff cannot be read, do not invent weaknesses. Fail the review
-for missing context instead of adding CWE rows.
+for missing context instead of adding CWE rows. That failure has no
+acknowledgment sentence.
 
 If the diff is readable and this pass still cannot be finished, add one
 finding and no weakness rows:
@@ -106,8 +131,12 @@ that finding is present.
 Finish the CWE review before you choose approve, request-changes, or comment. Any of the following means it is not finished:
 
 - Skipping because the diff looks harmless
+- A body that does not say `cwe-security-review` was used and what the
+  pass found, including when it found nothing
 - Treating the security persona's output as this pass
 - A description that does not start with the CWE ID and `Introduced` or
   `Surfaced`
+- A weakness whose comment is only in the body, or whose `line` is
+  not the new-side line that introduced or surfaced it
 - A weakness in code this diff does not change
 - A CWE ID that is not a CWE-699 weakness or a descendant of one

@@ -23,7 +23,9 @@ passes. If the diff also touches non-lock files, fall through to normal review.
 When the fullsend review agent is producing the review result, follow
 [cwe-security-review](../cwe-security-review/SKILL.md) on every review
 that is not skipped. Same skips as this skill: lock-file-only PRs and
-companion-eligible MintMaker/Renovate parents.
+companion-eligible MintMaker/Renovate parents. Keep that skill's
+acknowledgment sentence in the review body, including when the pass
+finds nothing.
 
 ## Upstream / downstream hygiene
 
