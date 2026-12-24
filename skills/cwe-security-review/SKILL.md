@@ -39,8 +39,12 @@ Report a weakness only when this change introduces it or surfaces it.
   feeds untrusted data into an existing sink.
 
 Omit weaknesses in code this change does not affect. Omit anything you
-cannot map to a specific CWE-699 weakness. Omit tests, style, and
-general quality notes.
+cannot map to a specific CWE-699 weakness. Omit test-quality notes,
+style notes, and general quality notes.
+
+Report a CWE weakness in executable test code and test helpers. CI runs
+conformance tests with a GitHub token and Kubernetes administrator
+access.
 
 Do not invent a weakness. Do not report a CWE ID you cannot justify from
 the diff.
@@ -58,8 +62,11 @@ Each weakness is one finding:
 - `category` is an existing review-result category. Prefer a security
   category that matches the weakness. Do not invent a category; an
   unknown category is rejected and the review does not post.
-- `file` and `line` are the location in the diff. `line` is required
-  when the weakness is on a changed line.
+- `file` and `line` are required. They name a line in the diff hunk
+  that introduces or surfaces the weakness. When the sink already
+  existed, use the changed line that makes it reachable. When the
+  change deletes a control, use the deleted line when a review comment
+  can attach there, and otherwise the nearest line in that hunk.
 - `description` starts with the CWE ID and name, then `Introduced` or
   `Surfaced`, then how this change causes it.
 - `remediation` says what to change so the weakness is not introduced
