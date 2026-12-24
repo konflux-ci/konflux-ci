@@ -1,0 +1,96 @@
+---
+# MultiKueue worker identity on each spoke (local Kind bootstrap).
+# Least privilege (CWE-250): cluster-wide binding is discovery/cluster-scoped
+# reads only; Job/PipelineRun/Workload writes are RoleBound to multikueue-smoke
+# (the dispatch namespace created by queues/namespace.yaml before this apply).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: multikueue-sa
+  namespace: kueue-system
+---
+# Cluster-scoped discovery reads only (CWE-250). MultiKueue opens a cluster-wide
+# watch per enabled adapter (Workload, batch/Job, Tekton PipelineRun) before
+# marking MultiKueueCluster Active; create/update/delete stay RoleBound to
+# multikueue-smoke via multikueue-sa-workload below.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: multikueue-sa-discovery
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "workloads", "workloads/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "jobs/status"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns", "pipelineruns/status"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: multikueue-sa-discovery
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: multikueue-sa-discovery
+subjects:
+  - kind: ServiceAccount
+    name: multikueue-sa
+    namespace: kueue-system
+---
+# Namespaced workload permissions. Bound only in multikueue-smoke via RoleBinding.
+# batch/job: hub Kueue integrations.frameworks includes batch/job; MultiKueue
+# may touch Jobs when adapting / probing the worker client.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: multikueue-sa-workload
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs/status"]
+    verbs: ["get"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["workloads", "workloads/status"]
+    verbs: ["create", "delete", "get", "list", "watch", "update", "patch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["localqueues"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns"]
+    verbs: ["create", "delete", "get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns/status"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: multikueue-sa-workload
+  namespace: multikueue-smoke
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: multikueue-sa-workload
+subjects:
+  - kind: ServiceAccount
+    name: multikueue-sa
+    namespace: kueue-system
+---
+# Bound service-account token used to build the MultiKueue worker kubeconfig.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: multikueue-sa-token
+  namespace: kueue-system
+  annotations:
+    kubernetes.io/service-account.name: multikueue-sa
+type: kubernetes.io/service-account-token

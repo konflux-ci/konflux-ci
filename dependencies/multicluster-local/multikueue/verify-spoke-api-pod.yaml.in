@@ -1,0 +1,32 @@
+# Template Pod for the optional hub→spoke API check (VERIFY_HUB_SPOKE_API=1).
+# Rendered by verify_spoke_api_from_hub (mc_render). Mounts the MultiKueue
+# kubeconfig Secret and runs auth whoami (not /readyz — that can succeed
+# anonymously). The helper asserts the MultiKueue spoke SA identity.
+# Placeholders: __POD_NAME__, __SECRET_NAME__
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __POD_NAME__
+  namespace: kueue-system
+spec:
+  restartPolicy: Never
+  containers:
+    - name: verify
+      # Official kubectl image (bitnami/kubectl tags on Docker Hub were relocated).
+      # Pin digest (CWE-494); multi-arch list for amd64/arm64 Kind hubs.
+      # renovate: datasource=docker depName=registry.k8s.io/kubectl
+      image: registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5
+      command:
+        - kubectl
+        - --kubeconfig=/var/run/mk/kubeconfig
+        - auth
+        - whoami
+        - -o=json
+      volumeMounts:
+        - name: mk
+          mountPath: /var/run/mk
+          readOnly: true
+  volumes:
+    - name: mk
+      secret:
+        secretName: __SECRET_NAME__

@@ -1,0 +1,8 @@
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: pipelines-queue
+  namespace: multikueue-smoke
+spec:
+  clusterQueue: cluster-pipeline-queue

@@ -1,0 +1,251 @@
+---
+title: "Local MultiKueue (Kind hub + spokes)"
+linkTitle: "Local MultiKueue (Kind)"
+weight: 2
+description: "Deploy a Kind hub and N spoke clusters with MultiKueue wiring for local Tekton PipelineRun scheduling."
+---
+
+This guide covers `scripts/deploy-multicluster-local.sh`: a local Kind **hub** plus
+**N spoke** clusters with [MultiKueue](https://kueue.sigs.k8s.io/docs/concepts/multikueue/)
+wired so PipelineRuns created on the hub can run on spokes.
+
+It is for **local development and CI bootstrap only**. Single-cluster Kind setup
+remains [Local Deployment (Kind)]({{< relref "install-local" >}}) via `deploy-local.sh`.
+
+{{% alert color="warning" %}}
+**Existing single-cluster Kind named `konflux` is deleted.** Hub+spoke needs the
+same host ports (UI `9443`, registry `5001`, and related mappings) that
+`deploy-local.sh` binds on `konflux`. Kind cannot rename clusters, so when
+`HUB_CLUSTER` is the default `konflux-hub` (or any name other than `konflux`),
+the script removes the leftover `konflux` cluster and continues with the
+hub+spoke layout. Data and add-ons on that single-cluster Kind are lost.
+Export anything you need first, or tear down Multicluster later and re-run
+`deploy-local.sh` if you want the single-cluster setup again.
+{{% /alert %}}
+
+## What it does
+
+1. **Cleanup** — if Kind cluster `konflux` exists and `HUB_CLUSTER` is not
+   `konflux`, deletes it in favor of the hub+spoke configuration (frees host
+   ports for the hub).
+2. **Hub** — runs unmodified `scripts/deploy-local.sh` with `KIND_CLUSTER=konflux-hub`
+   (standard Konflux, UI on the hub).
+3. **Spokes** — for each spoke, runs `scripts/deploy-spoke-local.sh`
+   (`installationType: spoke`: Kind + cert-manager + operator + spoke CR; no Tekton/Kueue yet).
+4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke, registers
+   `MultiKueueCluster` + AdmissionCheck, waits until Active, optionally verifies
+   hub→spoke API auth.
+
+Manifests live under `dependencies/multicluster-local/`. Shared shell helpers are in
+`scripts/helpers/`.
+
+## Prerequisites
+
+Same tools as [Local Deployment (Kind)]({{< relref "install-local#prerequisites" >}}),
+plus enough host capacity for multiple Kind nodes:
+
+| | Recommendation |
+|---|---|
+| **CPU** | 8+ cores preferred for hub + 2 spokes |
+| **RAM** | 16+ GB free (script defaults `KIND_MEMORY_GB=6` per cluster) |
+| **Tools** | kind, kubectl, kustomize, make, openssl, podman or docker |
+
+Copy `scripts/deploy-local.env` as for a normal local deploy. The multicluster
+script loads it with the same precedence as `deploy-local.sh` (caller env >
+env file > defaults) so hub and spokes share operator image / method settings.
+Multicluster defaults `SKIP_SECRETS=true` so you can bootstrap without
+GitHub/Quay secrets; set secrets in `deploy-local.env` if you need full hub
+integrations.
+
+### Linux host limits (important)
+
+Multiple Kind clusters create many pods. Raise these **before** a long run if you
+hit timeouts or pods stuck in `ContainerCreating`:
+
+**inotify** (best-effort; the script also tries via sudo):
+
+```bash
+sudo sysctl fs.inotify.max_user_watches=524288
+sudo sysctl fs.inotify.max_user_instances=512
+```
+
+**kernel keyrings** (common failure under Podman + several Kind clusters):
+
+```bash
+# Symptom: "unable to create session key: disk quota exceeded"
+sudo sysctl -w kernel.keys.maxkeys=2000
+sudo sysctl -w kernel.keys.maxbytes=2000000
+```
+
+Persist under `/etc/sysctl.d/` if you use this often.
+
+Hub→spoke API uses Kind container DNS (`<spoke>-control-plane:6443`). That needs
+working inter-container DNS (Docker, or Podman with equivalent networking).
+`VERIFY_HUB_SPOKE_API` (default on) fails fast if resolution or auth does not work.
+
+## Quick start
+
+{{% alert color="info" %}}
+If you use Podman with Kind (or have both Docker and Podman and prefer Podman),
+set the provider explicitly before running the script — same as
+[Local Deployment (Kind)]({{< relref "install-local" >}}):
+
+```bash
+export KIND_EXPERIMENTAL_PROVIDER=podman
+```
+{{% /alert %}}
+
+```bash
+# Hub + 1 spoke (default)
+./scripts/deploy-multicluster-local.sh
+
+# Hub + 2 spokes
+SPOKE_COUNT=2 ./scripts/deploy-multicluster-local.sh
+```
+
+Default operator install method is **`checkout`** (Quay image for the current git
+SHA), same as `deploy-local.sh`. For a local image:
+
+```bash
+OPERATOR_INSTALL_METHOD=build ./scripts/deploy-multicluster-local.sh
+```
+
+When finished, the script prints stage timings, the hub UI URL
+(`https://localhost:9443`), and demo credentials.
+
+### Useful environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `SPOKE_COUNT` | `1` | Number of spoke Kind clusters |
+| `HUB_CLUSTER` | `konflux-hub` | Hub Kind cluster name. If a Kind cluster named `konflux` already exists and this value is not `konflux`, that cluster is deleted automatically (see warning above) |
+| `SPOKE_CLUSTER_PREFIX` | `konflux-spoke` | Spokes named `{prefix}-1` … `{prefix}-N` |
+| `OPERATOR_INSTALL_METHOD` | `checkout` | `checkout` (Quay:SHA) or `build` (local image) |
+| `OPERATOR_IMAGE` | *(unset for checkout)* | Explicit image; for `build`, defaults to `localhost/konflux-operator:local` |
+| `OPERATOR_GIT_SHA` | `HEAD` | SHA tag used with `checkout` when `OPERATOR_IMAGE` is unset |
+| `KIND_MEMORY_GB` | `6` | Memory per Kind cluster (passed to hub `deploy-local`) |
+| `SKIP_SECRETS` | `true` | Passed to hub `deploy-local` |
+| `VERIFY_HUB_SPOKE_API` | `1` | Run authenticated hub→spoke API check (`0` to skip) |
+| `FORCE_HUB_REINSTALL` | `0` | Re-run hub `deploy-local` even if Konflux is already Ready |
+| `WORK_DIR` | temp under `/tmp` | Parent for a private mode-`700` subdirectory that holds kubeconfigs and MultiKueue tokens (always created via `mktemp` + replace, not symlink-follow; CWE-59). Never written into the parent itself. Deploy also writes a merged `kubeconfig` there for smoke/`kubectl --context` |
+| `CONTAINER_TOOL` | auto | `docker` or `podman` |
+| `KIND_EXPERIMENTAL_PROVIDER` | *(unset)* | Set to `podman` when using Podman with Kind |
+| `ENABLE_REGISTRY_PORT` | `1` (same as `deploy-local`) | Hub registry host-port mapping; auto-set to `0` if the registry host port is still busy after cleanup |
+| `REGISTRY_HOST_PORT` | `5001` | Host port for the hub registry when `ENABLE_REGISTRY_PORT=1` |
+
+## Smoke: schedule a PipelineRun onto a spoke
+
+### Go smoke (same as CI)
+
+After a successful deploy, run the MultiKueue Kind assertions
+(KFLUXVNGD-1596). The suite discovers spokes from hub `MultiKueueCluster`
+objects (whatever deploy registered), checks Active/Ready on each, then runs a
+short PipelineRun and asserts TaskRun pods appear on exactly one spoke (and
+none on the hub or other spokes). Default sleep is 30s
+(`MULTIKUEUE_SLEEP_SECONDS`). The suite deletes only that smoke PipelineRun on
+exit (Kind clusters and `multikueue-smoke` stay up). Bounded waits print the
+run name, spoke contexts, and last Workload/PipelineRun state on failure.
+
+Deploy keeps Kind contexts in private per-cluster files under the work dir
+(CWE-59) and prints a merged `kubeconfig` path — point `KUBECONFIG` at that
+merged file (CI does the same). Spoke worker RBAC stays least-privilege
+(CWE-250): cluster-wide discovery watches only; Job/PipelineRun/Workload
+writes are RoleBound to `multikueue-smoke`.
+
+CI runs with one spoke (`SPOKE_COUNT=1`). Exercise both one and two spokes
+locally (same `go test` command discovers whatever MultiKueue registered):
+
+```bash
+# One spoke (matches CI). Run from the repository root.
+./scripts/deploy-multicluster-local.sh
+export KUBECONFIG=<merged kubeconfig printed by deploy>
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
+
+# Two spokes (local AC coverage). Also from the repository root
+# (subshell keeps cwd at root so this block works after the one above).
+SPOKE_COUNT=2 ./scripts/deploy-multicluster-local.sh
+export KUBECONFIG=<merged kubeconfig printed by deploy>
+( cd test/go-tests && go test ./multikueuekind/ -v -timeout 45m --ginkgo.v )
+```
+
+### Manual long PipelineRun
+
+Apply a long-running PipelineRun **on the hub** (YAML default sleep is 300s).
+The kustomization pins the step image digest (MintMaker-tracked):
+
+```bash
+kustomize build dependencies/multicluster-local/smoke \
+  | kubectl --context kind-konflux-hub create -f -
+```
+
+Watch assignment on the hub:
+
+```bash
+kubectl --context kind-konflux-hub -n multikueue-smoke get pipelineruns,workloads -w
+```
+
+Confirm the task pod runs on a spoke (not the hub):
+
+```bash
+kubectl --context kind-konflux-spoke-1 -n multikueue-smoke get pods,pipelineruns
+# if SPOKE_COUNT=2:
+kubectl --context kind-konflux-spoke-2 -n multikueue-smoke get pods,pipelineruns
+kubectl --context kind-konflux-hub -n multikueue-smoke get pods
+```
+
+The sample sleeps ~5 minutes (`sleep-seconds` param) so you have time to inspect
+which cluster owns the pod. See comments in
+`dependencies/multicluster-local/smoke/multikueue-smoke-pipelinerun.yaml` for more commands.
+Re-apply after deleting any existing `multikueue-smoke` PipelineRun in that namespace.
+
+## Teardown
+
+```bash
+kind delete cluster --name konflux-hub
+kind delete cluster --name konflux-spoke-1
+# kind delete cluster --name konflux-spoke-2   # if SPOKE_COUNT=2
+```
+
+Also remove the printed work directory when finished (it holds spoke kubeconfigs /
+SA tokens). Prefer deleting it especially on shared CI hosts. If you set
+`WORK_DIR`, the script creates a private subdirectory under it and prints that
+path — remove the subdirectory (or the whole parent if you no longer need it).
+
+## Troubleshooting
+
+| Symptom | Likely cause | What to try |
+|---------|--------------|-------------|
+| Pods stuck `ContainerCreating`; `disk quota exceeded` / session keyring | Kernel keyring quota | Raise `kernel.keys.maxkeys` / `maxbytes` (see [Linux host limits](#linux-host-limits-important)) |
+| `TektonConfig` Ready timeout on spoke | Often keyring/disk pressure, or image pull | Check `kubectl describe pod` on the spoke; fix host limits; re-run |
+| Hub `deploy-local` hangs on TektonConfig Ready | Leftover Hub kueue / `proxy-aae` | Script patches kueue off before reinstall; or `FORCE_HUB_REINSTALL=1` after cleanup |
+| Hub→spoke verify fails | Inter-container DNS / Podman networking | Prefer Docker, or fix Podman DNS; see script header notes |
+| External tool cannot find the Kind cluster | Tool assumes single-cluster name `konflux` (that cluster is deleted by multicluster bootstrap) | Point it at the hub: `KIND_CLUSTER=konflux-hub` |
+| Unexpected deletion of Kind `konflux` | Multicluster frees hub host ports | Expected when `HUB_CLUSTER` ≠ `konflux`; see warning at top of this page |
+| `checkout` image not found | No Quay image for this SHA | Push/use a SHA that has an image, or `OPERATOR_INSTALL_METHOD=build` |
+
+## CI note
+
+PRs that touch the multicluster scripts, related dependencies, the Go smoke
+package, or the operator may run
+`.github/workflows/operator-multikueue-kind-smoke.yaml`, which bootstraps hub+1
+spoke via `deploy-multicluster-local.sh`, writes a merged Kind kubeconfig for
+later steps (private per-cluster files alone are not on the default load path),
+then runs `go test ./multikueuekind/` (Active/Ready on every spoke + short
+PipelineRun with TaskRun pods on exactly one spoke).
+
+## Local bootstrap security notes
+
+These Kind-only mitigations stay in force; do not widen them when fixing
+MultiKueue wiring:
+
+| Finding | Mitigation |
+|---------|------------|
+| CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns). Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke`. |
+| CWE-59 (symlink / link following) | Kind kubeconfigs and MultiKueue identity files are written under a mode-`700` `mktemp` work dir via temp file + `mv -f` (replace, do not follow a pre-planted symlink). |
+| CWE-214 (sensitive data on argv) | `mc_render` substitutes SA tokens with Bash parameter expansion so secret values never appear on a child-process argv. |
+
+## Related
+
+- [Local Deployment (Kind)]({{< relref "install-local" >}}) — single-cluster Kind
+- [Kueue Integration]({{< relref "../guides/kueue-integration" >}}) — how Tekton + Kueue interact
+- [Kueue MultiKueue](https://kueue.sigs.k8s.io/docs/concepts/multikueue/)

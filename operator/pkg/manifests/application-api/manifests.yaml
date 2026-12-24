@@ -2656,6 +2656,12 @@ spec:
                       Default: "Dockerfile"
                       Optional.
                     type: string
+                  scmSecret:
+                    description: |-
+                      ScmSecret specifies a source control management secret explicitly.
+                      When the secret is specified, automatic secret lookup won't be used.
+                      When the secret is changed, it will also be updated in the Repository CR.
+                    type: string
                   url:
                     description: |-
                       Git repository URL for the component.
@@ -2975,6 +2981,11 @@ spec:
                       type: string
                     type: array
                 type: object
+              scmSecret:
+                description: |-
+                  Name of the source control management secret,
+                  either set explicitly via spec.ScmSecret or by automatic secret lookup.
+                type: string
               versions:
                 description: |-
                   All versions which were processed by onboarding.
