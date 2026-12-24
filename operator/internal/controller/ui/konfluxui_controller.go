@@ -246,7 +246,7 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	// Reconcile Dex ConfigMap first (if configured) to get the ConfigMap name
 	// This must happen before applyManifests so we can set the correct ConfigMap reference
-	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, ui, endpoint, additionalFQDNs)
+	dexConfigMapName, err := r.reconcileDexConfigMap(ctx, tc, ui, endpoint, additionalFQDNs)
 	if err != nil {
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Dex ConfigMap")
 	}
@@ -920,7 +920,7 @@ func generateRandomBytes(length int, urlSafe bool) ([]byte, error) {
 // cleans up old ConfigMaps, and returns the new ConfigMap name.
 // endpoint is the UI endpoint; the Dex issuer may use ResolveDexEndpoint(endpoint).
 // additionalFQDNs are normalized alias hosts used for Dex redirect URIs.
-func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string) (string, error) {
+func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, tc *tracking.Client, ui *konfluxv1alpha1.KonfluxUI, endpoint *url.URL, additionalFQDNs []string) (string, error) {
 	// Resolve whether OpenShift login should be enabled
 	openShiftLoginEnabled := isOpenShiftLoginEnabled(ui, r.ClusterInfo)
 
@@ -958,23 +958,24 @@ func (r *KonfluxUIReconciler) reconcileDexConfigMap(ctx context.Context, ui *kon
 		return "", fmt.Errorf("failed to marshal Dex config to YAML: %w", err)
 	}
 
-	// Use hashedconfigmap to apply the ConfigMap with content-based hash suffix
-	hcm := hashedconfigmap.New(
-		r.Client,
-		r.Scheme,
+	// Create the content-hashed ConfigMap and apply it via the tracking client
+	// so stale ConfigMaps are only cleaned up by CleanupOrphans after applyManifests succeeds.
+	cm := hashedconfigmap.Build(
 		dexConfigMapBaseName,
 		uiNamespace,
-		dexConfigKey,
-		dexConfigMapLabel,
-		FieldManager,
+		map[string]string{
+			dexConfigKey: string(configYAML),
+		},
 	)
-
-	result, err := hcm.Apply(ctx, string(configYAML), ui)
-	if err != nil {
-		return "", err
+	cm.Labels = map[string]string{
+		dexConfigMapLabel: "true",
 	}
 
-	return result.ConfigMapName, nil
+	if err := tc.ApplyOwned(ctx, cm); err != nil {
+		return "", fmt.Errorf("failed to apply Dex ConfigMap: %w", err)
+	}
+
+	return cm.Name, nil
 }
 
 // reconcileSegmentSecret creates a content-hashed Secret in the konflux-ui namespace

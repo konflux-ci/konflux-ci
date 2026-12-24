@@ -794,8 +794,8 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		content1 := `{"https://github.com":"https://smee.example.com/hook1"}`
 		content2 := `{"https://github.com":"https://smee.example.com/hook2"}`
 
-		name1 := hashedconfigmap.BuildConfigMapName(webhookConfigBaseName, content1)
-		name2 := hashedconfigmap.BuildConfigMapName(webhookConfigBaseName, content2)
+		name1 := hashedconfigmap.Build(webhookConfigBaseName, webhookConfigNamespace, map[string]string{webhookConfigDataKey: content1}).Name
+		name2 := hashedconfigmap.Build(webhookConfigBaseName, webhookConfigNamespace, map[string]string{webhookConfigDataKey: content2}).Name
 		g.Expect(name1).NotTo(gomega.Equal(name2))
 
 		deployment1 := getBuildServiceDeployment(t)
@@ -821,8 +821,8 @@ func TestApplyBuildServiceDeploymentCustomizations_WebhookConfig(t *testing.T) {
 		content1 := `{"https://github.com":"https://smee.example.com/hook1"}`
 		content2 := `{"https://github.com":"https://smee.example.com/hook2"}`
 
-		name1 := hashedconfigmap.BuildConfigMapName(webhookConfigBaseName, content1)
-		name2 := hashedconfigmap.BuildConfigMapName(webhookConfigBaseName, content2)
+		name1 := hashedconfigmap.Build(webhookConfigBaseName, webhookConfigNamespace, map[string]string{webhookConfigDataKey: content1}).Name
+		name2 := hashedconfigmap.Build(webhookConfigBaseName, webhookConfigNamespace, map[string]string{webhookConfigDataKey: content2}).Name
 		g.Expect(name1).NotTo(gomega.Equal(name2))
 
 		deployment := getBuildServiceDeployment(t)
