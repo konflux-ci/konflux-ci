@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -300,4 +301,22 @@ func StartManagerWithContext(ctx context.Context, mgr ctrl.Manager) func() {
 			Fail("manager did not stop within " + EventuallyTimeout.String() + " after context cancellation")
 		}
 	}
+}
+
+// UpdateWithRetry re-fetches obj in place, applies mutate, and retries on
+// HTTP 409 conflicts caused by concurrent controller reconciles. obj must
+// already exist and have a valid Namespace/Name; mutate must be idempotent
+// across retries and target the same object instance passed in. Non-conflict
+// errors (such as NotFound or webhook rejections) are not retried, and any
+// error fails the current Ginkgo spec via Expect.
+func UpdateWithRetry(ctx context.Context, c client.Client, obj client.Object, mutate func()) {
+	GinkgoHelper()
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		mutate()
+		return c.Update(ctx, obj)
+	})
+	Expect(err).NotTo(HaveOccurred())
 }
