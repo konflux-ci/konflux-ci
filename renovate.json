@@ -335,19 +335,18 @@
       "datasourceTemplate": "github-releases"
     },
     {
-      "description": "Track kustomize version in GitHub Actions workflows",
+      "description": "Track kustomize version for operator Makefile and CI workflows. File is version-only.",
       "customType": "regex",
-      "matchStringsStrategy": "combination",
       "managerFilePatterns": [
-        "/^\\.github/workflows/.*\\.ya?ml$/"
+        "/^operator/\\.kustomize-version$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=github-releases depName=kubernetes-sigs/kustomize",
-        "KUSTOMIZE_VERSION:\\s*\"(?<currentValue>[^\"]+)\""
+        "^(?<currentValue>v?\\d+\\.\\d+\\.\\d+)\\s*$"
       ],
+      "autoReplaceStringTemplate": "v{{{newValue}}}",
       "datasourceTemplate": "github-releases",
       "depNameTemplate": "kubernetes-sigs/kustomize",
-      "extractVersionTemplate": "^v?(?<version>.*)$"
+      "extractVersionTemplate": "^kustomize/v(?<version>.+)$"
     },
     {
       "description": "Track kubectl version in GitHub Actions workflows",

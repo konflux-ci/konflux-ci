@@ -1,6 +1,7 @@
 name: Verify rendered manifests in sync
 
-# kustomize, helm, and yq are expected on PATH (ubuntu-latest / ubuntu-slim images).
+# helm and yq are expected on PATH (ubuntu-latest image). kustomize is installed at the
+# version in operator/.kustomize-version.
 # cert-manager / trust-manager chart pins are defined in .github/scripts/export-third-party-chart-env.sh
 # (Renovate/MintMaker per renovate.json).
 #
@@ -46,10 +47,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
+      - name: Install kustomize
+        run: .github/scripts/install-kustomize.sh
+
       - name: Verify manifests
         id: verify
         working-directory: ${{ github.workspace }}
-        run: bash .github/scripts/verify-manifests-in-sync.sh
+        run: |
+          test "$(command -v kustomize)" = "${RUNNER_TEMP}/kustomize/kustomize"
+          bash .github/scripts/verify-manifests-in-sync.sh
 
       - name: Cancel Operator E2E runs (manifests out of sync)
         if: >-
