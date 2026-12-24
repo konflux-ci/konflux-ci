@@ -32,6 +32,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
@@ -300,4 +301,20 @@ func StartManagerWithContext(ctx context.Context, mgr ctrl.Manager) func() {
 			Fail("manager did not stop within " + EventuallyTimeout.String() + " after context cancellation")
 		}
 	}
+}
+
+// UpdateWithRetry performs a conflict-aware update: it gets the latest version
+// of obj, applies the mutate function, and retries on conflict (HTTP 409).
+// This prevents flaky test failures caused by concurrent controller reconciles
+// that bump the object's resourceVersion between the test's Get and Update.
+func UpdateWithRetry(ctx context.Context, c client.Client, obj client.Object, mutate func()) {
+	GinkgoHelper()
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); err != nil {
+			return err
+		}
+		mutate()
+		return c.Update(ctx, obj)
+	})
+	Expect(err).NotTo(HaveOccurred())
 }
