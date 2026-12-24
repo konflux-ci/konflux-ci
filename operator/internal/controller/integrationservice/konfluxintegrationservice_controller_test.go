@@ -1710,12 +1710,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
@@ -1735,12 +1735,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: common.TrustedCAConfigMapName,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: common.TrustedCAConfigMapName,
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
@@ -1770,12 +1770,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			By("waiting for the leftover platform-injected ConfigMap to be removed")
 			Eventually(trustedCAIsGone).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -1802,12 +1802,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, userCM)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, userCM)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			By("mounting the user ConfigMap and replacing the platform checksum")
 			userHash := contenthash.String(userPEM)
@@ -1827,12 +1827,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			platformHash := contenthash.String(platformPEM)
 			expectTrustedCAMount(common.TrustedCAConfigMapName, common.TrustedCADefaultFileVolumePath, true, &platformHash)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: common.TrustedCAConfigMapName,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: common.TrustedCAConfigMapName,
+					Key:  "tls.pem",
+				}
+			})
 
 			By("waiting for the leftover operator-owned ConfigMap to be removed so the name can be reused")
 			Eventually(trustedCAIsGone).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -1870,21 +1870,21 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
 			expectVolumeConfigMapName("custom-ca-bundle")
 			Expect(trustedCAExists()).To(BeFalse())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = nil
+			})
 
 			By("verifying the platform-injected trusted-ca ConfigMap is created and mounted after trustedCA is cleared")
 			Eventually(trustedCAHasInjectionLabel).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -1906,19 +1906,19 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 			expectVolumeConfigMapName("custom-ca-bundle")
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = nil
+			})
 
 			By("verifying the restored mount has no hash until ca-bundle.crt is written")
 			Eventually(func(g Gomega) {
@@ -2051,12 +2051,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2090,12 +2090,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2105,9 +2105,9 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 				g.Expect(vol.ConfigMap.Name).To(Equal("custom-ca-bundle"))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = nil
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2141,12 +2141,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2166,12 +2166,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 		})
 
 		It("should still reconcile when the trustedCA ConfigMap is missing", func() {
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2198,12 +2198,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			wantHash := contenthash.String(pem)
 			Eventually(func(g Gomega) {
@@ -2243,12 +2243,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cmA)
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cmB)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: cmA.Name,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: cmA.Name,
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -2262,12 +2262,12 @@ var _ = Describe("KonfluxIntegrationService Controller - OpenShift trusted-ca", 
 				}))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, integrationService)).To(Succeed())
-			integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: cmB.Name,
-				Key:  "ca.pem",
-			}
-			Expect(k8sClient.Update(ctx, integrationService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, integrationService, func() {
+				integrationService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: cmB.Name,
+					Key:  "ca.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
