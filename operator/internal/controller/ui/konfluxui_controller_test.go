@@ -1158,6 +1158,45 @@ var _ = Describe("KonfluxUI Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
+		It("Should use resolved Dex endpoint for the OpenShift OAuth ServiceAccount redirect", func(ctx context.Context) {
+			startManager(openShiftClusterInfo)
+			ui := &konfluxv1alpha1.KonfluxUI{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxUISpec{
+					KonfluxUIConfigSpec: konfluxv1alpha1.KonfluxUIConfigSpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							Enabled: ptr.To(true),
+							FQDN:    "openshift-test.example.com",
+						},
+						Dex: &konfluxv1alpha1.DexDeploymentSpec{
+							Config: &dex.DexParams{
+								Hostname: "dex.custom.example.com",
+								Port:     "9443",
+							},
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			DeferCleanup(func(ctx context.Context) {
+				testutil.DeleteAndWait(ctx, k8sClient, ui)
+				_ = k8sClient.Delete(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+					Name: "dex", Namespace: uiNamespace,
+				}})
+			})
+
+			Eventually(func(g Gomega) {
+				sa := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: "dex", Namespace: uiNamespace,
+				}, sa)).To(Succeed())
+				g.Expect(sa.Annotations).To(HaveKeyWithValue(
+					dex.OpenShiftRedirectURIAnnotation,
+					"https://dex.custom.example.com:9443/idp/callback",
+				))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
 		It("Should NOT annotate dex ServiceAccount when NOT running on OpenShift", func(ctx context.Context) {
 			startManager(defaultClusterInfo)
 			createCR(ctx)
