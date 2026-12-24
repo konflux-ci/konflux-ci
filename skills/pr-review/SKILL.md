@@ -24,8 +24,9 @@ When the fullsend review agent is producing the review result, follow
 [cwe-security-review](../cwe-security-review/SKILL.md) on every review
 that is not skipped. Same skips as this skill: lock-file-only PRs and
 companion-eligible MintMaker/Renovate parents. Keep that skill's
-acknowledgment sentence in the review body, including when the pass
-finds nothing.
+sentence in the posted review body when the pass runs, including when
+it finds nothing, and when the pass is skipped. A skip says that the
+skill did not run and why.
 
 ## Upstream / downstream hygiene
 
