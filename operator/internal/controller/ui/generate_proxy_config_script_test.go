@@ -320,6 +320,39 @@ var _ = Describe("generate-proxy-config.sh", func() {
 		Entry("with a service CA", true),
 	)
 
+	DescribeTable("selects Watson TLS trust for an overridden hostname",
+		func(serviceCABundle []byte, expectServiceCA bool) {
+			serviceCAPath := serviceCA
+			if serviceCABundle != nil {
+				serviceCAPath = filepath.Join(filepath.Dir(serviceCA), "service-ca.crt")
+				Expect(os.WriteFile(serviceCAPath, serviceCABundle, 0o644)).To(Succeed())
+			}
+
+			out, err := runProxyConfigScript(scriptDir, map[string]string{
+				"TEMPLATES_DIR":           templates,
+				"SNIPPETS_DIR":            snippets,
+				"SERVICE_CA_PATH":         serviceCAPath,
+				"STATIC_DIR":              staticDir,
+				"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+				"WATSON_ENABLED":          "true",
+				"WATSON_HOSTNAME":         "watson.internal.svc",
+			})
+			Expect(err).NotTo(HaveOccurred(), string(out))
+
+			tls := readSnippet(snippets, "watson-tls.conf")
+			if expectServiceCA {
+				Expect(tls).To(Equal("transport http {\n    tls_trust_pool file " + serviceCAPath + "\n}\n"))
+				Expect(string(out)).NotTo(ContainSubstring("WARNING:"))
+				return
+			}
+			Expect(tls).To(Equal("transport http {\n    tls_insecure_skip_verify\n}\n"))
+			Expect(string(out)).To(ContainSubstring("WARNING: no service CA, watson TLS verification disabled"))
+		},
+		Entry("uses the service CA when non-empty", []byte("service-ca"), true),
+		Entry("falls back with warning when the service CA is empty", []byte{}, false),
+		Entry("falls back with warning when the service CA is missing", nil, false),
+	)
+
 	DescribeTable("rejects a hostname that is not a DNS name",
 		func(endpointEnv map[string]string, variable, rejected string, unwritten []string) {
 			By("running the script with a hostname that is not a DNS name")
