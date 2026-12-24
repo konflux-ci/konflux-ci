@@ -302,7 +302,13 @@ GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 GENREF ?= $(LOCALBIN)/genref
 
 ## Tool Versions
-KUSTOMIZE_VERSION ?= v5.6.0
+# Single kustomize version for the repo: the CI workflows that run kustomize read the same file.
+# File must be a single semver line (no comments), tracked by Renovate.
+KUSTOMIZE_VERSION_FILE := $(OPERATOR_ROOT).kustomize-version
+ifeq ($(wildcard $(KUSTOMIZE_VERSION_FILE)),)
+$(error Missing $(KUSTOMIZE_VERSION_FILE). It must live next to the operator Makefile.)
+endif
+KUSTOMIZE_VERSION ?= v$(patsubst v%,%,$(shell tr -d ' \r\n' < $(KUSTOMIZE_VERSION_FILE)))
 CONTROLLER_TOOLS_VERSION ?= v0.18.0
 #ENVTEST_VERSION is the version of controller-runtime release branch to fetch the envtest setup script (i.e. release-0.20)
 ENVTEST_VERSION ?= $(shell go list -m -f "{{ .Version }}" sigs.k8s.io/controller-runtime | awk -F'[v.]' '{printf "release-%d.%d", $$2, $$3}')
@@ -320,7 +326,7 @@ GOLANGCI_LINT_VERSION ?= $(shell tr -d ' \r\n' < $(GOLANGCI_LINT_VERSION_FILE))
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
-$(KUSTOMIZE): $(LOCALBIN)
+$(KUSTOMIZE): $(LOCALBIN) $(KUSTOMIZE_VERSION_FILE)
 	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
 
 .PHONY: controller-gen

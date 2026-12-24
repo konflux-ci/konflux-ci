@@ -8,6 +8,7 @@ operator/test/crds/release/**
 operator/test/crds/openshift/**
 operator/go.mod
 operator/go.sum
+operator/.kustomize-version
 .github/scripts/update-openshift-test-crds.sh
 .github/workflows/verify-manifests-in-sync.yaml
 .github/path-filters/verify-manifests-in-sync.txt
