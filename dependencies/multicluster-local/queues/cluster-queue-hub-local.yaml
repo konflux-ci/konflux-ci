@@ -1,0 +1,19 @@
+---
+# Hub ClusterQueue for PipelineRuns that must execute on the hub
+# (e.g. release PipelineRuns). No MultiKueue AdmissionCheck — Kueue admits
+# locally and hub Tekton runs the work.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: cluster-hub-pipeline-queue
+spec:
+  queueingStrategy: BestEffortFIFO
+  namespaceSelector: {}
+  resourceGroups:
+    - coveredResources:
+        - tekton.dev/pipelineruns
+      flavors:
+        - name: default-flavor
+          resources:
+            - name: tekton.dev/pipelineruns
+              nominalQuota: 10

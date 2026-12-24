@@ -1,21 +1,16 @@
-# Long-running MultiKueue smoke PipelineRun for local Kind hub+spoke.
+# MultiKueue smoke PipelineRun (non-release): must execute on a spoke.
 # Apply on the HUB only via the sibling kustomization (pins the step image):
 #
 #   kustomize build dependencies/multicluster-local/smoke \
 #     | kubectl --context kind-konflux-hub create -f -
 #
-# Watch assignment (hub):
-#   kubectl --context kind-konflux-hub -n multikueue-smoke get pipelineruns,workloads -w
-#   kubectl --context kind-konflux-hub -n multikueue-smoke get workload \
-#     -o jsonpath='{range .items[*]}{.metadata.name}{" -> "}{.status.admissionChecks[*].message}{"\n"}{end}'
+# Hub tekton-kueue CEL routes unlabeled / non-release PipelineRuns through
+# multiKueue("pipelines-queue"). Do not set kueue.x-k8s.io/queue-name or
+# managedBy here — the webhook owns those.
 #
 # Confirm pods run on a spoke (not hub):
 #   kubectl --context kind-konflux-spoke-1 -n multikueue-smoke get pods,pipelineruns
-#   kubectl --context kind-konflux-spoke-2 -n multikueue-smoke get pods,pipelineruns
 #   kubectl --context kind-konflux-hub -n multikueue-smoke get pods
-#
-# Logs (from the spoke that has the pod):
-#   kubectl --context kind-konflux-spoke-N -n multikueue-smoke logs -l tekton.dev/pipelineRun --all-containers -f
 ---
 apiVersion: tekton.dev/v1
 kind: PipelineRun
@@ -24,11 +19,9 @@ metadata:
   # sets generateName before Create. Manual re-runs: delete the PR first.
   name: multikueue-smoke
   namespace: multikueue-smoke
-  labels:
-    kueue.x-k8s.io/queue-name: pipelines-queue
 spec:
-  # Leave managedBy unset so hub admission (MultiKueue / tekton-kueue) must set
-  # spec.managedBy: kueue.x-k8s.io/multikueue. The Go smoke asserts that.
+  # Leave managedBy unset so hub admission sets
+  # spec.managedBy: kueue.x-k8s.io/multikueue via CEL multiKueue().
   timeouts:
     pipeline: "15m"
   params:
@@ -67,7 +60,7 @@ spec:
               script: |
                 #!/bin/sh
                 set -eu
-                echo "=== MultiKueue smoke step ==="
+                echo "=== MultiKueue smoke step (spoke) ==="
                 echo "pod=${POD_NAME}"
                 echo "namespace=${POD_NAMESPACE}"
                 echo "node=${NODE_NAME}"

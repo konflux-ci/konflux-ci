@@ -22,6 +22,12 @@ const (
 	admissionCheckName  = "multikueue-spokes"
 	defaultSleepSeconds = "30"
 	multiKueueManagedBy = "kueue.x-k8s.io/multikueue"
+	// Hub-local release path (no MultiKueue AdmissionCheck).
+	hubLocalQueueName        = "hub-pipelines-queue"
+	hubLocalClusterQueueName = "cluster-hub-pipeline-queue"
+	kueueQueueNameLabel      = "kueue.x-k8s.io/queue-name"
+	appstudioServiceLabel    = "appstudio.openshift.io/service"
+	appstudioServiceRelease  = "release"
 )
 
 // spokeTarget is one Kind spoke cluster under test.

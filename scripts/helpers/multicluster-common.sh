@@ -78,14 +78,17 @@ kc() {
     kubectl --kubeconfig "${kubeconfig}" "$@"
 }
 
+# Wait until each Deployment's current rollout is complete (new ReplicaSet ready).
+# Prefer this over condition=Available after rollout restart: Available can stay
+# true on old pods while the new revision is still rolling out.
 wait_deployments_available() {
     local kubeconfig=$1
     local namespace=$2
     shift 2
     local deploy
     for deploy in "$@"; do
-        kc "${kubeconfig}" wait --for=condition=Available \
-            "deployment/${deploy}" -n "${namespace}" --timeout=10m
+        kc "${kubeconfig}" rollout status "deployment/${deploy}" \
+            -n "${namespace}" --timeout=10m
     done
 }
 
