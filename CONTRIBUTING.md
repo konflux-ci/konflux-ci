@@ -3,6 +3,9 @@ Contributing Guidelines
 
 <!-- toc -->
 
+- [Pull Request Guidelines](#pull-request-guidelines)
+  * [Updating a PR branch](#updating-a-pr-branch)
+  * [Commit history](#commit-history)
 - [Documentation Conventions](#documentation-conventions)
 - [Cross-Platform Script Compatibility](#cross-platform-script-compatibility)
 - [Editing Markdown Files](#editing-markdown-files)
@@ -21,6 +24,39 @@ Contributing Guidelines
 
 <!-- tocstop -->
 
+# Pull Request Guidelines
+
+## Updating a PR branch
+
+Since every push to a PR re-triggers the tests (CI) (also fork PRs need separate `/allow <commit-sha>` ), and reviewers lose the signal from the previous run, make sure to follow the points below : 
+
+- Don't update your branch only because the target branch (e.g. `main`) has moved.
+- Push when you want to change the PR, or to resolve conflicts with the target branch.
+- To bring in the target branch, rebase onto it. Don't merge it into your branch.
+
+## Commit history
+
+Commits should describe the change to the codebase, not the history of its review.
+
+- Most PRs should have a single commit. Amend it to address review feedback.
+- Multiple commits are fine if each stands on its own and none undoes an earlier one.
+- Don't add commits such as "address review comments".
+
+To amend and update your PR (`upstream` is the `konflux-ci/konflux-ci` remote):
+
+```bash
+git add <files>
+git commit --amend
+git push --force-with-lease
+```
+To resolve conflicts with `main`:
+
+```bash
+git fetch upstream
+git rebase upstream/main
+# fix conflicts, then: git add <files> && git rebase --continue
+git push --force-with-lease
+```
 # Documentation Conventions
 
 When writing user-facing documentation (README, deployment guides, etc.):

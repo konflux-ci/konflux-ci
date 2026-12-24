@@ -78,6 +78,12 @@ From `CONTRIBUTING.md`:
 
 3. **`make manifests generate`** (from `operator/`, if API types or RBAC markers changed).
 
+## Updating a PR
+
+Follow `CONTRIBUTING.md` § Pull Request Guidelines: amend instead of adding
+review-fix commits, rebase (never merge `main`), and don't rebase unless you
+are changing the PR or resolving conflicts.
+
 ## Troubleshooting
 
 **CI not running on fork PR:** Normal - wait for `/allow <commit-sha>` from maintainer.
