@@ -21,5 +21,9 @@ jobs:
         with:
           go-version-file: operator/go.mod
           cache-dependency-path: operator/go.sum
+      - name: Install kustomize
+        run: .github/scripts/install-kustomize.sh
       - name: Run kube-linter
-        run: ./.github/scripts/run-kube-linter.sh
+        run: |
+          test "$(command -v kustomize)" = "${RUNNER_TEMP}/kustomize/kustomize"
+          ./.github/scripts/run-kube-linter.sh

@@ -4,7 +4,8 @@ name: Renovate manifest companion PR
 # bumps third-party versions in .github/scripts/export-third-party-chart-env.sh,
 # or bumps github.com/openshift/api in operator/go.mod, open/update a bot branch and
 # PR with regenerated manifests (do not push to the bot's PR branch).
-# kustomize, helm, and yq are expected on PATH (ubuntu-latest image).
+# helm and yq are expected on PATH (ubuntu-latest image). kustomize is installed at the
+# version in operator/.kustomize-version.
 
 on:
   pull_request:
@@ -17,6 +18,8 @@ on:
       # MintMaker/Renovate bump github.com/openshift/api (envtest CRDs derived from go.mod).
       - "operator/go.mod"
       - "operator/go.sum"
+      # MintMaker/Renovate bump kustomize here; a new version can change rendered upstream manifests.
+      - "operator/.kustomize-version"
 
 concurrency:
   group: renovate-manifest-companion-${{ github.event.pull_request.number }}
@@ -75,6 +78,7 @@ jobs:
               .github/scripts/export-third-party-chart-env.sh) ;;
               operator/go.mod) ;;
               operator/go.sum) ;;
+              operator/.kustomize-version) ;;
               # MintMaker/Renovate often bumps shared deps in test/go-tests/go.mod too.
               test/go-tests/go.mod) ;;
               test/go-tests/go.sum) ;;
@@ -82,10 +86,13 @@ jobs:
             esac
           done
           if ((${#disallowed[@]})); then
-            echo "::error::Refusing to run: PR changes files outside the manifest companion allowlist (operator/upstream-kustomizations/*, .github/scripts/export-third-party-chart-env.sh, operator/go.mod, operator/go.sum, test/go-tests/go.mod, test/go-tests/go.sum)."
+            echo "::error::Refusing to run: PR changes files outside the manifest companion allowlist (operator/upstream-kustomizations/*, .github/scripts/export-third-party-chart-env.sh, operator/go.mod, operator/go.sum, operator/.kustomize-version, test/go-tests/go.mod, test/go-tests/go.sum)."
             printf '%s\n' "${disallowed[@]}" | sed 's/^/  - /' >&2
             exit 1
           fi
+
+      - name: Install kustomize
+        run: .github/scripts/install-kustomize.sh
 
       - name: Run companion
         env:
@@ -94,6 +101,7 @@ jobs:
           SOURCE_PR: ${{ github.event.pull_request.number }}
           SKIP_IMAGE_VERIFY: ${{ contains(github.event.pull_request.labels.*.name, 'skip-image-verify') && 'true' || '' }}
         run: |
+          test "$(command -v kustomize)" = "${RUNNER_TEMP}/kustomize/kustomize"
           set +e
           bash .github/scripts/renovate-manifest-companion.sh
           rc=$?
