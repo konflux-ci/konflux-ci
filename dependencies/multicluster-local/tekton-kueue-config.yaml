@@ -1,0 +1,25 @@
+---
+# Desired tekton-kueue ConfigMap on the Kind MultiKueue hub.
+# The Tekton operator Hub role can inject multiKueueOverride: true into this
+# ConfigMap even when TektonConfig omits it; wire_multikueue reapplies this
+# file after TektonConfig so CEL multiKueue() can keep release PipelineRuns
+# on the hub (#10711).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tekton-kueue-config
+  namespace: tekton-pipelines
+  labels:
+    app.kubernetes.io/part-of: tekton-kueue
+data:
+  config.yaml: |
+    multiKueueOverride: false
+    queueName: hub-pipelines-queue
+    cel:
+      expressions:
+        - |
+          has(pipelineRun.metadata.labels) &&
+          'appstudio.openshift.io/service' in pipelineRun.metadata.labels &&
+          pipelineRun.metadata.labels['appstudio.openshift.io/service'] == 'release' ?
+            [] :
+            [multiKueue("pipelines-queue")]

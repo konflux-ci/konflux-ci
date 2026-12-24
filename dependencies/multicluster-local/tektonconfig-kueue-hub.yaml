@@ -1,6 +1,11 @@
 ---
 # Merge-patch fragment applied onto TektonConfig/config on the hub.
 # fleet-manager: manual — spoke registration is done by the bootstrap script.
+#
+# Do not set multiKueueOverride: true here. That forces managedBy=multikueue on
+# every PipelineRun before CEL runs. Use CEL multiKueue() so release
+# PipelineRuns (appstudio.openshift.io/service=release) stay on the hub while
+# other PipelineRuns go to spokes (#10711).
 apiVersion: operator.tekton.dev/v1alpha1
 kind: TektonConfig
 metadata:
@@ -11,6 +16,17 @@ spec:
     multi-cluster-disabled: false
     multi-cluster-role: Hub
     fleet-manager: manual
+    # Desired CEL / queueName also live in tekton-kueue-config.yaml. Wire
+    # reapplies that ConfigMap after TektonConfig because the Hub operand can
+    # inject multiKueueOverride: true into the ConfigMap (boolean false is
+    # omitted from this nested object).
     config.yaml:
-      queueName: pipelines-queue
-      multiKueueOverride: true
+      queueName: hub-pipelines-queue
+      cel:
+        expressions:
+          - |
+            has(pipelineRun.metadata.labels) &&
+            'appstudio.openshift.io/service' in pipelineRun.metadata.labels &&
+            pipelineRun.metadata.labels['appstudio.openshift.io/service'] == 'release' ?
+              [] :
+              [multiKueue("pipelines-queue")]
