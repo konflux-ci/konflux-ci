@@ -187,11 +187,12 @@ if [ "${WATSON_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/watson.caddy" ];
     printf 'transport http {\n    tls_server_name %s\n}\n' "${watson_default_host}" \
       > "${SNIPPETS_DIR}/watson-tls.conf"
     log "watson TLS: system roots with SNI (external host)"
-  elif [ -f "${SERVICE_CA_PATH}" ]; then
+  elif [ -s "${SERVICE_CA_PATH}" ]; then
     printf 'transport http {\n    tls_trust_pool file %s\n}\n' "${SERVICE_CA_PATH}" \
       > "${SNIPPETS_DIR}/watson-tls.conf"
     log "watson TLS: service CA (in-cluster override)"
   else
+    printf 'WARNING: no service CA, watson TLS verification disabled\n'
     printf 'transport http {\n    tls_insecure_skip_verify\n}\n' \
       > "${SNIPPETS_DIR}/watson-tls.conf"
     log "watson TLS: insecure (in-cluster, no service CA)"
