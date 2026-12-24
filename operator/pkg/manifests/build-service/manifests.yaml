@@ -459,7 +459,7 @@ spec:
         - -webhook-config-path=/mnt/webhook-config.json
         command:
         - /manager
-        image: quay.io/konflux-ci/build-service:9b79c43d015f09821e6539cee17775458a089a89
+        image: quay.io/konflux-ci/build-service:ae53946bdfd428f14d3f7cd47b419f2c1d087073
         livenessProbe:
           httpGet:
             path: /healthz
