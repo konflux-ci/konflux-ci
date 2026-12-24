@@ -269,3 +269,24 @@ spec:
 
 The operator will delete the `KonfluxSegmentBridge` resource and clean up all
 segment-bridge resources from the cluster.
+
+{{% alert color="warning" %}}
+**Disabling telemetry cascade-deletes the `segment-bridge` namespace** and
+everything in it, including user- or GitOps-managed Secrets (such as a
+Vault-backed write-key Secret referenced by `segmentKeySecretRef`). This
+happens because the operator sets a controller `ownerReference` on the
+namespace — when the `KonfluxSegmentBridge` CR is removed, Kubernetes garbage
+collection deletes the namespace and all namespaced resources in it.
+
+- **GitOps / ExternalSecret environments** self-heal: once the operator
+  recreates the namespace on re-enable, Argo CD retry or ExternalSecret
+  controllers repopulate the Secrets automatically.
+- **One-shot Secret creation** (e.g. `kubectl create secret` during Kind or
+  local bootstrap) does **not** self-heal. You must re-create the Secret
+  manually after re-enabling telemetry.
+
+This behavior is intentional and consistent with other optional components
+that own their namespace (image-controller, default-tenant). Whether any
+component should diverge from this pattern is tracked in
+[#10785](https://github.com/konflux-ci/konflux-ci/issues/10785).
+{{% /alert %}}

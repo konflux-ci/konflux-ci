@@ -181,6 +181,38 @@ kubectl -n image-controller create secret generic quaytoken \
   --from-literal=organization="<organization from step 2>"
 ```
 
+### Disabling image-controller
+
+To disable image-controller, set `imageController.enabled` to `false` in your
+Konflux CR (or remove the `imageController` block entirely):
+
+```yaml
+spec:
+  imageController:
+    enabled: false
+```
+
+{{% alert color="warning" %}}
+**Disabling image-controller cascade-deletes the `image-controller` namespace**
+and everything in it, including the `quaytoken` Secret containing your Quay
+OAuth token and organization. This happens because the operator sets a
+controller `ownerReference` on the namespace — when the
+`KonfluxImageController` CR is removed, Kubernetes garbage collection deletes
+the namespace and all namespaced resources in it.
+
+- **GitOps / ExternalSecret environments** self-heal: once the operator
+  recreates the namespace on re-enable, Argo CD retry or ExternalSecret
+  controllers repopulate the Secrets automatically.
+- **One-shot Secret creation** (e.g. `kubectl create secret` during Kind or
+  local bootstrap) does **not** self-heal. You must re-create the `quaytoken`
+  Secret manually after re-enabling image-controller.
+
+This behavior is intentional and consistent with other optional components
+that own their namespace (telemetry / segment-bridge, default-tenant). Whether
+any component should diverge from this pattern is tracked in
+[#10785](https://github.com/konflux-ci/konflux-ci/issues/10785).
+{{% /alert %}}
+
 ## Self-hosted Quay registry
 
 The image-controller can be configured to work with a self-hosted Quay instance
