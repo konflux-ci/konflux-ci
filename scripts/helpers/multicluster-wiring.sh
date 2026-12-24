@@ -265,6 +265,47 @@ enable_hub_tekton_kueue() {
     done
     wait_deployments_available "${kubeconfig}" tekton-pipelines \
         tekton-kueue-controller-manager tekton-kueue-webhook
+
+    # Hub operand may inject multiKueueOverride: true into tekton-kueue-config.
+    # Re-apply our ConfigMap so CEL can keep release PipelineRuns on the hub.
+    apply_hub_tekton_kueue_config "${kubeconfig}"
+}
+
+# Force tekton-kueue ConfigMap contents for Kind MultiKueue hub placement (#10711).
+# Pass "restart" as $2 to rollout-restart tekton-kueue so it reloads config.yaml.
+# Intermediate applies omit restart (no PipelineRuns yet); the final wire call uses it.
+apply_hub_tekton_kueue_config() {
+    local kubeconfig=$1
+    local restart=${2:-}
+
+    echo "Applying hub tekton-kueue ConfigMap (CEL multiKueue; multiKueueOverride false)..."
+    kc "${kubeconfig}" apply --server-side --field-manager=multicluster-local \
+        --force-conflicts -f "${MC_DIR}/tekton-kueue-config.yaml"
+    if [ "${restart}" != "restart" ]; then
+        return 0
+    fi
+    if kc "${kubeconfig}" get deploy tekton-kueue-webhook -n tekton-pipelines >/dev/null 2>&1; then
+        echo "Restarting tekton-kueue to reload ConfigMap..."
+        kc "${kubeconfig}" -n tekton-pipelines rollout restart \
+            deploy/tekton-kueue-webhook deploy/tekton-kueue-controller-manager >/dev/null
+        wait_deployments_available "${kubeconfig}" tekton-pipelines \
+            tekton-kueue-controller-manager tekton-kueue-webhook
+    fi
+}
+
+# Fail if Hub operand drift left multiKueueOverride enabled (CEL release routing would lose).
+assert_hub_tekton_kueue_override_false() {
+    local kubeconfig=$1
+    local raw
+
+    raw=$(kc "${kubeconfig}" -n tekton-pipelines get configmap tekton-kueue-config \
+        -o jsonpath='{.data.config\.yaml}')
+    if ! printf '%s\n' "${raw}" | grep -Eq '^[[:space:]]*multiKueueOverride:[[:space:]]*false[[:space:]]*$'; then
+        echo "ERROR: tekton-kueue-config multiKueueOverride must be false after wiring" >&2
+        printf '%s\n' "${raw}" >&2
+        exit 1
+    fi
+    echo "Verified tekton-kueue-config multiKueueOverride: false"
 }
 
 apply_queue_basics() {
@@ -275,6 +316,26 @@ apply_queue_basics() {
     kc "${kubeconfig}" apply -f "${MC_DIR}/queues/resource-flavor.yaml"
     kc "${kubeconfig}" apply -f "${cluster_queue_file}"
     kc "${kubeconfig}" apply -f "${MC_DIR}/queues/local-queue.yaml"
+}
+
+# Hub queues: MultiKueue path (pipelines-queue) plus hub-local path
+# (hub-pipelines-queue) for release PipelineRuns that must not leave the hub.
+# hub-pipelines-queue is created in every listed namespace that already exists
+# (do not create namespaces here — release CRs live where deploy/CLI created them).
+apply_hub_queues() {
+    local kubeconfig=$1
+    local ns
+
+    apply_queue_basics "${kubeconfig}" "${MC_DIR}/queues/cluster-queue-hub.yaml"
+    kc "${kubeconfig}" apply -f "${MC_DIR}/queues/cluster-queue-hub-local.yaml"
+
+    for ns in multikueue-smoke default-managed-tenant default-tenant; do
+        if kc "${kubeconfig}" get namespace "${ns}" >/dev/null 2>&1; then
+            echo "Applying hub-pipelines-queue LocalQueue in namespace ${ns}..."
+            mc_render "${MC_DIR}/queues/local-queue-hub.yaml.in" "NAMESPACE=${ns}" \
+                | kc "${kubeconfig}" apply -f -
+        fi
+    done
 }
 
 create_spoke_multikueue_identity() {
@@ -859,8 +920,11 @@ wire_multikueue() {
 
     update_multikueue_config "${hub_kc}" "${spoke_clusters[@]}"
     kc "${hub_kc}" apply -f "${MC_DIR}/multikueue/admission-check.yaml"
-    apply_queue_basics "${hub_kc}" "${MC_DIR}/queues/cluster-queue-hub.yaml"
+    apply_hub_queues "${hub_kc}"
     wait_multikueue_active "${hub_kc}" "${spoke_clusters[@]}"
+    # Re-assert after MultiKueue registration; TektonInstallerSet may have
+    # rewritten multiKueueOverride: true while spokes were registering.
+    apply_hub_tekton_kueue_config "${hub_kc}"
     restart_proxy_aae_if_present "${hub_kc}"
 
     # Full TektonConfig Ready can stay False on Kind while SyncerService never
@@ -868,4 +932,9 @@ wire_multikueue() {
     echo "Waiting for hub TektonConfig Ready (best-effort; MultiKueue already Active)..."
     kc "${hub_kc}" wait --for=condition=Ready tektonconfig/config --timeout=2m \
         || echo "WARNING: TektonConfig not Ready yet (often SyncerService on Kind); MultiKueue registration succeeded."
+
+    # Final re-assert + webhook reload after proxy restart / Ready wait so a
+    # late Hub operand reconcile cannot leave multiKueueOverride: true for smoke/CI.
+    apply_hub_tekton_kueue_config "${hub_kc}" restart
+    assert_hub_tekton_kueue_override_false "${hub_kc}"
 }

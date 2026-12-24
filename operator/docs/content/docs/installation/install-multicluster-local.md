@@ -32,12 +32,13 @@ Export anything you need first, or tear down Multicluster later and re-run
    (standard Konflux, UI on the hub).
 3. **Spokes** — for each spoke, runs `scripts/deploy-spoke-local.sh`
    (`installationType: spoke`: Kind + cert-manager + operator + spoke CR; no Tekton/Kueue yet).
-4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke, copies the
-   hub Tekton Chains signing key (`signing-secrets` + `public-key` in
-   `tekton-pipelines`) to every spoke (fingerprint checked per spoke during
-   sync), checks that the hub release public key matches it, registers
-   `MultiKueueCluster` + AdmissionCheck, waits until Active, optionally verifies
-   hub→spoke API auth.
+4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke with CEL
+   placement (release PipelineRuns stay on the hub; others go to spokes via
+   MultiKueue), copies the hub Tekton Chains signing key (`signing-secrets` +
+   `public-key` in `tekton-pipelines`) to every spoke (fingerprint checked per
+   spoke during sync), checks that the hub release public key matches it,
+   registers `MultiKueueCluster` + AdmissionCheck, waits until Active,
+   optionally verifies hub→spoke API auth.
 
 Manifests live under `dependencies/multicluster-local/`. Shared shell helpers are in
 `scripts/helpers/`.
@@ -136,18 +137,45 @@ When finished, the script prints stage timings, the hub UI URL
 | `ENABLE_REGISTRY_PORT` | `1` (same as `deploy-local`) | Hub registry host-port mapping; auto-set to `0` if the registry host port is still busy after cleanup |
 | `REGISTRY_HOST_PORT` | `5001` | Host port for the hub registry when `ENABLE_REGISTRY_PORT=1` |
 
-## Smoke: schedule a PipelineRun onto a spoke
+## Placement: release on hub, builds on spokes
+
+Hub tekton-kueue uses CEL `multiKueue()` (not `multiKueueOverride`) so placement
+depends on PipelineRun labels:
+
+| Label | Queue | Where TaskRuns run |
+|-------|-------|--------------------|
+| `appstudio.openshift.io/service=release` | `hub-pipelines-queue` (no MultiKueue AdmissionCheck) | **Hub** |
+| Anything else (typical builds) | `pipelines-queue` via `multiKueue()` | **One spoke** |
+
+`pipelines-queue` (MultiKueue) lives in `multikueue-smoke`. `hub-pipelines-queue`
+is applied there and, when those namespaces already exist, also in
+`default-managed-tenant` and `default-tenant` so managed/tenant release
+PipelineRuns can admit on the hub. Release pipelines need the hub Kubernetes API
+(Release / Snapshot / related CRs); builds stay MultiKueue-dispatched (#10711).
+
+Wiring applies `dependencies/multicluster-local/tekton-kueue-config.yaml` after
+TektonConfig so `multiKueueOverride` stays `false`. The Hub Tekton operand can
+otherwise inject `true` into that ConfigMap, which would force every PipelineRun
+onto MultiKueue before CEL runs.
+
+## Smoke: spoke build + hub release
 
 ### Go smoke (same as CI)
 
 After a successful deploy, run the MultiKueue Kind assertions
-(KFLUXVNGD-1596). The suite discovers spokes from hub `MultiKueueCluster`
-objects (whatever deploy registered), checks Active/Ready on each, then runs a
-short PipelineRun and asserts TaskRun pods appear on exactly one spoke (and
-none on the hub or other spokes). Default sleep is 30s
-(`MULTIKUEUE_SLEEP_SECONDS`). The suite deletes only that smoke PipelineRun on
-exit (Kind clusters and `multikueue-smoke` stay up). Bounded waits print the
-run name, spoke contexts, and last Workload/PipelineRun state on failure.
+(KFLUXVNGD-1596 / #10711). The suite discovers spokes from hub `MultiKueueCluster`
+objects, checks Active/Ready on each, then:
+
+1. Creates a non-release smoke PipelineRun and asserts TaskRun pods on exactly
+   one spoke (none on the hub).
+2. Creates a release-labeled smoke PipelineRun
+   (`appstudio.openshift.io/service=release`) and asserts TaskRun pods on the
+   hub (none on spokes).
+
+Default sleep is 30s (`MULTIKUEUE_SLEEP_SECONDS`). The suite deletes only those
+smoke PipelineRuns on exit (Kind clusters and `multikueue-smoke` stay up).
+Bounded waits print the run name, spoke contexts, and last Workload/PipelineRun
+state on failure.
 
 Deploy keeps Kind contexts in private per-cluster files under the work dir
 (CWE-59) and prints a merged `kubeconfig` path — point `KUBECONFIG` at that
@@ -174,10 +202,15 @@ export KUBECONFIG=<merged kubeconfig printed by deploy>
 ### Manual long PipelineRun
 
 Apply a long-running PipelineRun **on the hub** (YAML default sleep is 300s).
-The kustomization pins the step image digest (MintMaker-tracked):
+The kustomizations pin the step image digest (MintMaker-tracked):
 
 ```bash
+# Non-release → spoke
 kustomize build dependencies/multicluster-local/smoke \
+  | kubectl --context kind-konflux-hub create -f -
+
+# Release label → hub
+kustomize build dependencies/multicluster-local/smoke-release \
   | kubectl --context kind-konflux-hub create -f -
 ```
 
@@ -187,19 +220,23 @@ Watch assignment on the hub:
 kubectl --context kind-konflux-hub -n multikueue-smoke get pipelineruns,workloads -w
 ```
 
-Confirm the task pod runs on a spoke (not the hub):
+Confirm placement (non-release → spoke; release → hub):
 
 ```bash
+# Non-release: TaskRun pods on a spoke, none on the hub
 kubectl --context kind-konflux-spoke-1 -n multikueue-smoke get pods,pipelineruns
 # if SPOKE_COUNT=2:
 kubectl --context kind-konflux-spoke-2 -n multikueue-smoke get pods,pipelineruns
 kubectl --context kind-konflux-hub -n multikueue-smoke get pods
+
+# Release (service=release): TaskRun pods on the hub, none on spokes
+kubectl --context kind-konflux-hub -n multikueue-smoke get pods,pipelineruns
+kubectl --context kind-konflux-spoke-1 -n multikueue-smoke get pods
 ```
 
-The sample sleeps ~5 minutes (`sleep-seconds` param) so you have time to inspect
-which cluster owns the pod. See comments in
-`dependencies/multicluster-local/smoke/multikueue-smoke-pipelinerun.yaml` for more commands.
-Re-apply after deleting any existing `multikueue-smoke` PipelineRun in that namespace.
+The samples sleep ~5 minutes (`sleep-seconds` param) so you have time to inspect
+which cluster owns the pod. See comments in the smoke / smoke-release fixtures.
+Re-apply after deleting any existing smoke PipelineRun in that namespace.
 
 ## Teardown
 

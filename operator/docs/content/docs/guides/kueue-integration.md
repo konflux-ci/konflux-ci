@@ -46,7 +46,10 @@ parameter and emit resource requests for platform-specific slots (for example,
 **Multi-cluster load distribution.** Kueue's
 [MultiKueue](https://kueue.sigs.k8s.io/docs/concepts/multikueue/) feature can
 dispatch PipelineRuns to spoke/worker clusters, distributing load across the
-infrastructure.
+infrastructure. The [local Kind MultiKueue setup]({{< relref "../installation/install-multicluster-local" >}})
+routes PipelineRuns with `appstudio.openshift.io/service=release` to hub-local
+capacity and uses tekton-kueue CEL `multiKueue()` for other PipelineRuns so they
+run on spokes.
 
 **Priority-based scheduling.** Different PipelineRun types — releases,
 post-merge builds, pre-merge tests, dependency updates — carry different
