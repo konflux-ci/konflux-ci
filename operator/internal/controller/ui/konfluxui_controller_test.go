@@ -2907,6 +2907,120 @@ var _ = Describe("KonfluxUI Controller", func() {
 				g.Expect(apierrors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
+		Context("Dex ConfigMap preservation on partial reconcile failure", func() {
+			It("preserves the previous Dex ConfigMap when a later step fails before applyManifests, and cleans it up once reconcile succeeds", func(ctx context.Context) {
+				startManager(nil)
+
+				By("creating a working KonfluxUI CR")
+				ui := &konfluxv1alpha1.KonfluxUI{
+					ObjectMeta: metav1.ObjectMeta{Name: CRName},
+					Spec: konfluxv1alpha1.KonfluxUISpec{
+						Ingress: &konfluxv1alpha1.IngressSpec{
+							FQDN: "ui-v1.example.com",
+						},
+					},
+				}
+				Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+				DeferCleanup(testutil.DeleteAndWait, k8sClient, ui)
+
+				waitForReconcile(ctx)
+
+				By("recording the initial Dex ConfigMap and Deployment volume reference")
+				var oldCMName string
+				Eventually(func(g Gomega) {
+					cmList := &corev1.ConfigMapList{}
+					g.Expect(k8sClient.List(ctx, cmList,
+						client.InNamespace(uiNamespace),
+						client.MatchingLabels{dexConfigMapLabel: "true"},
+					)).To(Succeed())
+					g.Expect(cmList.Items).To(HaveLen(1))
+					oldCMName = cmList.Items[0].Name
+
+					dep := &appsv1.Deployment{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name: dexDeploymentName, Namespace: uiNamespace,
+					}, dep)).To(Succeed())
+					vol := kubernetes.FindVolume(dep.Spec.Template.Spec.Volumes, dexConfigMapVolumeName)
+					g.Expect(vol).NotTo(BeNil())
+					g.Expect(vol.ConfigMap.Name).To(Equal(oldCMName))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+				By("updating KonfluxUI with a new FQDN and a missing KubeArchive CA Secret so reconcile fails before applyManifests")
+				Eventually(func(g Gomega) {
+					fresh := &konfluxv1alpha1.KonfluxUI{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, fresh)).To(Succeed())
+					fresh.Spec.Ingress.FQDN = "ui-v2.example.com"
+					fresh.Spec.Proxy = &konfluxv1alpha1.ProxyDeploymentSpec{
+						Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
+							KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{
+								EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true},
+								CABundleSecretRef: &konfluxv1alpha1.CABundleSecretReference{
+									Namespace: "default",
+									Name:      "does-not-exist",
+									Key:       "ca.crt",
+								},
+							},
+						},
+					}
+					g.Expect(k8sClient.Update(ctx, fresh)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+				By("verifying the new Dex ConfigMap is created while the old one is preserved and still mounted by deploy/dex")
+				var newCMName string
+				Eventually(func(g Gomega) {
+					cmList := &corev1.ConfigMapList{}
+					g.Expect(k8sClient.List(ctx, cmList,
+						client.InNamespace(uiNamespace),
+						client.MatchingLabels{dexConfigMapLabel: "true"},
+					)).To(Succeed())
+					g.Expect(cmList.Items).To(HaveLen(2), "both old and new Dex ConfigMaps should exist during partial failure")
+
+					names := make([]string, 0, len(cmList.Items))
+					for _, cm := range cmList.Items {
+						names = append(names, cm.Name)
+						if cm.Name != oldCMName {
+							newCMName = cm.Name
+						}
+					}
+					g.Expect(names).To(ContainElement(oldCMName))
+					g.Expect(newCMName).NotTo(BeEmpty())
+
+					dep := &appsv1.Deployment{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name: dexDeploymentName, Namespace: uiNamespace,
+					}, dep)).To(Succeed())
+					vol := kubernetes.FindVolume(dep.Spec.Template.Spec.Volumes, dexConfigMapVolumeName)
+					g.Expect(vol).NotTo(BeNil())
+					g.Expect(vol.ConfigMap.Name).To(Equal(oldCMName))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+				By("fixing the CR so reconcile completes and cleans up the stale Dex ConfigMap")
+				Eventually(func(g Gomega) {
+					fresh := &konfluxv1alpha1.KonfluxUI{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, fresh)).To(Succeed())
+					fresh.Spec.Proxy = nil
+					g.Expect(k8sClient.Update(ctx, fresh)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+				Eventually(func(g Gomega) {
+					cmList := &corev1.ConfigMapList{}
+					g.Expect(k8sClient.List(ctx, cmList,
+						client.InNamespace(uiNamespace),
+						client.MatchingLabels{dexConfigMapLabel: "true"},
+					)).To(Succeed())
+					g.Expect(cmList.Items).To(HaveLen(1))
+					g.Expect(cmList.Items[0].Name).To(Equal(newCMName))
+
+					dep := &appsv1.Deployment{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name: dexDeploymentName, Namespace: uiNamespace,
+					}, dep)).To(Succeed())
+					vol := kubernetes.FindVolume(dep.Spec.Template.Spec.Volumes, dexConfigMapVolumeName)
+					g.Expect(vol).NotTo(BeNil())
+					g.Expect(vol.ConfigMap.Name).To(Equal(newCMName))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			})
+		})
 	})
 })
 
