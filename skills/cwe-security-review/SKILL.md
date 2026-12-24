@@ -16,7 +16,7 @@ Required on every review this skill applies to. Do not skip it because
 the change looks safe, is documentation, is small, or because the review
 request did not say "security".
 
-Skip it only when [pr-review](../pr-review/SKILL.md) says to skip the
+Skip it only when [konflux-pr-review](../konflux-pr-review/SKILL.md) says to skip the
 review: lock-file-only PRs, and companion-eligible MintMaker/Renovate
 parents. A skip is still written into the GitHub review. The body must
 say that this skill did not run and why. See "What to emit".
