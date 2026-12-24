@@ -1,0 +1,4 @@
+# Teach kustomize images: how to rewrite Tekton embedded taskSpec step images.
+images:
+  - path: spec/pipelineSpec/tasks[]/taskSpec/steps[]/image
+    kind: PipelineRun

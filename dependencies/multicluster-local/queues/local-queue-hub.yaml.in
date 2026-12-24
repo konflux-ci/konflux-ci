@@ -1,0 +1,11 @@
+---
+# Hub LocalQueue for PipelineRuns that stay on the hub (releases).
+# Wired into each existing target namespace (see apply_hub_queues).
+# Non-release PipelineRuns use pipelines-queue via CEL multiKueue().
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: hub-pipelines-queue
+  namespace: __NAMESPACE__
+spec:
+  clusterQueue: cluster-hub-pipeline-queue

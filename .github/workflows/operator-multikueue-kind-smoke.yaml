@@ -180,6 +180,9 @@ jobs:
           echo "=== hub MultiKueue ==="
           kubectl --context kind-konflux-hub get multikueuecluster,admissioncheck,clusterqueue -A -o wide 2>/dev/null
           kubectl --context kind-konflux-hub get tektonconfig config -o yaml 2>/dev/null | tail -80
+          # Placement depends on multiKueueOverride staying false; dump for drift diagnosis.
+          echo "=== hub tekton-kueue-config ==="
+          kubectl --context kind-konflux-hub -n tekton-pipelines get configmap tekton-kueue-config -o yaml 2>/dev/null
           kubectl --context kind-konflux-hub -n kueue-system logs deploy/kueue-controller-manager --tail=80 2>/dev/null
           for ctx in "${contexts[@]}"; do
             [ "${ctx}" = kind-konflux-hub ] && continue

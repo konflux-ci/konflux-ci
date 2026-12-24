@@ -22,11 +22,43 @@ import (
 )
 
 const (
-	smokeKustomizationRelPath = "dependencies/multicluster-local/smoke"
+	smokeKustomizationRelPath        = "dependencies/multicluster-local/smoke"
+	smokeReleaseKustomizationRelPath = "dependencies/multicluster-local/smoke-release"
+	tektonKueueConfigMapName         = "tekton-kueue-config"
+	tektonKueueConfigMapNamespace    = "tekton-pipelines"
 	// Cap each diagnostic API call so a hung cluster cannot block Eventually
 	// failure reporting (and DeferCleanup) indefinitely.
 	smokeDiagAPITimeout = 5 * time.Second
 )
+
+// assertHubTektonKueueOverrideFalse fails if Hub tekton-kueue-config has
+// multiKueueOverride enabled (would force all PipelineRuns onto MultiKueue).
+func assertHubTektonKueueOverrideFalse(ctx context.Context) error {
+	cm := &corev1.ConfigMap{}
+	if err := hubClient.Get(ctx, types.NamespacedName{
+		Namespace: tektonKueueConfigMapNamespace,
+		Name:      tektonKueueConfigMapName,
+	}, cm); err != nil {
+		return fmt.Errorf("get %s/%s: %w", tektonKueueConfigMapNamespace, tektonKueueConfigMapName, err)
+	}
+	raw, ok := cm.Data["config.yaml"]
+	if !ok || raw == "" {
+		return fmt.Errorf("%s/%s missing data.config.yaml", tektonKueueConfigMapNamespace, tektonKueueConfigMapName)
+	}
+	var parsed struct {
+		MultiKueueOverride *bool `json:"multiKueueOverride"`
+	}
+	if err := yaml.Unmarshal([]byte(raw), &parsed); err != nil {
+		return fmt.Errorf("parse %s config.yaml: %w", tektonKueueConfigMapName, err)
+	}
+	if parsed.MultiKueueOverride == nil {
+		return fmt.Errorf("%s config.yaml missing multiKueueOverride", tektonKueueConfigMapName)
+	}
+	if *parsed.MultiKueueOverride {
+		return fmt.Errorf("%s multiKueueOverride is true; release PipelineRuns would be forced to spokes", tektonKueueConfigMapName)
+	}
+	return nil
+}
 
 func findRepoRoot() (string, error) {
 	wd, err := os.Getwd()
@@ -53,26 +85,43 @@ func sleepSeconds() string {
 
 // loadSmokePipelineRun builds the shared kustomize fixture and sets sleep-seconds for CI/local smoke.
 func loadSmokePipelineRun() (*pipelinev1.PipelineRun, error) {
+	return loadSmokePipelineRunFrom(smokeKustomizationRelPath, "multikueue-smoke-")
+}
+
+// loadReleaseSmokePipelineRun builds the release fixture (service=release) for hub-local placement.
+func loadReleaseSmokePipelineRun() (*pipelinev1.PipelineRun, error) {
+	pr, err := loadSmokePipelineRunFrom(smokeReleaseKustomizationRelPath, "multikueue-smoke-release-")
+	if err != nil {
+		return nil, err
+	}
+	if pr.Labels == nil {
+		pr.Labels = map[string]string{}
+	}
+	pr.Labels[appstudioServiceLabel] = appstudioServiceRelease
+	return pr, nil
+}
+
+func loadSmokePipelineRunFrom(relPath, generateName string) (*pipelinev1.PipelineRun, error) {
 	root, err := findRepoRoot()
 	if err != nil {
 		return nil, err
 	}
-	raw, err := buildSmokeKustomization(filepath.Join(root, smokeKustomizationRelPath))
+	raw, err := buildSmokeKustomization(filepath.Join(root, relPath))
 	if err != nil {
 		return nil, err
 	}
-	doc, err := pipelineRunYAMLDoc(raw)
+	doc, err := pipelineRunYAMLDoc(raw, relPath)
 	if err != nil {
 		return nil, err
 	}
 	pr := &pipelinev1.PipelineRun{}
 	if err := yaml.Unmarshal(doc, pr); err != nil {
-		return nil, fmt.Errorf("unmarshal smoke PipelineRun: %w", err)
+		return nil, fmt.Errorf("unmarshal smoke PipelineRun from %s: %w", relPath, err)
 	}
 	// Fixture uses a fixed name for kustomize; use generateName for unique Creates.
 	pr.Name = ""
-	pr.GenerateName = "multikueue-smoke-"
-	// Admission must set managedBy; never pre-populate it in the client object.
+	pr.GenerateName = generateName
+	// Admission owns managedBy; never pre-populate it in the client object.
 	pr.Spec.ManagedBy = nil
 	setParam(pr, "sleep-seconds", sleepSeconds())
 	if pr.Namespace == "" {
@@ -108,7 +157,7 @@ func buildSmokeKustomization(dir string) ([]byte, error) {
 	return stdout.Bytes(), nil
 }
 
-func pipelineRunYAMLDoc(raw []byte) ([]byte, error) {
+func pipelineRunYAMLDoc(raw []byte, source string) ([]byte, error) {
 	parts := strings.Split(string(raw), "\n---")
 	for _, part := range parts {
 		trimmed := strings.TrimSpace(part)
@@ -120,7 +169,7 @@ func pipelineRunYAMLDoc(raw []byte) ([]byte, error) {
 		}
 		return []byte(trimmed), nil
 	}
-	return nil, fmt.Errorf("no PipelineRun document in %s", smokeKustomizationRelPath)
+	return nil, fmt.Errorf("no PipelineRun document in %s", source)
 }
 
 func setParam(pr *pipelinev1.PipelineRun, name, value string) {

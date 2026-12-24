@@ -21,6 +21,8 @@ var _ = BeforeSuite(func() {
 	Expect(initClients()).To(Succeed())
 	Expect(hubClient).NotTo(BeNil())
 	Expect(spokes).NotTo(BeEmpty())
+	Expect(assertHubTektonKueueOverrideFalse(context.Background())).To(Succeed(),
+		"hub tekton-kueue-config must keep multiKueueOverride false for release placement")
 	GinkgoWriter.Printf("Discovered %d spoke(s)\n", len(spokes))
 	for _, s := range spokes {
 		Expect(s.client).NotTo(BeNil(), "spoke %s", s.name)
@@ -78,6 +80,8 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		pr, err := loadSmokePipelineRun()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(pr.Spec.ManagedBy).To(BeNil(), "fixture must omit managedBy so admission can set it")
+		Expect(pr.Labels).NotTo(HaveKey(appstudioServiceLabel),
+			"spoke smoke fixture must not use the release service label")
 
 		createdAt := time.Now()
 		Expect(hubClient.Create(context.Background(), pr)).To(Succeed())
@@ -178,6 +182,123 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		GinkgoWriter.Printf("  time to schedule:  %s\n", scheduledAt.Sub(createdAt).Round(time.Millisecond))
 		GinkgoWriter.Printf("  time to Succeeded: %s\n", succeededAt.Sub(createdAt).Round(time.Millisecond))
 		GinkgoWriter.Printf("  executed on spoke: %s (exactly one spoke)\n", winner)
+	})
+
+	It("keeps a release PipelineRun on the hub (no spoke TaskRuns)", func() {
+		pr, err := loadReleaseSmokePipelineRun()
+		Expect(err).NotTo(HaveOccurred())
+		Expect(pr.Spec.ManagedBy).To(BeNil(), "fixture must omit managedBy")
+		Expect(pr.Labels).To(HaveKeyWithValue(appstudioServiceLabel, appstudioServiceRelease))
+
+		createdAt := time.Now()
+		Expect(hubClient.Create(context.Background(), pr)).To(Succeed())
+		prName := pr.Name
+		Expect(prName).NotTo(BeEmpty())
+		GinkgoWriter.Printf("Created release PipelineRun %s on hub at %s (sleep-seconds=%s)\n",
+			prName, createdAt.Format(time.RFC3339), sleepSeconds())
+
+		DeferCleanup(func(ctx context.Context) {
+			Expect(deletePipelineRun(ctx, prName)).To(Succeed())
+		})
+
+		smokeFailDiag := func() string { return formatSmokeDiagnostics(prName) }
+
+		// Admission is sync via the webhook on Create; Consistently catches a
+		// late multiKueueOverride flip that a one-shot Eventually on nil would miss.
+		Consistently(func(g Gomega) {
+			got := &pipelinev1.PipelineRun{}
+			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
+				Namespace: smokeNamespace,
+				Name:      prName,
+			}, got)).To(Succeed())
+			if got.Spec.ManagedBy != nil {
+				g.Expect(*got.Spec.ManagedBy).NotTo(Equal(multiKueueManagedBy),
+					"release PipelineRun %s must not be MultiKueue-managed", prName)
+			}
+		}).WithTimeout(15*time.Second).WithPolling(2*time.Second).Should(Succeed(), smokeFailDiag)
+
+		var admittedWorkload string
+		Eventually(func(g Gomega) {
+			got := &pipelinev1.PipelineRun{}
+			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
+				Namespace: smokeNamespace,
+				Name:      prName,
+			}, got)).To(Succeed())
+			g.Expect(got.Labels).To(HaveKeyWithValue(kueueQueueNameLabel, hubLocalQueueName),
+				"release PipelineRun %s must use hub-local queue", prName)
+
+			var list kueuev1beta2.WorkloadList
+			g.Expect(hubClient.List(context.Background(), &list,
+				crclient.InNamespace(smokeNamespace),
+			)).To(Succeed())
+			wl := workloadForPipelineRun(&list, prName)
+			g.Expect(wl).NotTo(BeNil(),
+				"expected a hub Workload for release PipelineRun %s (workloads=%d)", prName, len(list.Items))
+			g.Expect(string(wl.Spec.QueueName)).To(Equal(hubLocalQueueName),
+				"Workload/%s queueName for release PipelineRun %s", wl.Name, prName)
+			g.Expect(conditionIsTrue(wl.Status.Conditions, kueuev1beta2.WorkloadAdmitted)).To(BeTrue(),
+				"Workload/%s Admitted for PipelineRun %s", wl.Name, prName)
+			g.Expect(wl.Status.Admission).NotTo(BeNil(),
+				"Workload/%s Admission for release PipelineRun %s", wl.Name, prName)
+			g.Expect(string(wl.Status.Admission.ClusterQueue)).To(Equal(hubLocalClusterQueueName),
+				"Workload/%s must admit into hub-local ClusterQueue", wl.Name)
+			g.Expect(wl.Status.AdmissionChecks).To(BeEmpty(),
+				"Workload/%s must have no AdmissionChecks (hub-local, not MultiKueue %s)",
+				wl.Name, admissionCheckName)
+			admittedWorkload = wl.Name
+		}).WithTimeout(5*time.Minute).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
+		GinkgoWriter.Printf("  hub Workload/%s Admitted=True queue=%s clusterQueue=%s (hub-local release)\n",
+			admittedWorkload, hubLocalQueueName, hubLocalClusterQueueName)
+
+		var hubPods int
+		Eventually(func(g Gomega) {
+			bySpoke, hub := pipelineRunPodCounts(g, prName)
+			for name, n := range bySpoke {
+				g.Expect(n).To(BeNumerically("==", 0),
+					"expected no TaskRun pods on spoke %s for release PipelineRun %s", name, prName)
+			}
+			g.Expect(hub).To(BeNumerically(">", 0),
+				"expected TaskRun pods on hub for release PipelineRun %s", prName)
+			hubPods = hub
+		}).WithTimeout(7*time.Minute+30*time.Second).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
+
+		scheduledAt := time.Now()
+		GinkgoWriter.Printf("Release PipelineRun %s scheduled on hub after %s (hub pods=%d)\n",
+			prName, scheduledAt.Sub(createdAt).Round(time.Millisecond), hubPods)
+
+		Eventually(func(g Gomega) {
+			got := &pipelinev1.PipelineRun{}
+			g.Expect(hubClient.Get(context.Background(), types.NamespacedName{
+				Namespace: smokeNamespace,
+				Name:      prName,
+			}, got)).To(Succeed())
+			g.Expect(pipelineRunFailed(got)).NotTo(BeTrue(),
+				fmt.Sprintf("release PipelineRun %s failed on hub", prName))
+			g.Expect(pipelineRunSucceeded(got)).To(BeTrue(),
+				"release PipelineRun %s not Succeeded yet", prName)
+		}).WithTimeout(10*time.Minute).WithPolling(5*time.Second).Should(Succeed(), smokeFailDiag)
+
+		succeededAt := time.Now()
+		// Re-check placement after Succeeded so a late spoke copy cannot slip past.
+		listOpts := []crclient.ListOption{
+			crclient.InNamespace(smokeNamespace),
+			crclient.MatchingLabels{"tekton.dev/pipelineRun": prName},
+		}
+		for _, s := range spokes {
+			var spokeList corev1.PodList
+			Expect(s.client.List(context.Background(), &spokeList, listOpts...)).To(Succeed(), "spoke %s", s.name)
+			Expect(spokeList.Items).To(BeEmpty(),
+				"expected no TaskRun pods on spoke %s after Succeeded for release PipelineRun %s", s.name, prName)
+		}
+		var hubList corev1.PodList
+		Expect(hubClient.List(context.Background(), &hubList, listOpts...)).To(Succeed())
+		Expect(hubList.Items).NotTo(BeEmpty(),
+			"expected TaskRun pods on hub after Succeeded for release PipelineRun %s", prName)
+
+		GinkgoWriter.Printf("Release PipelineRun %s Succeeded at %s\n", prName, succeededAt.Format(time.RFC3339))
+		GinkgoWriter.Printf("  time to schedule:  %s\n", scheduledAt.Sub(createdAt).Round(time.Millisecond))
+		GinkgoWriter.Printf("  time to Succeeded: %s\n", succeededAt.Sub(createdAt).Round(time.Millisecond))
+		GinkgoWriter.Printf("  executed on hub (hub pods=%d, spokes empty)\n", len(hubList.Items))
 	})
 })
 
