@@ -189,7 +189,9 @@ type KiteEndpointSpec struct {
 	EndpointSpec `json:",inline"`
 	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
 	// The operator synchronizes changes and rolls out the proxy when the CA changes.
-	// When omitted, the proxy uses its existing platform CA behavior.
+	// When omitted the proxy falls back to the service CA, and where that is absent
+	// it does not verify the Kite certificate at all while still sending an
+	// impersonation-capable token. Set this on clusters without the service CA.
 	// +optional
 	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
 }
@@ -199,7 +201,9 @@ type KubeArchiveEndpointSpec struct {
 	EndpointSpec `json:",inline"`
 	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
 	// The operator synchronizes changes and rolls out the proxy when the CA changes.
-	// When omitted, the proxy uses its existing platform CA behavior.
+	// When omitted the proxy falls back to the service CA, and where that is absent
+	// it does not verify the KubeArchive certificate at all while still sending an
+	// impersonation-capable token. Set this on clusters without the service CA.
 	// +optional
 	CABundleSecretRef *CABundleSecretReference `json:"caBundleSecretRef,omitempty"`
 }
