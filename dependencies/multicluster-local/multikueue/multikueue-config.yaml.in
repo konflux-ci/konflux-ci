@@ -1,0 +1,10 @@
+# Template (not applied directly). The __CLUSTERS_YAML__ line is removed and
+# replaced with "  - <spoke>" entries by update_multikueue_config after all
+# MultiKueueClusters exist (spec.clusters requires at least one item).
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: MultiKueueConfig
+metadata:
+  name: multikueue-spokes
+spec:
+  clusters:
+__CLUSTERS_YAML__

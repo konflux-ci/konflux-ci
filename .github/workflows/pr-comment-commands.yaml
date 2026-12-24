@@ -10,7 +10,8 @@
 name: PR Comment Commands
 
 on:
-  issue_comment:
+  # Required for the maintainer-gated /allow command documented above.
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
 
 jobs:

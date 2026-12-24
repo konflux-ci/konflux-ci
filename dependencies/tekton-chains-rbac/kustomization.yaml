@@ -4,7 +4,7 @@ resources:
   - base
   - openshift-compat.yaml
 
-patchesJson6902:
+patches:
   # Set EXTRA_NAMESPACE to also create public-key secret in openshift-pipelines namespace
   - target:
       group: batch

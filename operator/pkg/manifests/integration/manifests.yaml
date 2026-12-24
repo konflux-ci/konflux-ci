@@ -947,6 +947,226 @@ metadata:
   annotations:
     cert-manager.io/inject-ca-from: integration-service/serving-cert
     controller-gen.kubebuilder.io/version: v0.17.2
+  name: integrationtestscenarios.konflux-ci.dev
+spec:
+  group: konflux-ci.dev
+  names:
+    kind: IntegrationTestScenario
+    listKind: IntegrationTestScenarioList
+    plural: integrationtestscenarios
+    singular: integrationtestscenario
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.application
+      name: Application
+      type: string
+    - jsonPath: .spec.componentGroup
+      name: ComponentGroup
+      type: string
+    name: v1beta2
+    schema:
+      openAPIV3Schema:
+        description: |-
+          IntegrationTestScenario is the Schema for the integrationtestscenarios API, holds a definiton for integration test with specified attributes like pipeline reference,
+          application and environment. It is a test template triggered after successful creation of a snapshot.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              IntegrationTestScenarioSpec defines the desired state of IntegrationScenario
+              Exactly one of Application or ComponentGroup must be specified.
+            oneOf:
+            - required:
+              - application
+            - required:
+              - componentGroup
+            properties:
+              application:
+                description: |-
+                  Application that's associated with the IntegrationTestScenario.
+                  Mutually exclusive with ComponentGroup - exactly one must be specified.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              componentGroup:
+                description: |-
+                  ComponentGroup that's associated with the IntegrationTestScenario.
+                  Mutually exclusive with Application - exactly one must be specified.
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              contexts:
+                description: Contexts where this IntegrationTestScenario can be applied,
+                  for specific component for example
+                items:
+                  description: TestContext contains the name and values of a Test
+                    context, used by IntegrationTestScenarioSpec Contexts
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              dependents:
+                description: List of IntegrationTestScenario which are blocked by
+                  the successful completion of this IntegrationTestScenario
+                items:
+                  type: string
+                type: array
+              params:
+                description: Params to pass to the pipeline
+                items:
+                  description: PipelineParameter contains the name and values of a
+                    Tekton Pipeline parameter, used by IntegrationTestScenarioSpec
+                    Params
+                  properties:
+                    name:
+                      type: string
+                    value:
+                      type: string
+                    values:
+                      items:
+                        type: string
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
+              resolverRef:
+                description: Tekton Resolver where to store the Tekton resolverRef
+                  trigger Tekton pipeline used to refer to a Pipeline or Task in a
+                  remote location like a git repo.
+                properties:
+                  params:
+                    description: |-
+                      Params contains the parameters used to identify the
+                      referenced Tekton resource. Example entries might include
+                      "repo" or "path" but the set of params ultimately depends on
+                      the chosen resolver.
+                    items:
+                      description: ResolverParameter contains the name and values
+                        used to identify the referenced Tekton resource
+                      properties:
+                        name:
+                          type: string
+                        value:
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                  resolver:
+                    description: Resolver is the name of the resolver that should
+                      perform resolution of the referenced Tekton resource, such as
+                      "git" or "bundle"..
+                    type: string
+                  resourceKind:
+                    description: |-
+                      ResourceKind defines the kind of resource being resolved. It can either
+                      be "pipeline" or "pipelinerun" but defaults to "pipeline" if no value is
+                      set
+                    type: string
+                required:
+                - params
+                - resolver
+                type: object
+            required:
+            - resolverRef
+            type: object
+          status:
+            description: IntegrationTestScenarioStatus defines the observed state
+              of IntegrationTestScenario described by conditions
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+            required:
+            - conditions
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: integration-service/serving-cert
+    controller-gen.kubebuilder.io/version: v0.17.2
   name: nudgeconfigs.konflux-ci.dev
 spec:
   group: konflux-ci.dev
@@ -1461,6 +1681,32 @@ spec:
                   validation of the nudge graph.
                 format: date-time
                 type: string
+              missingReferences:
+                description: |-
+                  MissingReferences lists the spec.nudges references whose Components no longer
+                  exist in the namespace, as structured from/to lists so consumers do not have
+                  to parse the StaleReferences condition message.
+                  Entries are component names, or component/version when the reference is
+                  version-scoped, deduplicated. The field is omitted when there are no stale
+                  references: absence of the field means all references are valid.
+                  Like the StaleReferences condition, it is refreshed by the build pipeline
+                  controller when it reconciles a build PipelineRun in the namespace.
+                properties:
+                  from:
+                    description: From lists the missing 'from' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                  to:
+                    description: To lists the missing 'to' component references.
+                    items:
+                      type: string
+                    maxItems: 4096
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
             type: object
         type: object
         x-kubernetes-validations:
@@ -1608,12 +1854,14 @@ metadata:
 rules:
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios
   verbs:
   - '*'
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios/status
   verbs:
@@ -1629,6 +1877,7 @@ metadata:
 rules:
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios
   verbs:
@@ -1641,6 +1890,7 @@ rules:
   - watch
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios/status
   verbs:
@@ -1656,6 +1906,7 @@ metadata:
 rules:
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios
   verbs:
@@ -1664,6 +1915,7 @@ rules:
   - watch
 - apiGroups:
   - appstudio.redhat.com
+  - konflux-ci.dev
   resources:
   - integrationtestscenarios/status
   verbs:
@@ -1800,11 +2052,24 @@ rules:
   resources:
   - componentgroups/status
   - components/status
+  - integrationtestscenarios/status
   - nudgeconfigs/status
   verbs:
   - get
   - patch
   - update
+- apiGroups:
+  - konflux-ci.dev
+  resources:
+  - integrationtestscenarios
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
 - apiGroups:
   - pipelinesascode.tekton.dev
   resources:
@@ -2290,7 +2555,7 @@ spec:
         - --leader-elector-retry-period=5s
         command:
         - /manager
-        image: quay.io/konflux-ci/integration-service:604d1424ea7b95c62ebeb7c8ebe610251eb832df
+        image: quay.io/konflux-ci/integration-service:c95a321911cd3a2d6818c7bb2994b266f1b5a660
         livenessProbe:
           httpGet:
             path: /healthz
@@ -2374,7 +2639,7 @@ spec:
             - --zap-log-level=debug
             - --pr-snapshots-to-keep=70
             - --non-pr-snapshots-to-keep=640
-            image: quay.io/konflux-ci/integration-service:604d1424ea7b95c62ebeb7c8ebe610251eb832df
+            image: quay.io/konflux-ci/integration-service:c95a321911cd3a2d6818c7bb2994b266f1b5a660
             imagePullPolicy: Always
             name: test-gc
             resources:
@@ -2501,6 +2766,27 @@ webhooks:
     service:
       name: integration-service-webhook-service
       namespace: integration-service
+      path: /mutate-konflux-ci-dev-v1beta2-integrationtestscenario
+  failurePolicy: Ignore
+  name: dkonfluxintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
       path: /mutate-appstudio-redhat-com-v1alpha1-snapshot
   failurePolicy: Ignore
   name: vsnapshot.kb.io
@@ -2583,6 +2869,27 @@ webhooks:
   rules:
   - apiGroups:
     - appstudio.redhat.com
+    apiVersions:
+    - v1beta2
+    operations:
+    - CREATE
+    - UPDATE
+    - DELETE
+    resources:
+    - integrationtestscenarios
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: integration-service-webhook-service
+      namespace: integration-service
+      path: /validate-konflux-ci-dev-v1beta2-integrationtestscenario
+  failurePolicy: Fail
+  name: vkonfluxintegrationtestscenario.kb.io
+  rules:
+  - apiGroups:
+    - konflux-ci.dev
     apiVersions:
     - v1beta2
     operations:

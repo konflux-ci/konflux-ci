@@ -1,7 +1,7 @@
 # Build the conformance test binary. Context must be the repo root (test module
 # uses a replace directive to ../../operator), not test/go-tests/ alone.
 # Build:  podman build -f test/go-tests/Containerfile -t conformance-tests .
-FROM registry.access.redhat.com/ubi10/go-toolset@sha256:f849d31b244fa3c304a8bc4f0b2138bb4894f442006d2bcc319bd7982fc358b4 AS builder
+FROM registry.access.redhat.com/ubi10/go-toolset@sha256:11d57ab84cf82271015b7918bb9d3fd46e95128cbf62dc95e0e168d07e32f77b AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
 FROM quay.io/konflux-ci/task-runner:v5@sha256:dc396062b050229b8dd43964b7c6653146f1ad5936c98b8d8914c5422ca7186f AS tools
 
 # Runtime image — ubi10-minimal, no Go toolchain, no source code.
-FROM registry.access.redhat.com/ubi10/ubi-minimal@sha256:5d4c239582d5bb9e080ccc7f766330852edd66c3dc43dcb0f7c1d4ab39055b51
+FROM registry.access.redhat.com/ubi10/ubi-minimal@sha256:370f1ad9dd0476c032fd13e8d62804ae1d076721300eaa28146ca4c9a9fe0686
 ARG REVISION
 
 COPY --from=tools /usr/local/bin/oc /usr/local/bin/oc

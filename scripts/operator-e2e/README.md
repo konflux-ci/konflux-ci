@@ -114,6 +114,7 @@ Use **one token per flag** where possible (e.g. `-ginkgo.skip=Flaky`). Values wi
 | `KONFLUX_PROXY_WAIT_UI_ONLY` | When `true`, `BeforeSuite` waits for `ui.Ready` instead of full Konflux Ready |
 | `KONFLUX_PROXY_TEST_NAMESPACE` | Tenant namespace for proxied API paths (default: `default-tenant`) |
 | `KONFLUX_PROXY_TEST_ADDITIONAL_FQDN` | When `true`, enable CR-mutating additional-FQDN specs even if `REPO_NAME` is not `konflux-ci` |
+| `KONFLUX_PROXY_TEST_KUBEARCHIVE_CA` | When `true`, enable CR-mutating KubeArchive dedicated-CA specs (`proxy-kubearchive-ca`). Off by default; set in GHA Kind e2e (needs a live UI reconciler) |
 | `REPO_NAME` | Prow repo under test; `konflux-ci` enables additional-FQDN specs on OpenShift auth |
 
 On OpenShift CI, Dex-only specs are skipped via `-ginkgo.label-filter='!proxy-dex'`.

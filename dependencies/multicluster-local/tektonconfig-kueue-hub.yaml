@@ -1,0 +1,16 @@
+---
+# Merge-patch fragment applied onto TektonConfig/config on the hub.
+# fleet-manager: manual — spoke registration is done by the bootstrap script.
+apiVersion: operator.tekton.dev/v1alpha1
+kind: TektonConfig
+metadata:
+  name: config
+spec:
+  kueue:
+    disabled: false
+    multi-cluster-disabled: false
+    multi-cluster-role: Hub
+    fleet-manager: manual
+    config.yaml:
+      queueName: pipelines-queue
+      multiKueueOverride: true

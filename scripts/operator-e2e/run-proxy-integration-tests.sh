@@ -98,17 +98,30 @@ openshift)
 	additional_fqdn_flag="$(printf '%s' "${KONFLUX_PROXY_TEST_ADDITIONAL_FQDN:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
 	# tr keeps this Bash 3.2 / macOS-compatible (avoid ${var,,}).
 	additional_fqdn_flag="$(printf '%s' "${additional_fqdn_flag}" | tr '[:upper:]' '[:lower:]')"
-	if [[ "${REPO_NAME:-}" == "konflux-ci" || "${additional_fqdn_flag}" == "true" ]]; then
-		echo "Proxy label filter: !proxy-dex (additional-FQDN specs enabled)"
-		GINKGO_ARGS+=(-ginkgo.label-filter='!proxy-dex')
-	else
-		echo "Proxy label filter: !proxy-dex && !proxy-additional-fqdn (additional-FQDN specs disabled; set REPO_NAME=konflux-ci or KONFLUX_PROXY_TEST_ADDITIONAL_FQDN=true to enable)"
-		GINKGO_ARGS+=(-ginkgo.label-filter='!proxy-dex && !proxy-additional-fqdn')
+	# KubeArchive dedicated-CA specs need a live UI reconciler; opt-in via
+	# KONFLUX_PROXY_TEST_KUBEARCHIVE_CA=true (GHA Kind e2e).
+	kubearchive_ca_flag="$(printf '%s' "${KONFLUX_PROXY_TEST_KUBEARCHIVE_CA:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+	exclude_labels='!proxy-dex'
+	if [[ "${REPO_NAME:-}" != "konflux-ci" && "${additional_fqdn_flag}" != "true" ]]; then
+		exclude_labels+=' && !proxy-additional-fqdn'
 	fi
+	if [[ "${kubearchive_ca_flag}" != "true" ]]; then
+		exclude_labels+=' && !proxy-kubearchive-ca'
+	fi
+	echo "Proxy label filter: ${exclude_labels}"
+	GINKGO_ARGS+=(-ginkgo.label-filter="${exclude_labels}")
 	;;
 dex)
 	# additional-FQDN specs require OpenShift OAuth + apps-domain Ingress and patch the CR.
-	GINKGO_ARGS+=(-ginkgo.label-filter='!proxy-additional-fqdn')
+	# KubeArchive dedicated-CA specs need a live UI reconciler; opt-in via
+	# KONFLUX_PROXY_TEST_KUBEARCHIVE_CA=true (GHA Kind e2e).
+	kubearchive_ca_flag="$(printf '%s' "${KONFLUX_PROXY_TEST_KUBEARCHIVE_CA:-}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+	exclude_labels='!proxy-additional-fqdn'
+	if [[ "${kubearchive_ca_flag}" != "true" ]]; then
+		exclude_labels+=' && !proxy-kubearchive-ca'
+	fi
+	echo "Proxy label filter: ${exclude_labels}"
+	GINKGO_ARGS+=(-ginkgo.label-filter="${exclude_labels}")
 	;;
 esac
 go test -mod=mod . -v -timeout 15m "${GINKGO_ARGS[@]}"

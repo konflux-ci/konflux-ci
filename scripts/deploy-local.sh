@@ -62,10 +62,14 @@ set -euo pipefail
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &> /dev/null && pwd)
 REPO_ROOT=$(dirname "$SCRIPT_DIR")
 
+# shellcheck disable=SC1091 source=helpers/multicluster-common.sh
+. "${SCRIPT_DIR}/helpers/multicluster-common.sh"
+
 OPERATOR_IMAGE_REPO="${OPERATOR_IMAGE_REPO:-quay.io/konflux-ci/konflux-operator}"
 RELEASE_DOWNLOAD_BASE="${RELEASE_DOWNLOAD_BASE:-https://github.com/konflux-ci/konflux-ci/releases}"
 
 # Prefer docker then podman — same selection order as operator/Makefile CONTAINER_TOOL.
+# (Overrides the copy sourced from multicluster-common.sh; keep behavior local to this script.)
 resolve_container_tool() {
     if [ -n "${CONTAINER_TOOL:-}" ]; then
         echo "${CONTAINER_TOOL}"
@@ -229,7 +233,7 @@ esac
 # must not require a .git directory).
 OPERATOR_IMG=""
 RELEASE_SAMPLES_DIR=""
-CONTAINER_TOOL="$(resolve_container_tool)"
+CONTAINER_TOOL="$(normalize_container_tool "$(resolve_container_tool)")"
 
 case "${INSTALL_METHOD}" in
     checkout)
@@ -374,9 +378,8 @@ case "${INSTALL_METHOD}" in
         ;;
 
     build)
-        echo "Loading operator image into Kind cluster..."
         cd "${REPO_ROOT}/operator"
-        kind load docker-image "${OPERATOR_IMG}" --name "${KIND_CLUSTER}"
+        load_image_into_kind "${KIND_CLUSTER}" "${OPERATOR_IMG}" "${CONTAINER_TOOL}"
 
         echo "Installing CRDs..."
         make install
@@ -464,11 +467,21 @@ if [ "${INSTALL_METHOD}" != "none" ]; then
         exit 1
     fi
     echo "✓ Konflux is ready"
+
+    # Kind: replace operator-minted Results leaf now that konflux-issuer exists.
+    # OpenShift is a no-op inside the script (service CA).
+    echo ""
+    echo "========================================="
+    echo "Step 7b: Tekton Results TLS (konflux-issuer)"
+    echo "========================================="
+    bash "${SCRIPT_DIR}/ensure-tekton-results-tls.sh" "${REPO_ROOT}"
 else
     echo ""
     echo "========================================="
     echo "Step 7: Skipped (operator not installed)"
     echo "========================================="
+    echo "After make run + apply CR, issue Results TLS with:"
+    echo "  bash scripts/ensure-tekton-results-tls.sh"
 fi
 
 # Final status

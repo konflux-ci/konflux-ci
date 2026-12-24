@@ -128,7 +128,7 @@ func TestReconcileKubeArchiveCA(t *testing.T) {
 		FieldManager:      FieldManager,
 	})
 
-	hash, err := reconciler.reconcileKubeArchiveCA(context.Background(), tc, ui)
+	hash, err := reconciler.reconcileRouteCA(context.Background(), tc, ui, kubeArchiveRouteCA)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(hash).To(Equal(contenthash.String(string(bundle))))
 	destination := &corev1.ConfigMap{}
@@ -138,7 +138,7 @@ func TestReconcileKubeArchiveCA(t *testing.T) {
 
 	lookupErr := errors.New("source Secret API unavailable")
 	reconciler.SecretReader = kubeArchiveCAGetErrorClient{Client: c, err: lookupErr}
-	hash, err = reconciler.reconcileKubeArchiveCA(context.Background(), tc, ui)
+	hash, err = reconciler.reconcileRouteCA(context.Background(), tc, ui, kubeArchiveRouteCA)
 	g.Expect(errors.Is(err, lookupErr)).To(BeTrue(), "reconcile error: %v", err)
 	g.Expect(hash).To(BeEmpty())
 
@@ -159,7 +159,7 @@ func TestReconcileKubeArchiveCA(t *testing.T) {
 			if tt.name == "no source reference" {
 				tt.ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = nil
 			}
-			hash, err := reconciler.reconcileKubeArchiveCA(context.Background(), tc, tt.ui)
+			hash, err := reconciler.reconcileRouteCA(context.Background(), tc, tt.ui, kubeArchiveRouteCA)
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(hash).To(BeEmpty())
 		})
@@ -187,12 +187,19 @@ func TestValidateKubeArchiveCABundle(t *testing.T) {
 		{name: "trailing junk", bundle: append(append([]byte{}, ca...), []byte("not PEM\n")...)},
 		{name: "malformed certificate", bundle: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("bad DER")})},
 		{name: "malformed block before valid CA", bundle: append([]byte("-----BEGIN CERTIFICATE-----\ninvalid base64!\n-----END CERTIFICATE-----\n"), ca...)},
+		// A block can carry the CERTIFICATE prefix and still not be one a trust
+		// pool will load, so headers are rejected rather than stripped.
+		{name: "certificate block with PEM headers", bundle: pem.EncodeToMemory(&pem.Block{
+			Type:    "CERTIFICATE",
+			Headers: map[string]string{"Proc-Type": "4,ENCRYPTED"},
+			Bytes:   []byte("bad DER"),
+		})},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := validateKubeArchiveCABundle(tt.bundle)
+			err := validateCABundle(tt.bundle)
 			if (err == nil) != tt.valid {
-				t.Errorf("validateKubeArchiveCABundle() error = %v, want valid %t", err, tt.valid)
+				t.Errorf("validateCABundle() error = %v, want valid %t", err, tt.valid)
 			}
 		})
 	}
@@ -225,7 +232,7 @@ func TestKubeArchiveCADeploymentCustomization(t *testing.T) {
 			g := NewWithT(t)
 			deployment := getUIDeployment(t, tt.deploymentName)
 			ui := &konfluxv1alpha1.KonfluxUI{}
-			g.Expect(applyUIDeploymentCustomizations(deployment, ui, nil, "", "", tt.hash, testEndpoint, nil)).To(Succeed())
+			g.Expect(applyUIDeploymentCustomizations(deployment, ui, uiApplyConfig{kubeArchiveCAHash: tt.hash, endpoint: testEndpoint})).To(Succeed())
 			if tt.deploymentName == proxyDeploymentName {
 				expectProxyKubeArchiveCA(g, deployment, tt.hash)
 			} else {
@@ -278,7 +285,7 @@ func TestMapKubeArchiveCAConfigMapToUI(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			g := NewWithT(t)
-			got := reconciler.mapKubeArchiveCAConfigMapToUI(context.Background(), tt.object)
+			got := reconciler.mapCAConfigMapToUI(kubeArchiveRouteCA)(context.Background(), tt.object)
 			if tt.wantRequest {
 				g.Expect(got).To(Equal([]ctrl.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}))
 			} else {
@@ -319,7 +326,7 @@ func TestMapKubeArchiveCASecretToUI(t *testing.T) {
 				builder = builder.WithObjects(ui)
 			}
 			reconciler := &KonfluxUIReconciler{Client: builder.Build()}
-			got := reconciler.mapKubeArchiveCASecretToUI(context.Background(), tt.object)
+			got := reconciler.mapCASecretToUI(kubeArchiveRouteCA)(context.Background(), tt.object)
 			if tt.wantRequest {
 				g.Expect(got).To(Equal([]ctrl.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}))
 			} else {

@@ -33,7 +33,7 @@ spec:
         optional: true
   steps:
     - name: notify-failure
-      image: quay.io/konflux-ci/release-service-utils:latest@sha256:09c15d85e0f3d1aeb1b22c7151404db1bc1869c0b5f1a2ee069b3f87b462dfd1
+      image: quay.io/konflux-ci/release-service-utils:latest@sha256:86bc33dbbd950e8752f5fb83ebc80369c69fe69c758008399123c3e91058c47c
       volumeMounts:
         - name: slack-token
           mountPath: "/etc/secrets"

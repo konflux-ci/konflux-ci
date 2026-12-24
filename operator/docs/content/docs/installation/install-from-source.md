@@ -1,7 +1,7 @@
 ---
 title: "Building and Installing from Source"
 linkTitle: "Building and Installing from Source"
-weight: 3
+weight: 4
 description: "Building and running the Konflux Operator from source for development or custom deployments."
 ---
 

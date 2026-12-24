@@ -8,10 +8,14 @@ on:
   repository_dispatch:
     types: [e2e]
 
+permissions: {}
+
 jobs:
   # Gate: fork PRs (inline, before checkout) and companion skip labels (script; opt out: force-run-e2e).
   check-prerequisites:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       run_e2e: ${{ steps.e2e-gate.outputs.run_e2e }}
     steps:
@@ -69,24 +73,29 @@ jobs:
     steps:
       - name: Set checkout ref
         id: set-ref
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          case "${{ github.event_name }}" in
-            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' $GITHUB_EVENT_PATH) ;;
-            merge_group)        ref=$(jq -r '.merge_group.head_sha' $GITHUB_EVENT_PATH) ;;
-            *)                  ref=$(jq -r '.pull_request.head.sha' $GITHUB_EVENT_PATH) ;;
+          case "${EVENT_NAME}" in
+            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)        ref=$(jq -r '.merge_group.head_sha' "$GITHUB_EVENT_PATH") ;;
+            *)                  ref=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH") ;;
           esac
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-          echo "Trigger: ${{ github.event_name }} → checkout ref: $ref"
-          echo "e2e-diag event=${{ github.event_name }} run_id=${{ github.run_id }} ref=$ref"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Trigger: ${EVENT_NAME} → checkout ref: ${ref}"
+          echo "e2e-diag event=${EVENT_NAME} run_id=${RUN_ID} ref=${ref}"
       - name: Create check run (comment-triggered)
         if: github.event_name == 'repository_dispatch'
         id: create-check
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9
+        env:
+          HEAD_SHA: ${{ steps.set-ref.outputs.ref }}
         with:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const head_sha = '${{ steps.set-ref.outputs.ref }}';
+            const head_sha = process.env.HEAD_SHA;
             const names = ['Run Operator E2E Tests (AMD64)', 'Run Operator E2E Tests (ARM64)'];
 
             const logCheck = (label, c) => {
@@ -258,10 +267,6 @@ jobs:
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
             job_name: "Run Operator E2E Tests (AMD64)"
-            github_app_id: APP_ID_AMD64
-            github_private_key: APP_PRIVATE_KEY_AMD64
-            webhook_secret: APP_WEBHOOK_SECRET_AMD64
-            smee_channel: SMEE_CHANNEL_AMD64
           - arch: arm64
             runner: ubuntu-26.04-arm
             kind_binary: kind-linux-arm64
@@ -271,14 +276,16 @@ jobs:
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
             job_name: "Run Operator E2E Tests (ARM64)"
-            github_app_id: APP_ID_ARM64
-            github_private_key: APP_PRIVATE_KEY_ARM64
-            webhook_secret: APP_WEBHOOK_SECRET_ARM64
-            smee_channel: SMEE_CHANNEL_ARM64
     steps:
       - name: Log job identity
+        env:
+          JOB_ID: ${{ github.job }}
+          JOB_NAME: ${{ matrix.job_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          echo "e2e-diag github.job=${{ github.job }} matrix.job_name=${{ matrix.job_name }} event=${{ github.event_name }} run_id=${{ github.run_id }} arch=${{ matrix.arch }}"
+          echo "e2e-diag github.job=${JOB_ID} matrix.job_name=${JOB_NAME} event=${EVENT_NAME} run_id=${RUN_ID} arch=${ARCH}"
       - name: Skip test - no operator changes
         run: |
           echo "No operator-related changes detected. Skipping tests."
@@ -289,6 +296,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     needs: [check-prerequisites, check-changes]
     if: needs.check-prerequisites.outputs.run_e2e == 'true' && needs.check-changes.outputs.operator == 'true'
+    permissions:
+      contents: read
     # Cancel superseded test jobs per PR/arch to reduce shared smee contention (#6551).
     # Job-level (not workflow-level) so report-operator-e2e-status can finalize /allow
     # Checks API runs when a superseded run's test job is cancelled.
@@ -316,10 +325,6 @@ jobs:
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
             job_name: "Run Operator E2E Tests (AMD64)"
-            github_app_id: APP_ID_AMD64
-            github_private_key: APP_PRIVATE_KEY_AMD64
-            webhook_secret: APP_WEBHOOK_SECRET_AMD64
-            smee_channel: SMEE_CHANNEL_AMD64
           - arch: arm64
             runner: ubuntu-26.04-arm
             kind_binary: kind-linux-arm64
@@ -329,15 +334,11 @@ jobs:
             test_scope: "integration+e2e"
             konflux_cr: "operator/config/samples/konflux-e2e.yaml"
             job_name: "Run Operator E2E Tests (ARM64)"
-            github_app_id: APP_ID_ARM64
-            github_private_key: APP_PRIVATE_KEY_ARM64
-            webhook_secret: APP_WEBHOOK_SECRET_ARM64
-            smee_channel: SMEE_CHANNEL_ARM64
     env:
       # renovate: datasource=github-releases depName=kubernetes-sigs/kind
       KIND_VERSION: "0.33.0"
       # renovate: datasource=github-releases depName=kubernetes/kubernetes
-      KUBECTL_VERSION: "1.37.4"
+      KUBECTL_VERSION: "1.38.0"
       OPERATOR_IMAGE: example.com/konflux-operator:v0.0.1${{ matrix.image_suffix }}
       KIND_CLUSTER: konflux-operator-test-e2e${{ matrix.cluster_suffix }}
     defaults:
@@ -347,15 +348,21 @@ jobs:
       - name: Set checkout ref
         id: set-ref
         working-directory: ${{ github.workspace }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          JOB_ID: ${{ github.job }}
+          JOB_NAME: ${{ matrix.job_name }}
+          RUN_ID: ${{ github.run_id }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          case "${{ github.event_name }}" in
-            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' $GITHUB_EVENT_PATH) ;;
-            merge_group)        ref=$(jq -r '.merge_group.head_sha' $GITHUB_EVENT_PATH) ;;
-            *)                  ref=$(jq -r '.pull_request.head.sha' $GITHUB_EVENT_PATH) ;;
+          case "${EVENT_NAME}" in
+            repository_dispatch) ref=$(jq -r '.client_payload.head_sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)        ref=$(jq -r '.merge_group.head_sha' "$GITHUB_EVENT_PATH") ;;
+            *)                  ref=$(jq -r '.pull_request.head.sha' "$GITHUB_EVENT_PATH") ;;
           esac
-          echo "ref=$ref" >> $GITHUB_OUTPUT
-          echo "Trigger: ${{ github.event_name }} → checkout ref: $ref"
-          echo "e2e-diag github.job=${{ github.job }} matrix.job_name=${{ matrix.job_name }} event=${{ github.event_name }} run_id=${{ github.run_id }} arch=${{ matrix.arch }} ref=$ref"
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Trigger: ${EVENT_NAME} → checkout ref: ${ref}"
+          echo "e2e-diag github.job=${JOB_ID} matrix.job_name=${JOB_NAME} event=${EVENT_NAME} run_id=${RUN_ID} arch=${ARCH} ref=${ref}"
       - name: Free Disk Space (Ubuntu)
         uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6  # v2.0.0
         with:
@@ -379,14 +386,18 @@ jobs:
           cache-dependency-path: operator/go.sum
 
       - name: Install kind (${{ matrix.arch }})
+        env:
+          KIND_BINARY: ${{ matrix.kind_binary }}
         run: |
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/${{ matrix.kind_binary }}
+          curl -Lo ./kind "https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/${KIND_BINARY}"
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
 
       - name: Install kubectl (${{ matrix.arch }})
+        env:
+          KUBECTL_ARCH: ${{ matrix.kubectl_arch }}
         run: |
-          curl -LO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${{ matrix.kubectl_arch }}/kubectl"
+          curl -LO "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${KUBECTL_ARCH}/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
 
@@ -407,16 +418,16 @@ jobs:
           KONFLUX_CR: ${{ matrix.konflux_cr }}
 
           # GitHub App secrets (secret names in matrix; one set per row to avoid shared rate limits)
-          GITHUB_PRIVATE_KEY: ${{ secrets[matrix.github_private_key] }}
-          GITHUB_APP_ID: ${{ secrets[matrix.github_app_id] }}
-          WEBHOOK_SECRET: ${{ secrets[matrix.webhook_secret] }}
+          GITHUB_PRIVATE_KEY: ${{ (matrix.arch == 'amd64' && secrets.APP_PRIVATE_KEY_AMD64) || (matrix.arch == 'arm64' && secrets.APP_PRIVATE_KEY_ARM64) || '' }}
+          GITHUB_APP_ID: ${{ (matrix.arch == 'amd64' && secrets.APP_ID_AMD64) || (matrix.arch == 'arm64' && secrets.APP_ID_ARM64) || '' }}
+          WEBHOOK_SECRET: ${{ (matrix.arch == 'amd64' && secrets.APP_WEBHOOK_SECRET_AMD64) || (matrix.arch == 'arm64' && secrets.APP_WEBHOOK_SECRET_ARM64) || '' }}
 
           # Quay secrets for image-controller (required by konflux-e2e.yaml CR)
           QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
           QUAY_ORGANIZATION: ${{ secrets.QUAY_ORG }}
 
           # Smee webhook forwarding for E2E tests only (one channel per matrix row)
-          SMEE_CHANNEL: ${{ matrix.test_scope == 'integration+e2e' && secrets[matrix.smee_channel] || '' }}
+          SMEE_CHANNEL: ${{ matrix.test_scope == 'integration+e2e' && ((matrix.arch == 'amd64' && secrets.SMEE_CHANNEL_AMD64) || (matrix.arch == 'arm64' && secrets.SMEE_CHANNEL_ARM64)) || '' }}
 
           SKIP_PROMETHEUS_OPERATOR_CRDS: "false"
         run: ./scripts/deploy-local.sh
@@ -455,10 +466,13 @@ jobs:
           MY_GITHUB_ORG: ${{ secrets.GH_ORG }}
           E2E_APPLICATIONS_NAMESPACE: default-tenant
           E2E_DEPLOY_TEST_RESOURCES: "true"
+          # Needs a live UI reconciler (GHA keeps the operator up; Tekton Kind does not).
+          KONFLUX_PROXY_TEST_KUBEARCHIVE_CA: "true"
+          ARCH: ${{ matrix.arch }}
         run: |
           ./test/e2e/run-e2e.sh \
             -ginkgo.github-output \
-            -ginkgo.junit-report=${{ github.workspace }}/junit-conformance-${{ matrix.arch }}.xml
+            -ginkgo.junit-report="${GITHUB_WORKSPACE}/junit-conformance-${ARCH}.xml"
 
       - name: Generate error logs
         if: ${{ !cancelled() }}
@@ -471,9 +485,11 @@ jobs:
       - name: Collect JUnit report
         if: ${{ !cancelled() }}
         working-directory: ${{ github.workspace }}
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p logs/junit
-          cp junit-conformance-${{ matrix.arch }}.xml logs/junit/ 2>/dev/null || true
+          cp "junit-conformance-${ARCH}.xml" logs/junit/ 2>/dev/null || true
 
       - name: Archive logs
         if: ${{ !cancelled() }}
