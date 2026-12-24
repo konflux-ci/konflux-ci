@@ -93,7 +93,11 @@ help: ## Display this help.
 
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	# Limit CRD/RBAC scan to API + controllers. pkg/tenantsync has minimal Kueue
+	# LocalQueue types (runtime.Object) that would otherwise emit a junk empty CRD.
+	$(CONTROLLER_GEN) rbac:roleName=manager-role crd webhook \
+		paths="./api/..." paths="./internal/..." paths="./cmd/..." \
+		output:crd:artifacts:config=config/crd/bases
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.

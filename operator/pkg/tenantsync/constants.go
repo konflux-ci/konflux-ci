@@ -1,0 +1,52 @@
+/*
+Copyright 2025 Konflux CI.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package tenantsync
+
+// Annotation keys and defaults for MultiKueue tenant sync (#10709).
+//
+// Ownership markers vs authorization: these annotations record which hub
+// created a spoke Namespace/LocalQueue. Sync uses them to decide mutate/GC,
+// but they are ordinary editable metadata — not proof against a hostile
+// spoke principal. Anyone who can patch annotations on a spoke object can
+// forge managed-by/source-hub (and a nonempty source UID) and, once the hub
+// object is absent, bait orphan GC into deleting that object. Spoke RBAC
+// must not grant tenants annotation edit on managed Namespaces/LocalQueues;
+// the sync ServiceAccount should be the writer (see Kind tenant-sync-sa).
+
+const (
+	// AnnotationManagedBy marks spoke objects created by this sync.
+	AnnotationManagedBy = "multikueue.konflux-ci.dev/managed-by"
+	// AnnotationSourceHub identifies the hub that owns a managed spoke copy
+	// (hub kube-system Namespace UID by default).
+	AnnotationSourceHub = "multikueue.konflux-ci.dev/source-hub"
+	// AnnotationSourceNamespaceUID is the hub Namespace UID for a managed spoke Namespace.
+	AnnotationSourceNamespaceUID = "multikueue.konflux-ci.dev/source-namespace-uid"
+	// AnnotationSourceLocalQueueUID is the hub LocalQueue UID for a managed spoke LocalQueue.
+	AnnotationSourceLocalQueueUID = "multikueue.konflux-ci.dev/source-localqueue-uid"
+
+	// ManagedByValue is written to AnnotationManagedBy.
+	ManagedByValue = "tenant-sync"
+
+	// DefaultTenantSelector matches Konflux tenant namespaces (includes default-tenant).
+	DefaultTenantSelector = "konflux-ci.dev/type=tenant"
+
+	// DefaultSpokeClusterQueue is the ClusterQueue name Kind spokes already install.
+	DefaultSpokeClusterQueue = "cluster-pipeline-queue"
+
+	// KubeSystemNamespace is used to derive the default hub identity.
+	KubeSystemNamespace = "kube-system"
+)

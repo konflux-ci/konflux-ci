@@ -18,6 +18,7 @@ package konflux
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -45,6 +46,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/info"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/integrationservice"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/internalregistry"
+	"github.com/konflux-ci/konflux-ci/operator/internal/controller/multikueuetenantsync"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/namespacelister"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/rbac"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/releaseservice"
@@ -68,21 +70,22 @@ var (
 	// Sub-CR GVKs shared by cleanup and cluster-scoped allow-list tables.
 	// All component sub-CRs are conditional: each is created only when its
 	// corresponding enabled field is true (or defaults to true).
-	applicationAPIGVK     = konfluxv1alpha1.GroupVersion.WithKind("KonfluxApplicationAPI")
-	buildServiceGVK       = konfluxv1alpha1.GroupVersion.WithKind("KonfluxBuildService")
-	integrationServiceGVK = konfluxv1alpha1.GroupVersion.WithKind("KonfluxIntegrationService")
-	releaseServiceGVK     = konfluxv1alpha1.GroupVersion.WithKind("KonfluxReleaseService")
-	uiGVK                 = konfluxv1alpha1.GroupVersion.WithKind("KonfluxUI")
-	rbacGVK               = konfluxv1alpha1.GroupVersion.WithKind("KonfluxRBAC")
-	infoGVK               = konfluxv1alpha1.GroupVersion.WithKind("KonfluxInfo")
-	namespaceListerGVK    = konfluxv1alpha1.GroupVersion.WithKind("KonfluxNamespaceLister")
-	enterpriseContractGVK = konfluxv1alpha1.GroupVersion.WithKind("KonfluxEnterpriseContract")
-	certManagerGVK        = konfluxv1alpha1.GroupVersion.WithKind("KonfluxCertManager")
-	cliGVK                = konfluxv1alpha1.GroupVersion.WithKind("KonfluxCLI")
-	imageControllerGVK    = konfluxv1alpha1.GroupVersion.WithKind("KonfluxImageController")
-	internalRegistryGVK   = konfluxv1alpha1.GroupVersion.WithKind("KonfluxInternalRegistry")
-	defaultTenantGVK      = konfluxv1alpha1.GroupVersion.WithKind("KonfluxDefaultTenant")
-	segmentBridgeGVK      = konfluxv1alpha1.GroupVersion.WithKind("KonfluxSegmentBridge")
+	applicationAPIGVK       = konfluxv1alpha1.GroupVersion.WithKind("KonfluxApplicationAPI")
+	buildServiceGVK         = konfluxv1alpha1.GroupVersion.WithKind("KonfluxBuildService")
+	integrationServiceGVK   = konfluxv1alpha1.GroupVersion.WithKind("KonfluxIntegrationService")
+	releaseServiceGVK       = konfluxv1alpha1.GroupVersion.WithKind("KonfluxReleaseService")
+	uiGVK                   = konfluxv1alpha1.GroupVersion.WithKind("KonfluxUI")
+	rbacGVK                 = konfluxv1alpha1.GroupVersion.WithKind("KonfluxRBAC")
+	infoGVK                 = konfluxv1alpha1.GroupVersion.WithKind("KonfluxInfo")
+	namespaceListerGVK      = konfluxv1alpha1.GroupVersion.WithKind("KonfluxNamespaceLister")
+	enterpriseContractGVK   = konfluxv1alpha1.GroupVersion.WithKind("KonfluxEnterpriseContract")
+	certManagerGVK          = konfluxv1alpha1.GroupVersion.WithKind("KonfluxCertManager")
+	cliGVK                  = konfluxv1alpha1.GroupVersion.WithKind("KonfluxCLI")
+	imageControllerGVK      = konfluxv1alpha1.GroupVersion.WithKind("KonfluxImageController")
+	internalRegistryGVK     = konfluxv1alpha1.GroupVersion.WithKind("KonfluxInternalRegistry")
+	defaultTenantGVK        = konfluxv1alpha1.GroupVersion.WithKind("KonfluxDefaultTenant")
+	segmentBridgeGVK        = konfluxv1alpha1.GroupVersion.WithKind("KonfluxSegmentBridge")
+	multiKueueTenantSyncGVK = konfluxv1alpha1.GroupVersion.WithKind("KonfluxMultiKueueTenantSync")
 )
 
 // konfluxCleanupGVKs defines which sub-CR types should be cleaned up when they are
@@ -104,6 +107,7 @@ var konfluxCleanupGVKs = []schema.GroupVersionKind{
 	internalRegistryGVK,
 	defaultTenantGVK,
 	segmentBridgeGVK,
+	multiKueueTenantSyncGVK,
 }
 
 // konfluxClusterScopedAllowList restricts which cluster-scoped sub-CRs can be deleted
@@ -154,6 +158,9 @@ var konfluxClusterScopedAllowList = tracking.ClusterScopedAllowList{
 	segmentBridgeGVK: sets.New(
 		"konflux-segment-bridge",
 	),
+	multiKueueTenantSyncGVK: sets.New(
+		"konflux-multikueue-tenant-sync",
+	),
 }
 
 // KonfluxReconciler reconciles a Konflux object
@@ -202,6 +209,9 @@ type KonfluxReconciler struct {
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxsegmentbridges/finalizers,verbs=update
+// +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxmultikueuetenantsyncs,verbs=get;list;watch;create;patch;delete
+// +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxmultikueuetenantsyncs/status,verbs=get;patch;update
+// +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxmultikueuetenantsyncs/finalizers,verbs=update
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxclis,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxclis/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxclis/finalizers,verbs=update
@@ -337,6 +347,13 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if konflux.Spec.IsTelemetryEnabled() {
 		if err := r.applyKonfluxSegmentBridge(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxSegmentBridge")
+		}
+	}
+
+	// Apply the KonfluxMultiKueueTenantSync CR (only if enabled, defaults to false)
+	if konflux.Spec.IsMultiKueueTenantSyncEnabled() {
+		if err := r.applyKonfluxMultiKueueTenantSync(ctx, tc, konflux); err != nil {
+			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxMultiKueueTenantSync")
 		}
 	}
 
@@ -519,6 +536,16 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		subCRStatuses = append(subCRStatuses, condition.CopySubCRStatus(konflux, segmentBridgeCR, "segment-bridge"))
 		activeConditionPrefixes["segment-bridge"] = true
+	}
+
+	// Get and copy status from the KonfluxMultiKueueTenantSync CR (if enabled)
+	if konflux.Spec.IsMultiKueueTenantSyncEnabled() {
+		tenantSyncCR := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
+		if err := r.Get(ctx, client.ObjectKey{Name: multikueuetenantsync.CRName}, tenantSyncCR); err != nil {
+			return errHandler.HandleWithReason(ctx, err, condition.ReasonSubCRStatusFailed, "get KonfluxMultiKueueTenantSync status")
+		}
+		subCRStatuses = append(subCRStatuses, condition.CopySubCRStatus(konflux, tenantSyncCR, "multikueue-tenant-sync"))
+		activeConditionPrefixes["multikueue-tenant-sync"] = true
 	}
 
 	// Remove stale prefixed conditions from disabled components.
@@ -947,6 +974,33 @@ func (r *KonfluxReconciler) applyKonfluxSegmentBridge(ctx context.Context, tc *t
 	return tc.ApplyOwned(ctx, segmentBridgeCR)
 }
 
+// applyKonfluxMultiKueueTenantSync creates or updates the KonfluxMultiKueueTenantSync CR.
+func (r *KonfluxReconciler) applyKonfluxMultiKueueTenantSync(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
+	log := logf.FromContext(ctx)
+
+	cfg := owner.Spec.MultiKueueTenantSync
+	if cfg == nil || cfg.Spec == nil || len(cfg.Spec.SpokeKubeconfigSecretRefs) == 0 {
+		// Parent CEL should reject this at admit time; keep a defensive check so a
+		// bypassed/outdated CRD cannot apply an empty child Spec and stall reconcile.
+		return fmt.Errorf("multiKueueTenantSync.spec.spokeKubeconfigSecretRefs must contain at least one entry when enabled")
+	}
+	spec := *cfg.Spec
+
+	cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: konfluxv1alpha1.GroupVersion.String(),
+			Kind:       "KonfluxMultiKueueTenantSync",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: multikueuetenantsync.CRName,
+		},
+		Spec: spec,
+	}
+
+	log.Info("Applying KonfluxMultiKueueTenantSync CR", "name", cr.Name)
+	return tc.ApplyOwned(ctx, cr)
+}
+
 // applyKonfluxCLI creates or updates the KonfluxCLI CR.
 func (r *KonfluxReconciler) applyKonfluxCLI(ctx context.Context, tc *tracking.Client) error {
 	log := logf.FromContext(ctx)
@@ -999,6 +1053,7 @@ func (r *KonfluxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Watch KonfluxDefaultTenant for any changes to copy conditions to Konflux CR
 		Owns(&konfluxv1alpha1.KonfluxDefaultTenant{}).
 		Owns(&konfluxv1alpha1.KonfluxSegmentBridge{}).
+		Owns(&konfluxv1alpha1.KonfluxMultiKueueTenantSync{}).
 		Owns(&konfluxv1alpha1.KonfluxCLI{}).
 		Complete(r)
 }

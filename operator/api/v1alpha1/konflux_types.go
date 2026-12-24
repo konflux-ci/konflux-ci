@@ -118,6 +118,16 @@ type KonfluxSpec struct {
 	// +optional
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
 
+	// MultiKueueTenantSync configures hub→spoke tenant Namespace and LocalQueue sync
+	// for MultiKueue. When enabled, the operator deploys a CronJob that
+	// mounts spoke kubeconfig Secrets referenced in the spec.
+	// The runtime configuration is copied to the KonfluxMultiKueueTenantSync CR.
+	// Independently toggleable; intended for hub/standard installs.
+	// Disabling deletes the owned tenant-sync Namespace (and any Secrets in it);
+	// same pattern as other optional components — see issue #10785.
+	// +optional
+	MultiKueueTenantSync *MultiKueueTenantSyncConfig `json:"multiKueueTenantSync,omitempty"`
+
 	// RBAC configures the RBAC component.
 	// Deployed in both standard and spoke installation types.
 	// +optional
@@ -285,6 +295,22 @@ type TelemetryConfig struct {
 	Spec *KonfluxSegmentBridgeSpec `json:"spec,omitempty"`
 }
 
+// MultiKueueTenantSyncConfig defines the user-facing MultiKueue tenant sync configuration.
+// The Enabled field controls whether the component is deployed.
+// The Spec field is the runtime configuration passed to the KonfluxMultiKueueTenantSync CR.
+// +kubebuilder:validation:XValidation:rule="!has(self.enabled) || !self.enabled || (has(self.spec) && has(self.spec.spokeKubeconfigSecretRefs) && size(self.spec.spokeKubeconfigSecretRefs) > 0)",message="spec.spokeKubeconfigSecretRefs must contain at least one entry when multiKueueTenantSync is enabled"
+type MultiKueueTenantSyncConfig struct {
+	// Enabled controls whether the tenant-sync CronJob is deployed.
+	// Defaults to false if not specified.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// Spec configures the MultiKueue tenant sync component.
+	// Required (with at least one spokeKubeconfigSecretRefs entry) when enabled is true.
+	// +optional
+	Spec *KonfluxMultiKueueTenantSyncSpec `json:"spec,omitempty"`
+}
+
 // KonfluxInfoConfig defines the configuration for the info component.
 // Info is deployed in both standard and spoke installation types.
 // The Spec field is the runtime configuration passed to the component.
@@ -432,6 +458,12 @@ func (k *KonfluxSpec) IsDefaultTenantEnabled() bool {
 // Defaults to false if not specified. Independently toggleable regardless of installation type.
 func (k *KonfluxSpec) IsTelemetryEnabled() bool {
 	return k.Telemetry != nil && k.Telemetry.Enabled != nil && *k.Telemetry.Enabled
+}
+
+// IsMultiKueueTenantSyncEnabled returns true if MultiKueue tenant sync is enabled.
+// Defaults to false if not specified. Independently toggleable regardless of installation type.
+func (k *KonfluxSpec) IsMultiKueueTenantSyncEnabled() bool {
+	return k.MultiKueueTenantSync != nil && k.MultiKueueTenantSync.Enabled != nil && *k.MultiKueueTenantSync.Enabled
 }
 
 // IsApplicationAPIEnabled returns true if application-api should be deployed.
