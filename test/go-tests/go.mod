@@ -47,7 +47,7 @@ require (
 	github.com/h2non/gock v1.2.0
 	github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78
 	github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793
-	github.com/konflux-ci/image-controller v0.0.0-20261209161633-ddd0b0930c37
+	github.com/konflux-ci/image-controller v0.0.0-20261221162818-da84fea10b90
 	github.com/konflux-ci/integration-service v0.0.0-20261220041214-c95a321911cd
 	github.com/konflux-ci/konflux-ci/operator v0.0.0
 	github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825
