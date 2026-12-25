@@ -9,30 +9,30 @@ replace (
 	github.com/docker/distribution/reference => github.com/distribution/reference v0.6.0
 	github.com/docker/docker => github.com/docker/docker v28.5.2+incompatible
 	github.com/konflux-ci/konflux-ci/operator => ../../operator
-	k8s.io/api => k8s.io/api v0.37.4
-	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.37.4
-	k8s.io/apimachinery => k8s.io/apimachinery v0.37.4
-	k8s.io/apiserver => k8s.io/apiserver v0.37.4
-	k8s.io/cli-runtime => k8s.io/cli-runtime v0.37.4
-	k8s.io/client-go => k8s.io/client-go v0.37.4
-	k8s.io/cloud-provider => k8s.io/cloud-provider v0.37.4
-	k8s.io/cluster-bootstrap => k8s.io/cluster-bootstrap v0.37.4
-	k8s.io/code-generator => k8s.io/code-generator v0.37.4
-	k8s.io/component-base => k8s.io/component-base v0.37.4
-	k8s.io/component-helpers => k8s.io/component-helpers v0.37.4
-	k8s.io/controller-manager => k8s.io/controller-manager v0.37.4
-	k8s.io/cri-api => k8s.io/cri-api v0.37.4
-	k8s.io/csi-translation-lib => k8s.io/csi-translation-lib v0.37.4
-	k8s.io/kube-aggregator => k8s.io/kube-aggregator v0.37.4
-	k8s.io/kube-controller-manager => k8s.io/kube-controller-manager v0.37.4
-	k8s.io/kube-proxy => k8s.io/kube-proxy v0.37.4
-	k8s.io/kube-scheduler => k8s.io/kube-scheduler v0.37.4
-	k8s.io/kubectl => k8s.io/kubectl v0.37.4
-	k8s.io/kubelet => k8s.io/kubelet v0.37.4
-	k8s.io/metrics => k8s.io/metrics v0.37.4
-	k8s.io/mount-utils => k8s.io/mount-utils v0.37.4
-	k8s.io/pod-security-admission => k8s.io/pod-security-admission v0.37.4
-	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.37.4
+	k8s.io/api => k8s.io/api v0.38.0
+	k8s.io/apiextensions-apiserver => k8s.io/apiextensions-apiserver v0.38.0
+	k8s.io/apimachinery => k8s.io/apimachinery v0.38.0
+	k8s.io/apiserver => k8s.io/apiserver v0.38.0
+	k8s.io/cli-runtime => k8s.io/cli-runtime v0.38.0
+	k8s.io/client-go => k8s.io/client-go v0.38.0
+	k8s.io/cloud-provider => k8s.io/cloud-provider v0.38.0
+	k8s.io/cluster-bootstrap => k8s.io/cluster-bootstrap v0.38.0
+	k8s.io/code-generator => k8s.io/code-generator v0.38.0
+	k8s.io/component-base => k8s.io/component-base v0.38.0
+	k8s.io/component-helpers => k8s.io/component-helpers v0.38.0
+	k8s.io/controller-manager => k8s.io/controller-manager v0.38.0
+	k8s.io/cri-api => k8s.io/cri-api v0.38.0
+	k8s.io/csi-translation-lib => k8s.io/csi-translation-lib v0.38.0
+	k8s.io/kube-aggregator => k8s.io/kube-aggregator v0.38.0
+	k8s.io/kube-controller-manager => k8s.io/kube-controller-manager v0.38.0
+	k8s.io/kube-proxy => k8s.io/kube-proxy v0.38.0
+	k8s.io/kube-scheduler => k8s.io/kube-scheduler v0.38.0
+	k8s.io/kubectl => k8s.io/kubectl v0.38.0
+	k8s.io/kubelet => k8s.io/kubelet v0.38.0
+	k8s.io/metrics => k8s.io/metrics v0.38.0
+	k8s.io/mount-utils => k8s.io/mount-utils v0.38.0
+	k8s.io/pod-security-admission => k8s.io/pod-security-admission v0.38.0
+	k8s.io/sample-apiserver => k8s.io/sample-apiserver v0.38.0
 	sigs.k8s.io/controller-runtime => sigs.k8s.io/controller-runtime v0.25.3
 	vbom.ml/util => github.com/fvbommel/util v0.0.3
 )
@@ -63,8 +63,8 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/tektoncd/pipeline v1.19.0
 	golang.org/x/oauth2 v0.38.0
-	k8s.io/api v0.37.4
-	k8s.io/apimachinery v0.37.4
+	k8s.io/api v0.38.0
+	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v11.0.0+incompatible
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
@@ -96,7 +96,6 @@ require (
 	github.com/davidmz/go-pageant v1.1.0 // indirect
 	github.com/docker/cli v29.10.2+incompatible // indirect
 	github.com/docker/docker-credential-helpers v0.9.8 // indirect
-	github.com/emicklei/go-restful/v3 v3.14.0 // indirect
 	github.com/emirpasic/gods v1.18.1 // indirect
 	github.com/evanphx/json-patch/v5 v5.9.11 // indirect
 	github.com/fatih/color v1.19.0 // indirect
@@ -217,13 +216,15 @@ require (
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
-	k8s.io/apiextensions-apiserver v0.37.4 // indirect
+	k8s.io/apiextensions-api v0.38.0 // indirect
+	k8s.io/apiextensions-apiserver v0.38.0 // indirect
 	k8s.io/klog v1.0.0 // indirect
-	k8s.io/kube-openapi v0.0.0-20260821135717-be32def86098 // indirect
-	k8s.io/streaming v0.37.4 // indirect
+	k8s.io/kube-openapi v0.0.0-20261014044854-ca3452a79603 // indirect
+	k8s.io/streaming v0.38.0 // indirect
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5 // indirect
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
+	sigs.k8s.io/structured-merge-diff/v7 v7.0.1 // indirect
 )
 
 replace github.com/expr-lang/expr => github.com/expr-lang/expr v1.18.2
