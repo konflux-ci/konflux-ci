@@ -309,6 +309,20 @@
       "datasourceTemplate": "docker"
     },
     {
+      "description": "Track testrepo commit SHAs in e2e constants",
+      "customType": "regex",
+      "matchStringsStrategy": "combination",
+      "managerFilePatterns": [
+        "/test/go-tests/pkg/constants/constants\\.go$/"
+      ],
+      "matchStrings": [
+        "// renovate: datasource=git-refs depName=(?<packageName>https://github\\.com/[^\\s]+)",
+        "DefaultIntegrationS\\w*RepoRevision\\s+string\\s*=\\s*\"(?<currentDigest>[a-f0-9]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "currentValueTemplate": "main"
+    },
+    {
       "description": "Track kube-linter version in shell scripts",
       "customType": "regex",
       "matchStringsStrategy": "combination",
