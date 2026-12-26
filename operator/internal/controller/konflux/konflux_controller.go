@@ -225,13 +225,19 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	// Update health metric on every exit path based on the final Ready condition.
-	defer func() { operatormetrics.SetKonfluxUp(konflux.IsReady()) }()
+	// Create error handler for consistent error reporting.
+	// Declared before the deferred metric update so the defer can skip
+	// updating konflux_up if Handle failed to persist the status update.
+	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), konflux, crKind)
+
+	// Update health metric on every exit path based on the persisted Ready condition.
+	defer func() {
+		if !errHandler.StatusUpdateFailed() {
+			operatormetrics.SetKonfluxUp(konflux.IsReady())
+		}
+	}()
 
 	log.Info("Reconciling Konflux", "name", konflux.Name)
-
-	// Create error handler for consistent error reporting
-	errHandler := condition.NewReconcileErrorHandler(log, r.Status(), konflux, crKind)
 
 	// Initialize tracking client for declarative resource management
 	tc := tracking.NewClientWithOwnership(r.Client, tracking.OwnershipConfig{

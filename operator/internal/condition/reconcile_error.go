@@ -31,10 +31,11 @@ import (
 // It provides a consistent way to set failed conditions, update status,
 // and log errors with proper context.
 type ReconcileErrorHandler struct {
-	log          logr.Logger
-	statusClient client.StatusWriter
-	cr           konfluxv1alpha1.ConditionAccessor
-	crKind       string
+	log                logr.Logger
+	statusClient       client.StatusWriter
+	cr                 konfluxv1alpha1.ConditionAccessor
+	crKind             string
+	statusUpdateFailed bool
 }
 
 // NewReconcileErrorHandler creates a new ReconcileErrorHandler for a specific CR.
@@ -62,6 +63,7 @@ func (h *ReconcileErrorHandler) Handle(
 	reason string,
 	operation string,
 ) (ctrl.Result, error) {
+	h.statusUpdateFailed = false
 	h.log.Error(err, fmt.Sprintf("Failed to %s", operation))
 
 	// Set the failed condition with a descriptive message
@@ -69,10 +71,16 @@ func (h *ReconcileErrorHandler) Handle(
 
 	// Update the status
 	if updateErr := h.statusClient.Update(ctx, h.cr); updateErr != nil {
+		h.statusUpdateFailed = true
 		h.log.Error(updateErr, fmt.Sprintf("Failed to update %s status after %s failure", h.crKind, operation))
 	}
 
 	return ctrl.Result{}, err
+}
+
+// StatusUpdateFailed reports whether the most recent Handle call failed to persist the status update.
+func (h *ReconcileErrorHandler) StatusUpdateFailed() bool {
+	return h.statusUpdateFailed
 }
 
 // HandleApplyError handles errors that occur when applying manifests.
