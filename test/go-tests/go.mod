@@ -45,7 +45,7 @@ require (
 	github.com/gofri/go-github-ratelimit/v2 v2.0.2
 	github.com/google/go-github/v93 v93.0.0
 	github.com/h2non/gock v1.2.0
-	github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78
+	github.com/konflux-ci/application-api v0.0.0-20261222151753-2df750800850
 	github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793
 	github.com/konflux-ci/image-controller v0.0.0-20261209161633-ddd0b0930c37
 	github.com/konflux-ci/integration-service v0.0.0-20261220041214-c95a321911cd
