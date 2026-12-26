@@ -272,7 +272,7 @@ fi
 echo "✓ Kind cluster '${KIND_CLUSTER}' created successfully"
 echo ""
 echo "Next steps:"
-echo "  1. Deploy dependencies: ./scripts/deploy-deps.sh"
+echo "  1. Deploy dependencies: ./deploy-deps.sh"
 echo "  2. Deploy operator: cd operator && make deploy"
 echo "  3. Apply Konflux CR: kubectl apply -f my-konflux.yaml"
 echo ""
