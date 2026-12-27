@@ -33,6 +33,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
@@ -321,6 +322,83 @@ func TestClient_TrackedResources(t *testing.T) {
 	for _, name := range []string{"cm-1", "cm-2", "cm-3"} {
 		g.Expect(tc.IsTracked(configMapGVK, testNamespace, name)).To(BeTrue())
 	}
+}
+
+func TestClient_Track_PreservesTrackedResourceFromCleanup(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	owner := createTestOwner(g, fakeClient)
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+
+	tracked := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "tracked-cm",
+			Namespace: testNamespace,
+			Labels:    map[string]string{testOwnerLabel: testOwnerValue},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "v1",
+				Kind:       "ConfigMap",
+				Name:       owner.GetName(),
+				UID:        owner.GetUID(),
+				Controller: ptr.To(true),
+			}},
+		},
+	}
+	untracked := tracked.DeepCopy()
+	untracked.Name = "untracked-cm"
+	g.Expect(fakeClient.Create(ctx, tracked)).To(Succeed())
+	g.Expect(fakeClient.Create(ctx, untracked)).To(Succeed())
+
+	tc.Track(tracked)
+	g.Expect(tc.CleanupOrphans(ctx, testOwnerLabel, testOwnerValue, []schema.GroupVersionKind{configMapGVK})).To(Succeed())
+
+	var kept corev1.ConfigMap
+	g.Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: tracked.Name}, &kept)).To(Succeed())
+
+	var deleted corev1.ConfigMap
+	err := fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: untracked.Name}, &deleted)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue(), "untracked resource should be cleaned up")
+}
+
+func TestClient_CreateOwned_AlreadyExistsDoesNotTrack(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	scheme := setupScheme(g)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	owner := createTestOwner(g, fakeClient)
+	existing := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: "existing-cm", Namespace: testNamespace},
+	}
+	g.Expect(fakeClient.Create(ctx, existing)).To(Succeed())
+
+	tc := NewClientWithOwnership(fakeClient, OwnershipConfig{
+		Owner:             owner,
+		OwnerLabelKey:     testOwnerLabel,
+		ComponentLabelKey: testComponentLabel,
+		Component:         testComponent,
+		FieldManager:      testFieldManager,
+	})
+	desired := &corev1.ConfigMap{
+		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{Name: existing.Name, Namespace: testNamespace},
+	}
+
+	err := tc.CreateOwned(ctx, desired)
+	g.Expect(errors.IsAlreadyExists(err)).To(BeTrue(), "expected AlreadyExists error")
+	g.Expect(tc.IsTracked(configMapGVK, testNamespace, existing.Name)).To(BeFalse())
+	g.Expect(existing.GetLabels()).To(BeEmpty())
 }
 
 func TestClient_CleanupOrphans(t *testing.T) {
@@ -1297,6 +1375,64 @@ func TestClient_CleanupOrphans_AllowListDoesNotAffectNamespacedResources(t *test
 		errors.IsNotFound(err)).To(BeTrue(),
 		"expected NotFound error - namespaced resources should be deleted regardless of allow list",
 	)
+}
+
+func TestClient_CleanupOrphans_WithNamespacesRestrictsListing(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := setupScheme(g)
+
+	inScope := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "orphan-in-scope",
+			Namespace: testNamespace,
+			Labels:    map[string]string{testOwnerLabel: testOwnerValue},
+		},
+	}
+	outOfScope := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "orphan-other-ns",
+			Namespace: "other-ns",
+			Labels:    map[string]string{testOwnerLabel: testOwnerValue},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(inScope, outOfScope).
+		Build()
+	tc := NewClient(fakeClient)
+
+	// Empty namespace entries are skipped; only the real namespace is listed.
+	err := tc.CleanupOrphans(ctx, testOwnerLabel, testOwnerValue, []schema.GroupVersionKind{configMapGVK},
+		WithNamespaces("", testNamespace))
+	g.Expect(err).NotTo(HaveOccurred())
+
+	var deleted corev1.ConfigMap
+	err = fakeClient.Get(ctx, client.ObjectKey{Namespace: testNamespace, Name: "orphan-in-scope"}, &deleted)
+	g.Expect(errors.IsNotFound(err)).To(BeTrue())
+
+	var kept corev1.ConfigMap
+	g.Expect(fakeClient.Get(ctx, client.ObjectKey{Namespace: "other-ns", Name: "orphan-other-ns"}, &kept)).To(Succeed())
+}
+
+func TestClient_CleanupOrphans_WithNamespacesListError(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+	scheme := setupScheme(g)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			return fmt.Errorf("simulated namespaced list failure")
+		},
+	}).Build()
+	tc := NewClient(fakeClient)
+
+	err := tc.CleanupOrphans(ctx, testOwnerLabel, testOwnerValue, []schema.GroupVersionKind{configMapGVK},
+		WithNamespaces(testNamespace))
+	g.Expect(err).To(MatchError(ContainSubstring("simulated namespaced list failure")))
 }
 
 // TestClient_CleanupOrphans_SkipsResourcesWithoutOwnerReference verifies that resources

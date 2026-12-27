@@ -43,6 +43,7 @@ import (
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	configv1 "github.com/openshift/api/config/v1"
@@ -95,6 +96,9 @@ func SetupTestEnv(basePath string) *TestEnv {
 	err = konfluxv1alpha1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = tenantsync.AddToScheme(scheme.Scheme)
+	Expect(err).NotTo(HaveOccurred())
+
 	err = consolev1.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
@@ -123,6 +127,7 @@ func SetupTestEnv(basePath string) *TestEnv {
 			filepath.Join(basePath, "test", "crds", "enterprise-contract"),
 			filepath.Join(basePath, "test", "crds", "release"),
 			filepath.Join(basePath, "test", "crds", "openshift"),
+			filepath.Join(basePath, "test", "crds", "kueue"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}

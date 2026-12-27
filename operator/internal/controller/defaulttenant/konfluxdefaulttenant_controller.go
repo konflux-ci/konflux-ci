@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -63,6 +64,10 @@ const (
 // no longer part of the desired state.
 var DefaultTenantCleanupGVKs = []schema.GroupVersionKind{
 	{Group: "", Version: "v1", Kind: "Secret"},
+	// Owned LocalQueue is removed when localQueue opt-in is turned off.
+	// Unmanaged / not-controlled queues are never adopted, so they are not
+	// eligible for this cleanup path.
+	localQueueGVK,
 }
 
 // DefaultTenantClusterScopedAllowList restricts which cluster-scoped resources can be deleted
@@ -72,7 +77,12 @@ var DefaultTenantClusterScopedAllowList tracking.ClusterScopedAllowList = nil
 // KonfluxDefaultTenantReconciler reconciles a KonfluxDefaultTenant object
 type KonfluxDefaultTenantReconciler struct {
 	client.Client
-	Scheme      *runtime.Scheme
+	Scheme *runtime.Scheme
+	// APIReader should be an uncached reader (mgr.GetAPIReader()) used for
+	// ClusterQueue existence Gets. A typed Get through the cached Client would
+	// start a ClusterQueue informer that needs list/watch, but RBAC only grants
+	// get. Falls back to Client when nil (unit tests).
+	APIReader   client.Reader
 	ObjectStore *manifests.ObjectStore
 }
 
@@ -80,6 +90,14 @@ type KonfluxDefaultTenantReconciler struct {
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxdefaulttenants/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=konflux.konflux-ci.dev,resources=konfluxdefaulttenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
+// LocalQueue CRUD is cluster-scoped on the manager ClusterRole (same pattern as
+// Secrets): optional Owns() + cache need list/watch; orphan cleanup is narrowed
+// to DefaultTenantNamespace via tracking.WithNamespaces.
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=localqueues,verbs=get;list;watch;create;update;patch;delete
+// ClusterQueue get (uncached APIReader) is required before owned LocalQueue
+// replace. list/watch are intentionally omitted — do not Get ClusterQueues via
+// the cached Client or an informer will be started without RBAC to sync.
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues,verbs=get
 
 // RBAC permissions required to create RoleBindings that reference these ClusterRoles.
 // The bind verb allows creating bindings without needing all the underlying permissions.
@@ -119,22 +137,47 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if result, err := r.syncInternalRegistryCredentialsSecret(ctx, tc); err != nil {
+	// Do not early-return on secret RequeueAfter: LocalQueue sync and orphan
+	// cleanup must still run while waiting for registry credentials.
+	secretResult, err := r.syncInternalRegistryCredentialsSecret(ctx, tc, defaultTenant)
+	if err != nil {
 		return errHandler.HandleApplyError(ctx, err)
-	} else if result.RequeueAfter > 0 {
-		return result, nil
+	}
+
+	lqResult, lqCondition, err := r.syncLocalQueue(ctx, tc, defaultTenant)
+	if err != nil {
+		return errHandler.HandleApplyError(ctx, err)
 	}
 
 	// Cleanup orphaned resources
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, defaultTenant.Name, DefaultTenantCleanupGVKs,
-		tracking.WithClusterScopedAllowList(DefaultTenantClusterScopedAllowList)); err != nil {
+		tracking.WithClusterScopedAllowList(DefaultTenantClusterScopedAllowList),
+		tracking.WithNamespaces(DefaultTenantNamespace)); err != nil {
 		return errHandler.HandleCleanupError(ctx, err)
 	}
 
-	// Check the status of owned deployments and update KonfluxDefaultTenant status
-	// Note: default-tenant has no deployments, so this will set Ready=true with appropriate message
-	if err := condition.UpdateComponentStatuses(ctx, r.Client, defaultTenant); err != nil {
+	// Deployments (none today) + preserve LocalQueueProvisioned when present.
+	// Omit WithExtraConditions when LocalQueue is disabled so stale cleanup
+	// drops the condition after opt-out (and default-off never publishes it).
+	var statusOpts []condition.StatusOption
+	if lqCondition.Type != "" {
+		statusOpts = append(statusOpts, condition.WithExtraConditions(lqCondition))
+	}
+	if err := condition.UpdateComponentStatuses(ctx, r.Client, defaultTenant, statusOpts...); err != nil {
 		return errHandler.HandleStatusUpdateError(ctx, err)
+	}
+
+	// Opted-in but LocalQueue cannot be provisioned yet: Ready=False
+	// (cert-manager Bundle pattern). Unmanaged conflict keeps Ready True.
+	if lqCondition.Status == metav1.ConditionFalse &&
+		(lqCondition.Reason == condition.ReasonLocalQueueAPIMissing ||
+			lqCondition.Reason == condition.ReasonLocalQueueClusterQueueMissing) {
+		condition.SetCondition(defaultTenant, metav1.Condition{
+			Type:    condition.TypeReady,
+			Status:  metav1.ConditionFalse,
+			Reason:  lqCondition.Reason,
+			Message: lqCondition.Message,
+		})
 	}
 
 	// Update status
@@ -144,7 +187,23 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 	}
 
 	log.Info("Successfully reconciled KonfluxDefaultTenant")
-	return ctrl.Result{}, nil
+	// Merge secret-wait and LocalQueue requeues; return the sooner positive delay.
+	return earlierRequeue(lqResult, secretResult), nil
+}
+
+// earlierRequeue returns the Result with the sooner positive RequeueAfter.
+// A zero RequeueAfter means that path does not request a requeue.
+func earlierRequeue(a, b ctrl.Result) ctrl.Result {
+	switch {
+	case a.RequeueAfter == 0:
+		return b
+	case b.RequeueAfter == 0:
+		return a
+	case a.RequeueAfter <= b.RequeueAfter:
+		return a
+	default:
+		return b
+	}
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
@@ -175,9 +234,12 @@ func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc 
 // syncInternalRegistryCredentialsSecret copies registry credentials to default-tenant when
 // the internal registry CR is present. If registry credentials are not available yet, it
 // requeues so rotation and first-time generation are eventually propagated.
+// While waiting, any existing owned target Secret is tracked so CleanupOrphans does not
+// delete it (e.g. during source credential rotation).
 func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	ctx context.Context,
 	tc *tracking.Client,
+	owner client.Object,
 ) (ctrl.Result, error) {
 	registry := &konfluxv1alpha1.KonfluxInternalRegistry{}
 	if err := r.Get(ctx, client.ObjectKey{Name: internalregistry.CRName}, registry); err != nil {
@@ -193,6 +255,9 @@ func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 		Name:      RegistrySourceSecretName,
 	}, source); err != nil {
 		if apierrors.IsNotFound(err) {
+			if preserveErr := r.preserveOwnedRegistryCredentialsSecret(ctx, tc, owner); preserveErr != nil {
+				return ctrl.Result{}, preserveErr
+			}
 			return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("get source secret %s/%s: %w", RegistrySourceSecretNamespace, RegistrySourceSecretName, err)
@@ -218,6 +283,31 @@ func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	return ctrl.Result{}, nil
 }
 
+// preserveOwnedRegistryCredentialsSecret tracks an existing owned target Secret so
+// orphan cleanup does not delete it while the source Secret is temporarily absent.
+func (r *KonfluxDefaultTenantReconciler) preserveOwnedRegistryCredentialsSecret(
+	ctx context.Context,
+	tc *tracking.Client,
+	owner client.Object,
+) error {
+	var target corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{
+		Namespace: DefaultTenantNamespace,
+		Name:      RegistryCredentialsSecretName,
+	}, &target)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("get target secret %s/%s: %w",
+			DefaultTenantNamespace, RegistryCredentialsSecretName, err)
+	}
+	if metav1.IsControlledBy(&target, owner) {
+		tc.Track(&target)
+	}
+	return nil
+}
+
 // mapSourceSecretToDefaultTenant maps internal-registry source secret changes to the
 // singleton KonfluxDefaultTenant reconcile request.
 func (r *KonfluxDefaultTenantReconciler) mapSourceSecretToDefaultTenant(
@@ -241,7 +331,7 @@ func (r *KonfluxDefaultTenantReconciler) mapSourceSecretToDefaultTenant(
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *KonfluxDefaultTenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&konfluxv1alpha1.KonfluxDefaultTenant{}).
 		Named("konfluxdefaulttenant").
 		// Watch Namespace, ServiceAccount, Secret, and RoleBindings
@@ -255,6 +345,13 @@ func (r *KonfluxDefaultTenantReconciler) SetupWithManager(mgr ctrl.Manager) erro
 				crpredicate.NewPredicateFuncs(func(o client.Object) bool {
 					return o.GetNamespace() == RegistrySourceSecretNamespace && o.GetName() == RegistrySourceSecretName
 				}),
-			)).
-		Complete(r)
+			))
+
+	// Gate LocalQueue Owns on CRD presence (same pattern as trust-manager Bundle
+	// and optional ServiceMonitor watches) so startup succeeds without Kueue.
+	if lq, ok := localQueueWatchObjectIfInstalled(mgr.GetRESTMapper()); ok {
+		b = b.Owns(lq, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate))
+	}
+
+	return b.Complete(r)
 }

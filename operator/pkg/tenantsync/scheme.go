@@ -37,6 +37,7 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&LocalQueue{},
 		&LocalQueueList{},
 		&ClusterQueue{},
+		&ClusterQueueList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
 	return nil

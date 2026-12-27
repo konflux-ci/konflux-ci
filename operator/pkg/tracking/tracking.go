@@ -275,6 +275,19 @@ func (c *Client) Create(ctx context.Context, obj client.Object, opts ...client.C
 	return err
 }
 
+// CreateOwned sets ownership and creates a new object without adopting an
+// existing object. Unlike Create, an AlreadyExists error is not tracked.
+func (c *Client) CreateOwned(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if err := c.SetOwnership(obj); err != nil {
+		return err
+	}
+	if err := c.Client.Create(ctx, obj, opts...); err != nil {
+		return err
+	}
+	c.track(obj)
+	return nil
+}
+
 // Update updates an object and tracks it if the update succeeds.
 // This overrides the embedded client's Update method to add tracking.
 func (c *Client) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
@@ -300,6 +313,13 @@ func (c *Client) CreateOrUpdate(
 	}
 	c.track(obj)
 	return result, nil
+}
+
+// Track records obj as part of the desired state for this reconcile without
+// applying or updating it. This is useful when an existing owned resource must
+// be preserved from orphan cleanup while its replacement is not yet ready.
+func (c *Client) Track(obj client.Object) {
+	c.track(obj)
 }
 
 // track adds a resource to the tracked set.
@@ -357,6 +377,11 @@ type CleanupOptions struct {
 	// This is a security measure to prevent deletion of arbitrary cluster resources
 	// that an attacker might have labeled with the owner label.
 	ClusterScopedAllowList ClusterScopedAllowList
+
+	// Namespaces, when non-empty, restricts orphan listing for namespaced GVKs
+	// to those namespaces (one List per namespace). Empty keeps the default
+	// cluster-wide MatchingLabels list. Cluster-scoped GVKs ignore this.
+	Namespaces []string
 }
 
 // CleanupOption is a functional option for configuring CleanupOrphans.
@@ -368,6 +393,15 @@ type CleanupOption func(*CleanupOptions)
 func WithClusterScopedAllowList(allowList ClusterScopedAllowList) CleanupOption {
 	return func(opts *CleanupOptions) {
 		opts.ClusterScopedAllowList = allowList
+	}
+}
+
+// WithNamespaces restricts orphan listing for namespaced GVKs to the given
+// namespaces. Use when a reconciler only manages those namespaces and should
+// not List the GVK cluster-wide during cleanup.
+func WithNamespaces(namespaces ...string) CleanupOption {
+	return func(opts *CleanupOptions) {
+		opts.Namespaces = append([]string(nil), namespaces...)
 	}
 }
 
@@ -422,6 +456,52 @@ func (c *Client) CleanupOrphans(
 	return nil
 }
 
+func newUnstructuredListForGVK(gvk schema.GroupVersionKind) *unstructured.UnstructuredList {
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{
+		Group:   gvk.Group,
+		Version: gvk.Version,
+		Kind:    gvk.Kind + "List",
+	})
+	return list
+}
+
+// listOrphansForGVK lists owned resources for cleanup. WithNamespaces scopes
+// namespaced Lists; otherwise MatchingLabels is cluster-wide.
+func (c *Client) listOrphansForGVK(
+	ctx context.Context,
+	ownerLabelKey, ownerLabelValue string,
+	gvk schema.GroupVersionKind,
+	options *CleanupOptions,
+) (*unstructured.UnstructuredList, error) {
+	labelOpts := client.MatchingLabels{ownerLabelKey: ownerLabelValue}
+	namespaces := []string(nil)
+	if options != nil {
+		namespaces = options.Namespaces
+	}
+
+	if len(namespaces) == 0 {
+		list := newUnstructuredListForGVK(gvk)
+		if err := c.List(ctx, list, labelOpts); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+
+	combined := newUnstructuredListForGVK(gvk)
+	for _, ns := range namespaces {
+		if ns == "" {
+			continue
+		}
+		list := newUnstructuredListForGVK(gvk)
+		if err := c.List(ctx, list, labelOpts, client.InNamespace(ns)); err != nil {
+			return nil, err
+		}
+		combined.Items = append(combined.Items, list.Items...)
+	}
+	return combined, nil
+}
+
 // cleanupOrphansForGVK handles cleanup for a single GVK.
 func (c *Client) cleanupOrphansForGVK(
 	ctx context.Context,
@@ -431,18 +511,8 @@ func (c *Client) cleanupOrphansForGVK(
 ) error {
 	log := logf.FromContext(ctx)
 
-	// Create an unstructured list to hold resources of this GVK
-	list := &unstructured.UnstructuredList{}
-	list.SetGroupVersionKind(schema.GroupVersionKind{
-		Group:   gvk.Group,
-		Version: gvk.Version,
-		Kind:    gvk.Kind + "List",
-	})
-
-	// List all resources with the owner label
-	if err := c.List(ctx, list, client.MatchingLabels{
-		ownerLabelKey: ownerLabelValue,
-	}); err != nil {
+	list, err := c.listOrphansForGVK(ctx, ownerLabelKey, ownerLabelValue, gvk, options)
+	if err != nil {
 		// If the CRD doesn't exist (e.g., ConsoleLink on non-OpenShift), skip cleanup
 		if meta.IsNoMatchError(err) {
 			log.V(1).Info("Skipping cleanup for GVK (CRD not installed)", "gvk", gvk.String())

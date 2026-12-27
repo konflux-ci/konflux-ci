@@ -408,12 +408,29 @@ and Integration Service event-type labels:
 
 > **Note:** Kueue, tekton-kueue, multi-platform-controller, and MintMaker are
 > not deployed by the Konflux operator. They are deployed and
-> configured separately. The operator can optionally enable
-> `multiKueueTenantSync` (a CronJob that syncs tenant Namespaces/LocalQueues
-> to MultiKueue spokes). **This feature is experimental** — its API and behavior
-> may change in non-backward-compatible ways. Optional `spec.tenantSelector` and
-> `spec.spokeClusterQueue` override the CronJob defaults
-> (`konflux-ci.dev/type=tenant`, `cluster-pipeline-queue`); see
+> configured separately. Hub LocalQueues for tenants are also opt-in:
+> `spec.defaultTenant.localQueue.enabled` on the Konflux CR (default-tenant),
+> and `-q` / `ENABLE_KUEUE_LOCAL_QUEUE=1` on `create-tenant.sh` /
+> `setup-release.sh`. Those paths (and MultiKueue tenant-sync) hardcode
+> `kueue.x-k8s.io/v1beta2` — install a Kueue release that serves that API
+> (local MultiKueue Kind uses the pin in `dependencies/kueue`, currently
+> v0.19.x). If `v1beta2` is absent, default-tenant sets
+> `LocalQueueProvisioned=False` / `Ready=False` with reason
+> `LocalQueueAPIMissing` and requeues; CLI `-q` fails if the ClusterQueue is
+> missing. Enabling does not adopt a pre-existing unmanaged LocalQueue of the
+> same name (left alone so opt-out cannot delete an admin-managed queue). CLI
+> `-q` is create-only / leave-alone for the same reason (no sparse `kubectl
+> apply` that could prune admin fields); a same-name queue with a different
+> ClusterQueue is a conflict error. Kueue marks
+> `LocalQueue.spec.clusterQueue` immutable; when an owned default-tenant
+> queue's ClusterQueue changes, the controller delete+recreates it (refusing
+> replace if the target ClusterQueue is missing). The operator can
+> also enable `multiKueueTenantSync` (a CronJob that syncs tenant
+> Namespaces/LocalQueues to MultiKueue spokes). **That feature is
+> experimental** — its API and behavior may change in non-backward-compatible
+> ways. Optional `spec.tenantSelector` and `spec.spokeClusterQueue` override
+> the CronJob defaults (`konflux-ci.dev/type=tenant`,
+> `cluster-pipeline-queue`); see
 > [Local MultiKueue (Kind)]({{< relref "../installation/install-multicluster-local" >}}).
 
 - [Kueue documentation](https://kueue.sigs.k8s.io/docs/)

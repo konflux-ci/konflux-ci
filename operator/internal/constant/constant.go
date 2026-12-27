@@ -32,6 +32,9 @@ const (
 	// Bundle distribution status. Set on the KonfluxCertManager CR and forwarded
 	// to the parent Konflux CR.
 	ConditionTypeClusterCABundleDistributed = "ClusterCABundleDistributed"
+	// ConditionTypeLocalQueueProvisioned is the condition type for optional
+	// default-tenant LocalQueue provision. Set on KonfluxDefaultTenant.
+	ConditionTypeLocalQueueProvisioned = "LocalQueueProvisioned"
 	// CertManagerGroup is the API group for cert-manager resources
 	CertManagerGroup = "cert-manager.io"
 	// SegmentBridgeNamespace is the namespace that hosts the segment-bridge

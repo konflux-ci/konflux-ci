@@ -338,7 +338,7 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Apply the KonfluxDefaultTenant CR (enabled by default)
 	if konflux.Spec.IsDefaultTenantEnabled() {
-		if err := r.applyKonfluxDefaultTenant(ctx, tc); err != nil {
+		if err := r.applyKonfluxDefaultTenant(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxDefaultTenant")
 		}
 	}
@@ -932,8 +932,14 @@ func (r *KonfluxReconciler) applyKonfluxInternalRegistry(ctx context.Context, tc
 
 // applyKonfluxDefaultTenant creates or updates the KonfluxDefaultTenant CR.
 // The caller is responsible for checking if default tenant is enabled.
-func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
+
+	var spec konfluxv1alpha1.KonfluxDefaultTenantSpec
+	if owner.Spec.DefaultTenant != nil && owner.Spec.DefaultTenant.LocalQueue != nil {
+		lq := *owner.Spec.DefaultTenant.LocalQueue
+		spec.LocalQueue = &lq
+	}
 
 	defaultTenantCR := &konfluxv1alpha1.KonfluxDefaultTenant{
 		TypeMeta: metav1.TypeMeta{
@@ -943,6 +949,7 @@ func (r *KonfluxReconciler) applyKonfluxDefaultTenant(ctx context.Context, tc *t
 		ObjectMeta: metav1.ObjectMeta{
 			Name: defaulttenant.CRName,
 		},
+		Spec: spec,
 	}
 
 	log.Info("Applying KonfluxDefaultTenant CR", "name", defaultTenantCR.Name)
