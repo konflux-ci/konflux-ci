@@ -4,8 +4,8 @@
 {{ .Scratch.Add "docsy-search" 1 -}}
 
 <div class="td-search">
-  <div class="td-search__icon"></div>
-  <input type="search" class="td-search__input form-control td-search-input" placeholder="{{ T "ui_search" }}" aria-label="{{ T "ui_search" }}" autocomplete="off">
+  <div class="td-search__icon" aria-hidden="true"></div>
+  <input type="search" name="q" class="td-search__input form-control td-search-input" placeholder="{{ T "ui_search" }}" aria-label="{{ T "ui_search" }}" autocomplete="off">
 </div>
 
 {{- end -}}
@@ -29,9 +29,10 @@
 {{ $offlineSearchLink := (.Site.Home.OutputFormats.Get "json").RelPermalink -}}
 
 <div class="td-search td-search--offline">
-  <div class="td-search__icon"></div>
+  <div class="td-search__icon" aria-hidden="true"></div>
   <input
     type="search"
+    name="q"
     class="td-search__input form-control"
     placeholder="{{ T "ui_search" }}"
     aria-label="{{ T "ui_search" }}"

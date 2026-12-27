@@ -1,25 +1,44 @@
 // Adapted from code by Matt Walters https://www.mattwalters.net/posts/2018-03-28-hugo-and-lunr/
 
-(function ($) {
+(function () {
   'use strict';
 
-  $(document).ready(function () {
-    const $searchInput = $('.td-search input');
+  function ready(fn) {
+    if (document.readyState !== 'loading') {
+      fn();
+    } else {
+      document.addEventListener('DOMContentLoaded', fn);
+    }
+  }
+
+  ready(function () {
+    const searchInputs = Array.from(
+      document.querySelectorAll('.td-search input'),
+    );
+    if (searchInputs.length === 0) {
+      return;
+    }
 
     //
-    // Register handler
+    // Register handlers
     //
 
-    $searchInput.on('change', (event) => {
-      render($(event.target));
+    searchInputs.forEach((input) => {
+      input.addEventListener('change', () => {
+        render(input);
 
-      // Hide keyboard on mobile browser
-      $searchInput.blur();
-    });
+        // Hide keyboard on mobile browser
+        input.blur();
+      });
 
-    // Prevent reloading page by enter key on sidebar search.
-    $searchInput.closest('form').on('submit', () => {
-      return false;
+      // Prevent reloading page by enter key on sidebar search.
+      const form = input.closest('form');
+      if (form) {
+        form.addEventListener('submit', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+      }
     });
 
     //
@@ -30,9 +49,15 @@
     let indexLoadFailed = false;
     const resultDetails = new Map(); // Will hold the data for the search results (titles, summaries, and body)
 
-    // Set up for an Ajax call to request the JSON data file that is created by Hugo's build process
-    const indexSrc = $searchInput.data('offline-search-index-json-src');
-    $.ajax(indexSrc)
+    // Request the JSON data file that is created by Hugo's build process
+    const indexSrc = searchInputs[0].dataset.offlineSearchIndexJsonSrc;
+    fetch(indexSrc)
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error(`HTTP status ${response.status}`);
+        }
+        return response.json();
+      })
       .then((data) => {
         idx = lunr(function () {
           this.ref('ref');
@@ -56,27 +81,42 @@
           });
         });
 
-        $searchInput.trigger('change');
+        searchInputs.forEach((input) => {
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        });
       })
-      .fail((_jqxhr, _textStatus, errorThrown) => {
+      .catch((error) => {
         indexLoadFailed = true;
-        console.error(`[offline-search] Failed to load search index from "${indexSrc}": ${errorThrown}`);
+        console.error(
+          `[offline-search] Failed to load search index from "${indexSrc}": ${error}`,
+        );
+        searchInputs.forEach((input) => {
+          if (input.value !== '') {
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        });
       });
 
     //
-    // Extract a ~250-char snippet from `body` centred on the first match position.
+    // Extract a contextual snippet from `body` centred on the first match position.
     // Falls back to a plain string search if Lunr position metadata is unavailable.
     //
-    function buildSnippet(body, matchData, searchQuery) {
+    function buildSnippet(body, matchData, searchQuery, targetInput) {
       if (!body) return '';
 
       // Try to find the match position from Lunr metadata
       let pos = -1;
-      const metadata = matchData.metadata;
-      for (const term in metadata) {
-        if (metadata[term].body && metadata[term].body.position) {
-          pos = metadata[term].body.position[0][0];
-          break;
+      const metadata = matchData && matchData.metadata;
+      if (metadata) {
+        for (const term of Object.keys(metadata)) {
+          if (
+            metadata[term].body &&
+            metadata[term].body.position &&
+            metadata[term].body.position.length > 0
+          ) {
+            pos = metadata[term].body.position[0][0];
+            break;
+          }
         }
       }
 
@@ -84,8 +124,11 @@
       if (pos === -1) {
         const tokens = lunr.tokenizer(searchQuery.toLowerCase());
         for (const token of tokens) {
-          const idx = body.toLowerCase().indexOf(token.toString());
-          if (idx !== -1) { pos = idx; break; }
+          const matchIdx = body.toLowerCase().indexOf(token.toString());
+          if (matchIdx !== -1) {
+            pos = matchIdx;
+            break;
+          }
         }
       }
 
@@ -94,10 +137,11 @@
       if (pos === -1) return null;
 
       // Respect offlineSearchSummaryLength from config.yaml; split evenly around the match
-      const summaryLength = parseInt($searchInput.data('offline-search-summary-length'), 10) || 70;
+      const summaryLength =
+        parseInt(targetInput.dataset.offlineSearchSummaryLength, 10) || 70;
       const snippetRadius = Math.floor(summaryLength / 2);
       const start = Math.max(0, pos - snippetRadius);
-      const end   = Math.min(body.length, pos + snippetRadius);
+      const end = Math.min(body.length, pos + snippetRadius);
       let snippet = body.slice(start, end).replace(/\s+/g, ' ').trim();
 
       if (start > 0) snippet = '\u2026' + snippet;
@@ -107,28 +151,55 @@
     }
 
     //
-    // Wrap every occurrence of `term` in the snippet with a <mark> tag.
-    // The snippet is HTML-escaped first so that any `<`/`>` in page content
-    // (e.g. kubectl placeholders, Go generics) cannot be interpreted as HTML.
+    // Append `snippet` into `container`, wrapping every matched query term in a <mark> element.
+    // Uses DOM text nodes so any `<`/`>` in page content cannot be interpreted as HTML.
     //
-    function highlightTerms(snippet, searchQuery) {
-      // Escape via jQuery's text → html round-trip, which is the safest
-      // cross-browser way to HTML-encode an arbitrary string.
-      const escaped = $('<div>').text(snippet).html();
-      const tokens = lunr.tokenizer(searchQuery.toLowerCase())
-        .map((t) => t.toString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      if (!tokens.length) return escaped;
+    function appendHighlightedSnippet(container, snippet, searchQuery) {
+      const tokens = [
+        ...new Set(
+          lunr
+            .tokenizer(searchQuery.toLowerCase())
+            .map((t) => t.toString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .filter(Boolean),
+        ),
+      ].sort((a, b) => b.length - a.length);
+      if (!tokens.length) {
+        container.textContent = snippet;
+        return;
+      }
+
       const pattern = new RegExp('(' + tokens.join('|') + ')', 'gi');
-      return escaped.replace(pattern, '<mark>$1</mark>');
+      let lastIndex = 0;
+      let match;
+      while ((match = pattern.exec(snippet)) !== null) {
+        if (match[0].length === 0) {
+          pattern.lastIndex++;
+          continue;
+        }
+        if (match.index > lastIndex) {
+          container.appendChild(
+            document.createTextNode(snippet.slice(lastIndex, match.index)),
+          );
+        }
+        const mark = document.createElement('mark');
+        mark.textContent = match[0];
+        container.appendChild(mark);
+        lastIndex = pattern.lastIndex;
+      }
+      if (lastIndex < snippet.length) {
+        container.appendChild(
+          document.createTextNode(snippet.slice(lastIndex)),
+        );
+      }
     }
 
-    const render = ($targetSearchInput) => {
+    const render = (targetInput) => {
       //
       // Dispose existing popover
       //
 
       {
-        let popover = bootstrap.Popover.getInstance($targetSearchInput[0]);
+        const popover = bootstrap.Popover.getInstance(targetInput);
         if (popover !== null) {
           popover.dispose();
         }
@@ -138,12 +209,19 @@
       // Search
       //
 
+      const searchQuery = targetInput.value;
+      if (searchQuery === '') {
+        return;
+      }
+
       if (indexLoadFailed) {
-        const $errHtml = $('<div>').append(
-          $('<p>').text('Search index failed to load. Please try reloading the page.')
-        );
-        const popover = new bootstrap.Popover($targetSearchInput, {
-          content: $errHtml[0],
+        const errHtml = document.createElement('div');
+        const errMsg = document.createElement('p');
+        errMsg.textContent =
+          'Search index failed to load. Please try reloading the page.';
+        errHtml.appendChild(errMsg);
+        const popover = new bootstrap.Popover(targetInput, {
+          content: errHtml,
           html: true,
           customClass: 'td-offline-search-results',
           placement: 'bottom',
@@ -156,10 +234,10 @@
         return;
       }
 
-      const searchQuery = $targetSearchInput.val();
-      if (searchQuery === '') {
-        return;
-      }
+      const maxResults = parseInt(
+        targetInput.dataset.offlineSearchMaxResults,
+        10,
+      );
 
       const results = idx
         .query((q) => {
@@ -179,88 +257,109 @@
             });
           });
         })
-        .slice(0, $targetSearchInput.data('offline-search-max-results'));
+        .slice(0, Number.isNaN(maxResults) ? undefined : maxResults);
 
       //
       // Make result html
       //
 
-      const $html = $('<div>');
+      const html = document.createElement('div');
 
-      $html.append(
-        $('<div>')
-          .css({
-            display: 'flex',
-            justifyContent: 'space-between',
-            marginBottom: '1em',
-          })
-          .append(
-            $('<span>').text('Search results').css({ fontWeight: 'bold' })
-          )
-          .append(
-            $('<span>').addClass('td-offline-search-results__close-button')
-          )
-      );
+      const header = document.createElement('div');
+      Object.assign(header.style, {
+        display: 'flex',
+        justifyContent: 'space-between',
+        marginBottom: '1em',
+      });
 
-      const $searchResultBody = $('<div>').css({
+      const headerTitle = document.createElement('span');
+      headerTitle.textContent = 'Search results';
+      headerTitle.style.fontWeight = 'bold';
+
+      const closeButton = document.createElement('span');
+      closeButton.classList.add('td-offline-search-results__close-button');
+
+      header.append(headerTitle, closeButton);
+      html.append(header);
+
+      const searchResultBody = document.createElement('div');
+      Object.assign(searchResultBody.style, {
         maxHeight: `calc(100vh - ${
-          $targetSearchInput.offset().top - $(window).scrollTop() + 180
+          targetInput.getBoundingClientRect().top + 180
         }px)`,
         overflowY: 'auto',
       });
-      $html.append($searchResultBody);
+      html.append(searchResultBody);
 
       if (results.length === 0) {
-        $searchResultBody.append(
-          $('<p>').text(`No results found for query "${searchQuery}"`)
-        );
+        const noResults = document.createElement('p');
+        noResults.textContent = `No results found for query "${searchQuery}"`;
+        searchResultBody.append(noResults);
       } else {
         results.forEach((r) => {
           const doc = resultDetails.get(r.ref);
           const href =
-            $searchInput.data('offline-search-base-href') +
+            searchInputs[0].dataset.offlineSearchBaseHref +
             r.ref.replace(/^\//, '');
 
-          const $entry = $('<div>').addClass('mt-4');
+          const entry = document.createElement('div');
+          entry.classList.add('mt-4');
 
-          $entry.append(
-            $('<small>').addClass('d-block text-body-secondary').text(r.ref)
-          );
+          const entryRef = document.createElement('small');
+          entryRef.classList.add('d-block', 'text-body-secondary');
+          entryRef.textContent = r.ref;
 
-          $entry.append(
-            $('<a>')
-              .addClass('d-block')
-              .css({ fontSize: '1.2rem' })
-              .attr('href', href)
-              .text(doc.title)
-          );
+          const entryLink = document.createElement('a');
+          entryLink.classList.add('d-block');
+          entryLink.style.fontSize = '1.2rem';
+          entryLink.href = href;
+          entryLink.textContent = doc.title;
+
+          entry.append(entryRef, entryLink);
 
           // Build a contextual snippet centred on the match and highlight terms
-          const snippet = buildSnippet(doc.body, r.matchData, searchQuery);
+          const snippet = buildSnippet(
+            doc.body,
+            r.matchData,
+            searchQuery,
+            targetInput,
+          );
           if (snippet) {
-            $entry.append(
-              $('<p>')
-                .addClass('td-search-result__body')
-                .css({ fontSize: '0.9rem', color: 'var(--bs-secondary-color)' })
-                .html(highlightTerms(snippet, searchQuery))
-            );
+            const entryBody = document.createElement('p');
+            entryBody.classList.add('td-search-result__body');
+            entryBody.style.fontSize = '0.9rem';
+            entryBody.style.color = 'var(--bs-secondary-color)';
+            appendHighlightedSnippet(entryBody, snippet, searchQuery);
+            entry.append(entryBody);
           } else {
-            $entry.append($('<p>').text(doc.excerpt));
+            const entryExcerpt = document.createElement('p');
+            entryExcerpt.textContent = doc.excerpt;
+            entry.append(entryExcerpt);
           }
 
-          $searchResultBody.append($entry);
+          searchResultBody.append(entry);
         });
       }
 
-      $targetSearchInput.one('shown.bs.popover', () => {
-        $('.td-offline-search-results__close-button').on('click', () => {
-          $targetSearchInput.val('');
-          $targetSearchInput.trigger('change');
-        });
-      });
+      targetInput.addEventListener(
+        'shown.bs.popover',
+        () => {
+          document
+            .querySelectorAll('.td-offline-search-results__close-button')
+            .forEach((button) => {
+              button.addEventListener('click', () => {
+                targetInput.value = '';
+                targetInput.dispatchEvent(
+                  new Event('change', { bubbles: true }),
+                );
+              });
+            });
+        },
+        { once: true },
+      );
 
-      const popover = new bootstrap.Popover($targetSearchInput, {
-        content: $html[0],
+      const popover = new bootstrap.Popover(targetInput, {
+        content: html,
         html: true,
         customClass: 'td-offline-search-results',
         placement: 'bottom',
@@ -268,4 +367,4 @@
       popover.show();
     };
   });
-})(jQuery);
+})();
