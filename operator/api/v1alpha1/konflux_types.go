@@ -45,8 +45,10 @@ type KonfluxSpec struct {
 	// imageController or internalRegistry in spoke also deploys cert-manager
 	// resources for their TLS certificates.
 	// Defaults to "standard" if not specified.
+	// Cannot be changed after the Konflux CR is created.
 	// +optional
 	// +kubebuilder:default=standard
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="installationType is immutable. To change it, delete and recreate the Konflux CR."
 	InstallationType InstallationType `json:"installationType,omitempty"`
 
 	// ApplicationAPI configures the application-api component.
@@ -380,6 +382,9 @@ type Konflux struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
+	// Spec defines the desired state of Konflux.
+	// Defaults to an empty object so that installationType is always set.
+	// +kubebuilder:default={}
 	Spec   KonfluxSpec   `json:"spec,omitempty"`
 	Status KonfluxStatus `json:"status,omitempty"`
 }

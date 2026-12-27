@@ -92,6 +92,10 @@ RBAC by default. Components marked _(opt-in)_ have their own `enabled` field and
 can be toggled independently of the installation type. In spoke, enabling the
 image controller or internal registry also deploys Cert Manager for TLS.
 
+`installationType` cannot be changed after the `Konflux` CR is created. To switch,
+delete the CR and create it again. Deleting it removes the components it manages, so
+back up anything you need first.
+
 | Component | Installation type | Description |
 |---|---|---|
 | **UI** | standard | The Konflux web interface, Caddy reverse proxy, and [Dex](https://dexidp.io/) identity provider. Supports NodePort, Ingress, and OpenShift Route. |
