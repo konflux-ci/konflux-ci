@@ -4,7 +4,7 @@ title: "Konflux Operator"
 description: "API documentation for Konflux Operator Custom Resources"
 
 # Language configuration
-languageCode: "en-us"
+locale: "en-us"
 defaultContentLanguage: "en"
 
 # Hugo settings
