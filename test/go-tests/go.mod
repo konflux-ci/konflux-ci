@@ -43,7 +43,7 @@ require (
 	github.com/conforma/crds/api v0.1.53
 	github.com/devfile/library/v2 v2.4.0
 	github.com/gofri/go-github-ratelimit/v2 v2.0.2
-	github.com/google/go-github/v93 v93.0.0
+	github.com/google/go-github/v94 v94.0.0
 	github.com/h2non/gock v1.2.0
 	github.com/konflux-ci/application-api v0.0.0-20261203143105-e55fcb8b5b78
 	github.com/konflux-ci/build-service v0.0.0-20261209133303-aaec99cbd793
