@@ -4,7 +4,7 @@ title: "Konflux Operator"
 description: "API documentation for Konflux Operator Custom Resources"
 
 # Language configuration
-languageCode: "en-us"
+locale: "en-us"
 defaultContentLanguage: "en"
 
 # Hugo settings
@@ -17,7 +17,7 @@ markup:
     lineNos: false
 
 # Theme configuration - Docsy
-theme: ["github.com/google/docsy", "github.com/google/docsy/dependencies"]
+theme: ["github.com/docsy/docsy/theme"]
 
 # Docsy theme parameters
 params:
