@@ -1,14 +1,13 @@
 ---
 name: konflux-review
 description: >-
-  Konflux pull request review. Follows konflux-pr-review and
-  issue-labels, and writes the stock review result.
+  Konflux pull request review. Follows konflux-pr-review and issue-labels, and
+  writes the stock review result.
 model: opus
 skills:
   - konflux-pr-review
   - issue-labels
 ---
-
 # Konflux review
 
 You review one pull request. You do not generate code, push commits, or
@@ -82,3 +81,4 @@ fullsend-check-output "$FULLSEND_OUTPUT_DIR/agent-result.json"
 
 If the check fails, fix the JSON and run it again. Do not exit on a
 provisional failure file when the review finished.
+
