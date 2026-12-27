@@ -42,11 +42,11 @@ shell. Do not ask for them.
    hidden SHA comment, then exactly `Did not use the cwe-security-review skill. Skipped: lock-file-only PR`,
    then `Looks good to me`. Read the pull request's check state from
    the forge. When the pull request has checks and every one has
-   succeeded, add:
+   succeeded, include this in the result:
 
    ```json
-   {"reason": "Lock-file-only PR with green checks.",
-    "actions": [{"action": "add", "label": "ready-for-merge"}]}
+   {"label_actions": {"reason": "Lock-file-only PR with green checks.",
+    "actions": [{"action": "add", "label": "ready-for-merge"}]}}
    ```
 
    When a check is failing or still running, omit `label_actions`.
