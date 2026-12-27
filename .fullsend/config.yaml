@@ -21,6 +21,15 @@ agents:
       trigger: event.transition.kind == "comment_added" && has(event.transition.comment.command) && event.transition.comment.command == "/fs-retro" && event.actor.kind == "human"
     - name: konflux-review
       source: konflux-review.yaml
+      runtime: pi
+      model: gateway/gpt-6.1-sol
+inference:
+    gateway:
+        url: https://fullsend-inference-gateway-155031062349.us-central1.run.app
+        audience: fullsend-inference-gateway
+        models:
+            gpt-6.1-sol:
+                api: openai-responses
 allowed_remote_resources:
     - https://raw.githubusercontent.com/fullsend-ai/fullsend/
     - https://raw.githubusercontent.com/fullsend-ai/agents/
