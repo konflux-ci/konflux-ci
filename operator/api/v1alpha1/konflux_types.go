@@ -262,6 +262,12 @@ type DefaultTenantConfig struct {
 	// Defaults to true if not specified.
 	// +optional
 	Enabled *bool `json:"enabled,omitempty"`
+
+	// LocalQueue opts into provisioning a Kueue LocalQueue in default-tenant.
+	// Copied to KonfluxDefaultTenant.spec.localQueue when the child CR is applied.
+	// Defaults to omitted/disabled (no LocalQueue).
+	// +optional
+	LocalQueue *DefaultTenantLocalQueueSpec `json:"localQueue,omitempty"`
 }
 
 // ComponentMetricsConfig controls Prometheus scrape resources for underlying services.

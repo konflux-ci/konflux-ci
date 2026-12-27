@@ -322,6 +322,101 @@ var _ = Describe("Konflux Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
+		It("copies defaultTenant.localQueue onto the KonfluxDefaultTenant CR", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			enabled := true
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					InstallationType: konfluxv1alpha1.InstallationTypeStandard,
+					DefaultTenant: &konfluxv1alpha1.DefaultTenantConfig{
+						LocalQueue: &konfluxv1alpha1.DefaultTenantLocalQueueSpec{
+							Enabled:      &enabled,
+							Name:         "custom-queue",
+							ClusterQueue: "custom-cq",
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			tenant := &konfluxv1alpha1.KonfluxDefaultTenant{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, tenant)).To(Succeed())
+				g.Expect(tenant.Spec.LocalQueue).NotTo(BeNil())
+				g.Expect(tenant.Spec.LocalQueue.IsEnabled()).To(BeTrue())
+				g.Expect(tenant.Spec.LocalQueue.Name).To(Equal("custom-queue"))
+				g.Expect(tenant.Spec.LocalQueue.ClusterQueue).To(Equal("custom-cq"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("clears child localQueue fields when the parent removes or resets them via SSA", func(ctx context.Context) {
+			startManager(createTestClusterInfo())
+
+			enabled := true
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec: konfluxv1alpha1.KonfluxSpec{
+					InstallationType: konfluxv1alpha1.InstallationTypeStandard,
+					DefaultTenant: &konfluxv1alpha1.DefaultTenantConfig{
+						LocalQueue: &konfluxv1alpha1.DefaultTenantLocalQueueSpec{
+							Enabled:      &enabled,
+							Name:         "custom-queue",
+							ClusterQueue: "custom-cq",
+						},
+					},
+				},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+
+			By("waiting for custom localQueue to land on the child")
+			Eventually(func(g Gomega) {
+				tenant := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, tenant)).To(Succeed())
+				g.Expect(tenant.Spec.LocalQueue).NotTo(BeNil())
+				g.Expect(tenant.Spec.LocalQueue.Name).To(Equal("custom-queue"))
+				g.Expect(tenant.Spec.LocalQueue.ClusterQueue).To(Equal("custom-cq"))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("resetting name/clusterQueue to empty on the parent (defaults)")
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.Konflux{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
+				g.Expect(updated.Spec.DefaultTenant).NotTo(BeNil())
+				g.Expect(updated.Spec.DefaultTenant.LocalQueue).NotTo(BeNil())
+				updated.Spec.DefaultTenant.LocalQueue.Name = ""
+				updated.Spec.DefaultTenant.LocalQueue.ClusterQueue = ""
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				tenant := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, tenant)).To(Succeed())
+				g.Expect(tenant.Spec.LocalQueue).NotTo(BeNil())
+				g.Expect(tenant.Spec.LocalQueue.IsEnabled()).To(BeTrue())
+				g.Expect(tenant.Spec.LocalQueue.Name).To(BeEmpty())
+				g.Expect(tenant.Spec.LocalQueue.ClusterQueue).To(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("removing localQueue from the parent entirely")
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.Konflux{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
+				g.Expect(updated.Spec.DefaultTenant).NotTo(BeNil())
+				updated.Spec.DefaultTenant.LocalQueue = nil
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				tenant := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, tenant)).To(Succeed())
+				g.Expect(tenant.Spec.LocalQueue).To(BeNil())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
 		It("should not create DefaultTenant CR when disabled in standard installation type", func(ctx context.Context) {
 			startManager(createTestClusterInfo())
 

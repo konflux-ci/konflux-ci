@@ -94,4 +94,23 @@ const (
 	// ReasonBundleDistributionDisabled indicates that cluster CA bundle distribution is
 	// intentionally disabled (either explicitly or via platform default).
 	ReasonBundleDistributionDisabled = "BundleDistributionDisabled"
+
+	// ReasonLocalQueueProvisioned indicates the opted-in LocalQueue was applied.
+	ReasonLocalQueueProvisioned = "LocalQueueProvisioned"
+
+	// ReasonLocalQueueAPIMissing indicates LocalQueue is opted in but the Kueue
+	// LocalQueue API is not installed.
+	ReasonLocalQueueAPIMissing = "LocalQueueAPIMissing"
+
+	// ReasonLocalQueueClusterQueueMissing indicates LocalQueue is opted in but the
+	// referenced ClusterQueue does not exist yet.
+	ReasonLocalQueueClusterQueueMissing = "LocalQueueClusterQueueMissing"
+
+	// ReasonLocalQueueConflict indicates a same-named unmanaged LocalQueue exists
+	// and was left alone (no adoption).
+	ReasonLocalQueueConflict = "LocalQueueConflict"
+
+	// ReasonLocalQueueReplacing indicates an owned LocalQueue is terminating after
+	// delete for an immutable ClusterQueue replace; reconcile will retry.
+	ReasonLocalQueueReplacing = "LocalQueueReplacing"
 )

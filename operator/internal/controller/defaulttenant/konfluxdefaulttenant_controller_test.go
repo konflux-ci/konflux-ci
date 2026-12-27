@@ -18,6 +18,7 @@ package defaulttenant
 
 import (
 	"context"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -33,6 +34,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/constant"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/internalregistry"
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 )
 
 const (
@@ -438,6 +440,374 @@ var _ = Describe("KonfluxDefaultTenant Controller", func() {
 				g.Expect(k8sClient.Get(ctx, targetNN, got)).To(Succeed())
 				g.Expect(got.Data[corev1.DockerConfigJsonKey]).To(Equal(rotatedData))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
+	Context("LocalQueue opt-in", Ordered, func() {
+		BeforeAll(func() {
+			Expect(k8sClient.Create(ctx, &tenantsync.ClusterQueue{
+				TypeMeta: metav1.TypeMeta{
+					APIVersion: tenantsync.GroupVersion.String(),
+					Kind:       "ClusterQueue",
+				},
+				ObjectMeta: metav1.ObjectMeta{Name: DefaultLocalQueueClusterQueue},
+			})).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, &tenantsync.ClusterQueue{
+					ObjectMeta: metav1.ObjectMeta{Name: DefaultLocalQueueClusterQueue},
+				})
+			})
+
+			enabled := true
+			Expect(k8sClient.Create(ctx, &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxDefaultTenantSpec{
+					LocalQueue: &konfluxv1alpha1.DefaultTenantLocalQueueSpec{
+						Enabled: &enabled,
+					},
+				},
+			})).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil())
+				g.Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		AfterAll(func() {
+			testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxDefaultTenant{ObjectMeta: metav1.ObjectMeta{Name: CRName}})
+		})
+
+		It("creates the default LocalQueue in default-tenant", func() {
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(DefaultLocalQueueClusterQueue))
+
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				lqCond := meta.FindStatusCondition(dt.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)
+				g.Expect(lqCond).NotTo(BeNil())
+				g.Expect(lqCond.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(lqCond.Reason).To(Equal(condition.ReasonLocalQueueProvisioned))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("recreates the owned LocalQueue after deletion", func() {
+			var deletedUID types.UID
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				deletedUID = lq.UID
+				g.Expect(k8sClient.Delete(ctx, lq)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				g.Expect(lq.UID).NotTo(Equal(deletedUID))
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(DefaultLocalQueueClusterQueue))
+				g.Expect(lq.GetOwnerReferences()).NotTo(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("replaces an owned LocalQueue when clusterQueue changes", func() {
+			const newCQ = "replacement-cluster-queue"
+			Expect(k8sClient.Create(ctx, &tenantsync.ClusterQueue{
+				TypeMeta: metav1.TypeMeta{
+					APIVersion: tenantsync.GroupVersion.String(),
+					Kind:       "ClusterQueue",
+				},
+				ObjectMeta: metav1.ObjectMeta{Name: newCQ},
+			})).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, &tenantsync.ClusterQueue{
+					ObjectMeta: metav1.ObjectMeta{Name: newCQ},
+				})
+			})
+
+			var oldUID types.UID
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				oldUID = lq.UID
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(DefaultLocalQueueClusterQueue))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				g.Expect(dt.Spec.LocalQueue).NotTo(BeNil())
+				dt.Spec.LocalQueue.ClusterQueue = newCQ
+				g.Expect(k8sClient.Update(ctx, dt)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(newCQ))
+				g.Expect(lq.UID).NotTo(Equal(oldUID))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("removes the owned LocalQueue when opt-in is disabled", func() {
+			Eventually(func(g Gomega) {
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				dt.Spec.LocalQueue = nil
+				g.Expect(k8sClient.Update(ctx, dt)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				err := k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "owned LocalQueue should be cleaned up")
+
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				g.Expect(meta.FindStatusCondition(dt.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)).
+					To(BeNil(), "opt-out must clear LocalQueueProvisioned")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
+	Context("LocalQueue failed rename", Ordered, func() {
+		const (
+			renameFailureSourceCQ     = "failed-rename-source-cq"
+			renameFailureMissingCQ    = "failed-rename-missing-cq"
+			renameFailureOldQueue     = "failed-rename-old-queue"
+			renameFailureMissingQueue = "failed-rename-missing-target-queue"
+			renameFailureConflictQ    = "failed-rename-conflict-queue"
+		)
+
+		BeforeAll(func() {
+			Expect(k8sClient.Create(ctx, &tenantsync.ClusterQueue{
+				TypeMeta: metav1.TypeMeta{
+					APIVersion: tenantsync.GroupVersion.String(),
+					Kind:       "ClusterQueue",
+				},
+				ObjectMeta: metav1.ObjectMeta{Name: renameFailureSourceCQ},
+			})).To(Succeed())
+			DeferCleanup(func() {
+				_ = k8sClient.Delete(ctx, &tenantsync.ClusterQueue{
+					ObjectMeta: metav1.ObjectMeta{Name: renameFailureSourceCQ},
+				})
+			})
+
+			enabled := true
+			Expect(k8sClient.Create(ctx, &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxDefaultTenantSpec{
+					LocalQueue: &konfluxv1alpha1.DefaultTenantLocalQueueSpec{
+						Enabled:      &enabled,
+						Name:         renameFailureOldQueue,
+						ClusterQueue: renameFailureSourceCQ,
+					},
+				},
+			})).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil())
+				g.Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		AfterAll(func() {
+			testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			})
+			_ = k8sClient.Delete(ctx, desiredLocalQueue(renameFailureOldQueue, renameFailureSourceCQ))
+			_ = k8sClient.Delete(ctx, desiredLocalQueue(renameFailureConflictQ, renameFailureSourceCQ))
+		})
+
+		It("preserves the working queue when the renamed queue target ClusterQueue is missing", func() {
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				g.Expect(updated.Spec.LocalQueue).NotTo(BeNil())
+				updated.Spec.LocalQueue.Name = renameFailureMissingQueue
+				updated.Spec.LocalQueue.ClusterQueue = renameFailureMissingCQ
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				lqCond := meta.FindStatusCondition(updated.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)
+				g.Expect(lqCond).NotTo(BeNil())
+				g.Expect(lqCond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(lqCond.Reason).To(Equal(condition.ReasonLocalQueueClusterQueueMissing))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Consistently(func(g Gomega) {
+				oldQueue := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      renameFailureOldQueue,
+					Namespace: DefaultTenantNamespace,
+				}, oldQueue)).To(Succeed())
+				g.Expect(oldQueue.Spec.ClusterQueue).To(Equal(renameFailureSourceCQ))
+			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+
+			missingQueue := &tenantsync.LocalQueue{}
+			err := k8sClient.Get(ctx, types.NamespacedName{
+				Name:      renameFailureMissingQueue,
+				Namespace: DefaultTenantNamespace,
+			}, missingQueue)
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(), "missing-target LocalQueue should not be created")
+		})
+
+		It("preserves the working queue when the renamed name conflicts with an unmanaged queue", func() {
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				g.Expect(updated.Spec.LocalQueue).NotTo(BeNil())
+				updated.Spec.LocalQueue.Name = renameFailureOldQueue
+				updated.Spec.LocalQueue.ClusterQueue = renameFailureSourceCQ
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				lqCond := meta.FindStatusCondition(updated.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)
+				g.Expect(lqCond).NotTo(BeNil())
+				g.Expect(lqCond.Status).To(Equal(metav1.ConditionTrue))
+				g.Expect(lqCond.Reason).To(Equal(condition.ReasonLocalQueueProvisioned))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			unmanaged := desiredLocalQueue(renameFailureConflictQ, renameFailureSourceCQ)
+			unmanaged.SetLabels(map[string]string{"managed-by": "administrator"})
+			Expect(k8sClient.Create(ctx, unmanaged)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				g.Expect(updated.Spec.LocalQueue).NotTo(BeNil())
+				updated.Spec.LocalQueue.Name = renameFailureConflictQ
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				lqCond := meta.FindStatusCondition(updated.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)
+				g.Expect(lqCond).NotTo(BeNil())
+				g.Expect(lqCond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(lqCond.Reason).To(Equal(condition.ReasonLocalQueueConflict))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Consistently(func(g Gomega) {
+				oldQueue := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      renameFailureOldQueue,
+					Namespace: DefaultTenantNamespace,
+				}, oldQueue)).To(Succeed())
+				g.Expect(oldQueue.Spec.ClusterQueue).To(Equal(renameFailureSourceCQ))
+
+				conflictQueue := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      renameFailureConflictQ,
+					Namespace: DefaultTenantNamespace,
+				}, conflictQueue)).To(Succeed())
+				g.Expect(conflictQueue.GetOwnerReferences()).To(BeEmpty())
+				g.Expect(conflictQueue.Labels).NotTo(HaveKey(constant.KonfluxOwnerLabel))
+			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Context("LocalQueue unmanaged conflict", Ordered, func() {
+		const adminCQ = "admin-managed-cq"
+
+		BeforeAll(func() {
+			unmanaged := desiredLocalQueue(DefaultLocalQueueName, adminCQ)
+			Expect(k8sClient.Create(ctx, unmanaged)).To(Succeed())
+
+			enabled := true
+			Expect(k8sClient.Create(ctx, &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxDefaultTenantSpec{
+					LocalQueue: &konfluxv1alpha1.DefaultTenantLocalQueueSpec{Enabled: &enabled},
+				},
+			})).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil())
+				g.Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		AfterAll(func() {
+			testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxDefaultTenant{ObjectMeta: metav1.ObjectMeta{Name: CRName}})
+			_ = k8sClient.Delete(ctx, desiredLocalQueue(DefaultLocalQueueName, adminCQ))
+		})
+
+		It("does not adopt a pre-existing unmanaged LocalQueue", func() {
+			Consistently(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(adminCQ))
+				g.Expect(lq.GetOwnerReferences()).To(BeEmpty())
+				g.Expect(lq.GetLabels()).NotTo(HaveKey(constant.KonfluxOwnerLabel))
+
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				lqCond := meta.FindStatusCondition(dt.Status.Conditions, constant.ConditionTypeLocalQueueProvisioned)
+				g.Expect(lqCond).NotTo(BeNil())
+				g.Expect(lqCond.Status).To(Equal(metav1.ConditionFalse))
+				g.Expect(lqCond.Reason).To(Equal(condition.ReasonLocalQueueConflict))
+				readyCond := meta.FindStatusCondition(dt.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil())
+				g.Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		})
+
+		It("does not delete the unmanaged LocalQueue when opt-in is disabled", func() {
+			Eventually(func(g Gomega) {
+				dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, dt)).To(Succeed())
+				dt.Spec.LocalQueue = nil
+				g.Expect(k8sClient.Update(ctx, dt)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			Consistently(func(g Gomega) {
+				lq := &tenantsync.LocalQueue{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      DefaultLocalQueueName,
+					Namespace: DefaultTenantNamespace,
+				}, lq)).To(Succeed())
+				g.Expect(lq.Spec.ClusterQueue).To(Equal(adminCQ))
+				g.Expect(lq.GetOwnerReferences()).To(BeEmpty())
+			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
 	})
 })

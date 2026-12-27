@@ -553,6 +553,36 @@ spec:
                       Enabled controls whether the default tenant is created.
                       Defaults to true if not specified.
                     type: boolean
+                  localQueue:
+                    description: |-
+                      LocalQueue opts into provisioning a Kueue LocalQueue in default-tenant.
+                      Copied to KonfluxDefaultTenant.spec.localQueue when the child CR is applied.
+                      Defaults to omitted/disabled (no LocalQueue).
+                    properties:
+                      clusterQueue:
+                        description: |-
+                          ClusterQueue is the hub ClusterQueue name referenced by the LocalQueue.
+                          Defaults to cluster-pipeline-queue when empty.
+                          Kueue treats LocalQueue.spec.clusterQueue as immutable; when this value
+                          changes for an owned queue, the controller delete+recreates the LocalQueue
+                          (and refuses replace if the target ClusterQueue does not exist).
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                      enabled:
+                        description: |-
+                          Enabled controls whether the LocalQueue is created/reconciled.
+                          Defaults to false when omitted. Enabling does not adopt a pre-existing
+                          unmanaged LocalQueue of the same name.
+                        type: boolean
+                      name:
+                        description: |-
+                          Name is the LocalQueue object name. Defaults to pipelines-queue
+                          (tekton-kueue default) when empty.
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                        type: string
+                    type: object
                 type: object
               enterpriseContract:
                 description: |-

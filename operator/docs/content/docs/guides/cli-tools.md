@@ -41,6 +41,17 @@ so the script does not manage them.
 ./create-tenant.sh -n <namespace> -u <admin-user>
 ```
 
+Optional Kueue LocalQueue (`-q` / `--enable-local-queue`, or
+`ENABLE_KUEUE_LOCAL_QUEUE=1`): creates `pipelines-queue` pointing at
+`cluster-pipeline-queue` (override with `--cluster-queue`) when absent.
+An existing same-name LocalQueue with that ClusterQueue is left unchanged
+(no `kubectl apply`, so administrator fields such as `stopPolicy` are not
+pruned); a different ClusterQueue is a conflict error. Requires
+`kueue.x-k8s.io/v1beta2` LocalQueue/ClusterQueue APIs (same pin as
+default-tenant / tenant-sync; Kind MultiKueue uses `dependencies/kueue`,
+currently Kueue v0.19.x) and an existing ClusterQueue. To retarget, delete
+the LocalQueue (or choose a new name) and re-run with `-q`.
+
 Run `./create-tenant.sh -h` for the full list of options.
 
 ## setup-release.sh

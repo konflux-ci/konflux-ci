@@ -213,6 +213,12 @@ spec:
   # Defaults to true if not specified.
   defaultTenant:
     enabled: true
+    # Opt into a Kueue LocalQueue in default-tenant. Requires the
+    # LocalQueue API and an existing ClusterQueue. Defaults to omitted/off.
+    # localQueue:
+    #   enabled: true
+    #   # clusterQueue: cluster-pipeline-queue   # default when omitted
+    #   # name: pipelines-queue                  # tekton-kueue default when omitted
   # telemetry:
   #   # Enabled controls whether segment-bridge telemetry resources are deployed.
   #   # Defaults to false if not specified.

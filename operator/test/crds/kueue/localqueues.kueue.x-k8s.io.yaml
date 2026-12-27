@@ -1,0 +1,41 @@
+# Minimal LocalQueue CRD for envtest (default-tenant LocalQueue reconcile).
+# Models Kueue v1beta2 clusterQueue immutability; other spec/status fields opaque.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: localqueues.kueue.x-k8s.io
+spec:
+  group: kueue.x-k8s.io
+  names:
+    kind: LocalQueue
+    listKind: LocalQueueList
+    plural: localqueues
+    singular: localqueue
+  scope: Namespaced
+  versions:
+    - name: v1beta2
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            apiVersion:
+              type: string
+            kind:
+              type: string
+            metadata:
+              type: object
+            spec:
+              type: object
+              properties:
+                clusterQueue:
+                  type: string
+                  maxLength: 253
+                  x-kubernetes-validations:
+                    - rule: self == oldSelf
+                      message: field is immutable
+              x-kubernetes-preserve-unknown-fields: true
+            status:
+              type: object
+              x-kubernetes-preserve-unknown-fields: true

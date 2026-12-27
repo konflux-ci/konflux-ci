@@ -37,31 +37,76 @@ subjects:
 apiVersion: v1
 data:
   create-tenant.sh: "#!/bin/bash -e\n\n# Script to create a new Konflux tenant namespace
-    with all required resources\n\nusage() {\n    cat <<EOF\nUsage: $(basename \"$0\")
-    -n <namespace> -u <admin-user>\n\nCreate a new Konflux tenant namespace with all
-    required resources.\n\nRequired arguments:\n  -n, --namespace    Name of the tenant
-    namespace to create\n  -u, --admin-user   Name of the admin user (e.g., user1@konflux.dev)\n\nExample:\n
-    \ $(basename \"$0\") -n my-tenant -u user1@konflux.dev\nEOF\n}\n\n# Parse arguments\nwhile
-    [[ $# -gt 0 ]]; do\n    case $1 in\n        -n|--namespace)\n            NAMESPACE=\"$2\"\n
-    \           shift 2\n            ;;\n        -u|--admin-user)\n            ADMIN_USER=\"$2\"\n
-    \           shift 2\n            ;;\n        -h|--help)\n            usage\n            exit
-    0\n            ;;\n        *)\n            echo \"Unknown option: $1\" >&2\n            usage
-    >&2\n            exit 1\n            ;;\n    esac\ndone\n\n# Validate required
-    arguments\nif [[ -z \"${NAMESPACE:-}\" ]]; then\n    echo \"Error: Namespace is
-    required\" >&2\n    usage >&2\n    exit 1\nfi\n\nif [[ -z \"${ADMIN_USER:-}\"
-    ]]; then\n    echo \"Error: Admin user is required\" >&2\n    usage >&2\n    exit
-    1\nfi\n\necho \"\U0001F3D7️  Creating Konflux tenant namespace: ${NAMESPACE}\"\n\n#
-    Create the namespace with tenant label\necho \"\U0001F4E6 Creating namespace...\"\nkubectl
-    apply -f - <<EOF\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: ${NAMESPACE}\n
-    \ labels:\n    konflux-ci.dev/type: tenant\nEOF\n\n# Create RoleBinding for admin
-    user\necho \"\U0001F451 Creating RoleBinding for admin user: ${ADMIN_USER}...\"\nkubectl
-    apply -f - <<EOF\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n
-    \ name: ${ADMIN_USER%%@*}-konflux-admin\n  namespace: ${NAMESPACE}\nroleRef:\n
-    \ apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n-
-    kind: User\n  name: ${ADMIN_USER}\n  apiGroup: rbac.authorization.k8s.io\nEOF\n\necho
+    with all required resources.\n# Note: this script needs to be compatible with
+    Bash 3.x to support both macOS and Linux.\n\n# KEEP IN SYNC with setup-release.sh
+    apply_tenant_localqueue (same YAML / defaults).\n# Create-only / leave-alone:
+    never kubectl apply an existing LocalQueue (would prune\n# administrator fields
+    such as stopPolicy). Matches operator no-adopt for unmanaged queues.\napply_tenant_localqueue()
+    {\n    local ns=\"$1\"\n    local cq=\"${2:-cluster-pipeline-queue}\"\n    local
+    name=\"${3:-pipelines-queue}\"\n    local existing_cq\n    echo \"\U0001F4CB Creating
+    LocalQueue '${name}' in '${ns}' (clusterQueue=${cq})...\"\n    if ! kubectl get
+    clusterqueue \"${cq}\" >/dev/null 2>&1; then\n        echo \"Error: ClusterQueue
+    '${cq}' not found; create it (or fix --cluster-queue) before enabling LocalQueue\"
+    >&2\n        exit 1\n    fi\n    if kubectl get localqueue \"${name}\" -n \"${ns}\"
+    >/dev/null 2>&1; then\n        existing_cq=\"$(kubectl get localqueue \"${name}\"
+    -n \"${ns}\" -o jsonpath='{.spec.clusterQueue}')\"\n        if [[ \"${existing_cq}\"
+    == \"${cq}\" ]]; then\n            echo \"✅ LocalQueue '${name}' already exists
+    in '${ns}' (clusterQueue=${cq}); leaving unchanged\"\n            return 0\n        fi\n
+    \       echo \"Error: LocalQueue '${name}' in '${ns}' already exists with clusterQueue='${existing_cq}',
+    not '${cq}'.\" >&2\n        echo \"  Refusing to modify an existing LocalQueue.
+    Delete it or pick a different name, then re-run with -q.\" >&2\n        exit 1\n
+    \   fi\n    kubectl create -f - <<EOF\napiVersion: kueue.x-k8s.io/v1beta2\nkind:
+    LocalQueue\nmetadata:\n  name: ${name}\n  namespace: ${ns}\nspec:\n  clusterQueue:
+    ${cq}\nEOF\n}\n\nusage() {\n    cat <<EOF\nUsage: $(basename \"$0\") -n <namespace>
+    -u <admin-user> [OPTIONS]\n\nCreate a new Konflux tenant namespace with all required
+    resources.\n\nRequired arguments:\n  -n, --namespace    Name of the tenant namespace
+    to create\n  -u, --admin-user   Name of the admin user (e.g., user1@konflux.dev)\n\nOptions:\n
+    \ -q, --enable-local-queue\n                     Create a Kueue LocalQueue (pipelines-queue)
+    in the\n                     namespace if absent. Existing same-name queues are\n
+    \                    left unchanged when they already point at the\n                     requested
+    ClusterQueue; a different ClusterQueue is\n                     a conflict error
+    (no modify/adopt). Requires the\n                     Kueue LocalQueue API and
+    an existing ClusterQueue.\n                     Also accepted via ENABLE_KUEUE_LOCAL_QUEUE=1.\n
+    \ --cluster-queue <name>\n                     ClusterQueue for the LocalQueue
+    (default:\n                     cluster-pipeline-queue). Only used with -q.\n
+    \                    If a LocalQueue already exists with another\n                     ClusterQueue,
+    delete it (or use a new name) first.\n  -h, --help         Show this help message\n\nExample:\n
+    \ $(basename \"$0\") -n my-tenant -u user1@konflux.dev\n  $(basename \"$0\") -n
+    my-tenant -u user1@konflux.dev -q\nEOF\n}\n\n# Require a present, non-option operand
+    for flags that take a value.\n# Prevents e.g. `--cluster-queue -q` from swallowing
+    -q as the ClusterQueue name.\nrequire_option_arg() {\n    local opt=\"$1\"\n    local
+    val=\"${2-}\"\n    if [[ -z \"$val\" || \"$val\" == -* ]]; then\n        echo
+    \"Error: ${opt} requires a value (got '${val:-<missing>}')\" >&2\n        usage
+    >&2\n        exit 1\n    fi\n}\n\n# Parse arguments\nENABLE_LOCAL_QUEUE=false\nif
+    [[ \"${ENABLE_KUEUE_LOCAL_QUEUE:-}\" == \"1\" || \"${ENABLE_KUEUE_LOCAL_QUEUE:-}\"
+    == \"true\" ]]; then\n    ENABLE_LOCAL_QUEUE=true\nfi\nCLUSTER_QUEUE=\"cluster-pipeline-queue\"\n\nwhile
+    [[ $# -gt 0 ]]; do\n    case $1 in\n        -n|--namespace)\n            require_option_arg
+    \"$1\" \"${2-}\"\n            NAMESPACE=\"$2\"\n            shift 2\n            ;;\n
+    \       -u|--admin-user)\n            require_option_arg \"$1\" \"${2-}\"\n            ADMIN_USER=\"$2\"\n
+    \           shift 2\n            ;;\n        -q|--enable-local-queue)\n            ENABLE_LOCAL_QUEUE=true\n
+    \           shift\n            ;;\n        --cluster-queue)\n            require_option_arg
+    \"$1\" \"${2-}\"\n            CLUSTER_QUEUE=\"$2\"\n            shift 2\n            ;;\n
+    \       -h|--help)\n            usage\n            exit 0\n            ;;\n        *)\n
+    \           echo \"Unknown option: $1\" >&2\n            usage >&2\n            exit
+    1\n            ;;\n    esac\ndone\n\n# Validate required arguments\nif [[ -z \"${NAMESPACE:-}\"
+    ]]; then\n    echo \"Error: Namespace is required\" >&2\n    usage >&2\n    exit
+    1\nfi\n\nif [[ -z \"${ADMIN_USER:-}\" ]]; then\n    echo \"Error: Admin user is
+    required\" >&2\n    usage >&2\n    exit 1\nfi\n\necho \"\U0001F3D7️  Creating
+    Konflux tenant namespace: ${NAMESPACE}\"\n\n# Create the namespace with tenant
+    label\necho \"\U0001F4E6 Creating namespace...\"\nkubectl apply -f - <<EOF\napiVersion:
+    v1\nkind: Namespace\nmetadata:\n  name: ${NAMESPACE}\n  labels:\n    konflux-ci.dev/type:
+    tenant\nEOF\n\n# Create RoleBinding for admin user\necho \"\U0001F451 Creating
+    RoleBinding for admin user: ${ADMIN_USER}...\"\nkubectl apply -f - <<EOF\napiVersion:
+    rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: ${ADMIN_USER%%@*}-konflux-admin\n
+    \ namespace: ${NAMESPACE}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind:
+    ClusterRole\n  name: konflux-admin-user-actions\nsubjects:\n- kind: User\n  name:
+    ${ADMIN_USER}\n  apiGroup: rbac.authorization.k8s.io\nEOF\n\nif [[ \"${ENABLE_LOCAL_QUEUE}\"
+    == \"true\" ]]; then\n    apply_tenant_localqueue \"${NAMESPACE}\" \"${CLUSTER_QUEUE}\"\nfi\n\necho
     \"✅ Tenant namespace '${NAMESPACE}' created successfully!\"\necho \"\"\necho \"Resources
     created:\"\necho \"  - Namespace: ${NAMESPACE} (with label konflux-ci.dev/type:
-    tenant)\"\necho \"  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\n"
+    tenant)\"\necho \"  - RoleBinding: ${ADMIN_USER%%@*}-konflux-admin -> ClusterRole/konflux-admin-user-actions\"\nif
+    [[ \"${ENABLE_LOCAL_QUEUE}\" == \"true\" ]]; then\n    echo \"  - LocalQueue:
+    pipelines-queue -> ClusterQueue/${CLUSTER_QUEUE}\"\nfi\n"
 kind: ConfigMap
 metadata:
   name: create-tenant
@@ -75,7 +120,26 @@ data:
     in the tenant namespace.\n# Note: this script needs to be compatible with Bash
     3.x to support both macOS and Linux.\n\nset -o pipefail\nset -eu\n\nWAIT_TIMEOUT=120
     \ # seconds to wait for ImageRepositories to become ready\nPOLL_INTERVAL=5   #
-    seconds between polls\n\nusage() {\n    cat <<EOF\nUsage: $(basename \"$0\") [OPTIONS]\n\nSet
+    seconds between polls\n\n# KEEP IN SYNC with create-tenant.sh apply_tenant_localqueue
+    (same YAML / defaults).\n# Create-only / leave-alone: never kubectl apply an existing
+    LocalQueue (would prune\n# administrator fields such as stopPolicy). Matches operator
+    no-adopt for unmanaged queues.\napply_tenant_localqueue() {\n    local ns=\"$1\"\n
+    \   local cq=\"${2:-cluster-pipeline-queue}\"\n    local name=\"${3:-pipelines-queue}\"\n
+    \   local existing_cq\n    echo \"\U0001F4CB Creating LocalQueue '${name}' in
+    '${ns}' (clusterQueue=${cq})...\"\n    if ! kubectl get clusterqueue \"${cq}\"
+    >/dev/null 2>&1; then\n        echo \"Error: ClusterQueue '${cq}' not found; create
+    it (or fix --cluster-queue) before enabling LocalQueue\" >&2\n        exit 1\n
+    \   fi\n    if kubectl get localqueue \"${name}\" -n \"${ns}\" >/dev/null 2>&1;
+    then\n        existing_cq=\"$(kubectl get localqueue \"${name}\" -n \"${ns}\"
+    -o jsonpath='{.spec.clusterQueue}')\"\n        if [[ \"${existing_cq}\" == \"${cq}\"
+    ]]; then\n            echo \"✅ LocalQueue '${name}' already exists in '${ns}'
+    (clusterQueue=${cq}); leaving unchanged\"\n            return 0\n        fi\n
+    \       echo \"Error: LocalQueue '${name}' in '${ns}' already exists with clusterQueue='${existing_cq}',
+    not '${cq}'.\" >&2\n        echo \"  Refusing to modify an existing LocalQueue.
+    Delete it or pick a different name, then re-run with -q.\" >&2\n        exit 1\n
+    \   fi\n    kubectl create -f - <<EOF\napiVersion: kueue.x-k8s.io/v1beta2\nkind:
+    LocalQueue\nmetadata:\n  name: ${name}\n  namespace: ${ns}\nspec:\n  clusterQueue:
+    ${cq}\nEOF\n}\n\nusage() {\n    cat <<EOF\nUsage: $(basename \"$0\") [OPTIONS]\n\nSet
     up release resources for a Konflux application. Creates a managed namespace\nwith
     ImageRepositories, EnterpriseContractPolicy, and ReleasePlanAdmission,\nand a
     ReleasePlan in the tenant namespace.\n\nOptions:\n  -t, --tenant-namespace    Source
@@ -99,35 +163,48 @@ data:
     (default: production)\n  -I, --image-name-prefix   Prefix for Quay image repository
     names. Must be unique\n                            across concurrent CI runs to
     avoid credential collisions.\n                            (default: auto-generated
-    from managed namespace + random suffix)\n  -h, --help                Show this
-    help message\n\nExamples:\n  # Use all defaults with auto-detected components\n
-    \ $(basename \"$0\")\n\n  # Set up release for a specific application (auto-detects
-    its components)\n  $(basename \"$0\") -a my-app\n\n  # Specify a custom managed
-    namespace\n  $(basename \"$0\") -m my-managed-ns\n\n  # Explicitly specify components\n
-    \ $(basename \"$0\") -c component-a -c component-b\n\n  # Full customization\n
-    \ $(basename \"$0\") -t my-tenant -m my-managed -a my-app -c comp1 -c comp2\nEOF\n}\n\n#
-    Wait for an ImageRepository to reach \"ready\" state\nwait_for_imagerepository()
-    {\n    local name=\"$1\"\n    local elapsed=0\n    while [[ $elapsed -lt $WAIT_TIMEOUT
-    ]]; do\n        local state\n        state=$(kubectl get imagerepository \"${name}\"
-    -n \"${MANAGED_NS}\" \\\n            -o jsonpath='{.status.state}' 2>/dev/null
-    || true)\n        if [[ \"${state}\" == \"ready\" ]]; then\n            return
-    0\n        fi\n        sleep \"${POLL_INTERVAL}\"\n        elapsed=$((elapsed
-    + POLL_INTERVAL))\n    done\n    echo \"Error: ImageRepository '${name}' did not
-    become ready within ${WAIT_TIMEOUT}s\"\n    echo \"  Current state: $(kubectl
-    get imagerepository \"${name}\" -n \"${MANAGED_NS}\" -o jsonpath='{.status.state}'
-    2>/dev/null || echo 'unknown')\"\n    echo \"  Message: $(kubectl get imagerepository
-    \"${name}\" -n \"${MANAGED_NS}\" -o jsonpath='{.status.message}' 2>/dev/null ||
-    echo 'none')\"\n    return 1\n}\n\n# Parse arguments\nTENANT_NS=\"default-tenant\"\nMANAGED_NS=\"default-managed-tenant\"\nAPPLICATION=\"sample-component\"\nPRODUCT_VERSION=\"0.1\"\nCONFORMA_POLICY=\"default\"\nRELEASE_NAME=\"local-release\"\n#
+    from managed namespace + random suffix)\n  -q, --enable-local-queue  Create a
+    Kueue LocalQueue (pipelines-queue) in the\n                            managed
+    namespace if absent; leave same-CQ queues\n                            unchanged;
+    conflict if CQ differs (no modify/adopt).\n                            Also via
+    ENABLE_KUEUE_LOCAL_QUEUE=1.\n  --cluster-queue <name>    ClusterQueue for that
+    LocalQueue (default:\n                            cluster-pipeline-queue). Only
+    used with -q.\n  -h, --help                Show this help message\n\nExamples:\n
+    \ # Use all defaults with auto-detected components\n  $(basename \"$0\")\n\n  #
+    Set up release for a specific application (auto-detects its components)\n  $(basename
+    \"$0\") -a my-app\n\n  # Specify a custom managed namespace\n  $(basename \"$0\")
+    -m my-managed-ns\n\n  # Explicitly specify components\n  $(basename \"$0\") -c
+    component-a -c component-b\n\n  # Full customization\n  $(basename \"$0\") -t
+    my-tenant -m my-managed -a my-app -c comp1 -c comp2\nEOF\n}\n\n# Wait for an ImageRepository
+    to reach \"ready\" state\nwait_for_imagerepository() {\n    local name=\"$1\"\n
+    \   local elapsed=0\n    while [[ $elapsed -lt $WAIT_TIMEOUT ]]; do\n        local
+    state\n        state=$(kubectl get imagerepository \"${name}\" -n \"${MANAGED_NS}\"
+    \\\n            -o jsonpath='{.status.state}' 2>/dev/null || true)\n        if
+    [[ \"${state}\" == \"ready\" ]]; then\n            return 0\n        fi\n        sleep
+    \"${POLL_INTERVAL}\"\n        elapsed=$((elapsed + POLL_INTERVAL))\n    done\n
+    \   echo \"Error: ImageRepository '${name}' did not become ready within ${WAIT_TIMEOUT}s\"\n
+    \   echo \"  Current state: $(kubectl get imagerepository \"${name}\" -n \"${MANAGED_NS}\"
+    -o jsonpath='{.status.state}' 2>/dev/null || echo 'unknown')\"\n    echo \"  Message:
+    $(kubectl get imagerepository \"${name}\" -n \"${MANAGED_NS}\" -o jsonpath='{.status.message}'
+    2>/dev/null || echo 'none')\"\n    return 1\n}\n\n# Parse arguments\nTENANT_NS=\"default-tenant\"\nMANAGED_NS=\"default-managed-tenant\"\nAPPLICATION=\"sample-component\"\nPRODUCT_VERSION=\"0.1\"\nCONFORMA_POLICY=\"default\"\nRELEASE_NAME=\"local-release\"\n#
     release-service's author webhook rejects ReleasePlans authored by a service\n#
     account, and only derives an author when the label is absent -- so this\n# must
     be set explicitly, at create time, to a non-serviceaccount identity.\n# Must be
     a valid Kubernetes label value (no '@'; use '.' for email-like values).\nRELEASE_AUTHOR=\"konflux-ci.noreply\"\n#
     renovate: datasource=git-refs depName=https://github.com/konflux-ci/release-service-catalog
-    currentValue=development\nCATALOG_REVISION=\"cf3b0fc897c1bf48d19a8ab999c9223971cce6a2\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\n\nwhile
+    currentValue=development\nCATALOG_REVISION=\"cf3b0fc897c1bf48d19a8ab999c9223971cce6a2\"\nIMAGE_NAME_PREFIX=\"\"\nCOMPONENTS=()\nENABLE_LOCAL_QUEUE=false\nif
+    [[ \"${ENABLE_KUEUE_LOCAL_QUEUE:-}\" == \"1\" || \"${ENABLE_KUEUE_LOCAL_QUEUE:-}\"
+    == \"true\" ]]; then\n    ENABLE_LOCAL_QUEUE=true\nfi\nCLUSTER_QUEUE=\"cluster-pipeline-queue\"\n\nwhile
     [[ $# -gt 0 ]]; do\n    case $1 in\n        -t|--tenant-namespace)\n            TENANT_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -m|--managed-namespace)\n            MANAGED_NS=\"$2\"\n
     \           shift 2\n            ;;\n        -a|--application)\n            APPLICATION=\"$2\"\n
     \           shift 2\n            ;;\n        -p|--product-name)\n            PRODUCT_NAME=\"$2\"\n
+    \           shift 2\n            ;;\n        -q|--enable-local-queue)\n            ENABLE_LOCAL_QUEUE=true\n
+    \           shift\n            ;;\n        --cluster-queue)\n            # Reject
+    missing / option-looking operands (e.g. `--cluster-queue -q`).\n            if
+    [[ $# -lt 2 || -z \"${2-}\" || \"${2-}\" == -* ]]; then\n                echo
+    \"Error: --cluster-queue requires a value (got '${2:-<missing>}')\" >&2\n                usage
+    >&2\n                exit 1\n            fi\n            CLUSTER_QUEUE=\"$2\"\n
     \           shift 2\n            ;;\n        -v|--product-version)\n            PRODUCT_VERSION=\"$2\"\n
     \           shift 2\n            ;;\n        -c|--component)\n            COMPONENTS+=(\"$2\")\n
     \           shift 2\n            ;;\n        -e|--conforma-policy)\n            CONFORMA_POLICY=\"$2\"\n
@@ -174,27 +251,28 @@ data:
     \"\"\n\n# Step 1: Create managed namespace\necho \"\U0001F4E6 Creating managed
     namespace '${MANAGED_NS}'...\"\nkubectl apply -f - <<EOF\napiVersion: v1\nkind:
     Namespace\nmetadata:\n  name: ${MANAGED_NS}\n  labels:\n    konflux-ci.dev/type:
-    tenant\nEOF\n\n# Step 2: On OpenShift, create a ConfigMap to inject the cluster-wide
-    trusted CA bundle\nif [[ \"${IS_OPENSHIFT}\" == \"true\" ]]; then\n    echo \"\U0001F512
-    OpenShift detected — creating trusted-ca ConfigMap in '${MANAGED_NS}'...\"\n    #
-    Use server-side apply with --force-conflicts because this ConfigMap is also\n
-    \   # managed by a Kyverno policy in some environments. Plain apply would fail
-    with\n    # resource version conflicts when both managers update the resource
-    concurrently.\n    kubectl apply --server-side --force-conflicts -f - <<EOF\napiVersion:
-    v1\nkind: ConfigMap\nmetadata:\n  name: trusted-ca\n  namespace: ${MANAGED_NS}\n
-    \ labels:\n    config.openshift.io/inject-trusted-cabundle: \"true\"\ndata: {}\nEOF\nfi\n\n#
-    Step 3: Copy EnterpriseContractPolicy from enterprise-contract-service namespace\necho
-    \"\U0001F4DC Copying EnterpriseContractPolicy '${CONFORMA_POLICY}' from enterprise-contract-service
-    namespace...\"\nCONFORMA_POLICY_SPEC=$(kubectl get enterprisecontractpolicy \"${CONFORMA_POLICY}\"
-    -n enterprise-contract-service \\\n    -o jsonpath='{.spec}')\nkubectl apply -f
-    - <<EOF\napiVersion: appstudio.redhat.com/v1alpha1\nkind: EnterpriseContractPolicy\nmetadata:\n
-    \ name: ${CONFORMA_POLICY}\n  namespace: ${MANAGED_NS}\nspec: ${CONFORMA_POLICY_SPEC}\nEOF\n\n#
-    Step 4: Create RoleBinding for authenticated users\necho \"\U0001F517 Creating
-    RoleBinding for authenticated users...\"\nkubectl apply -f - <<EOF\napiVersion:
-    rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: authenticated-konflux-viewer\n
-    \ namespace: ${MANAGED_NS}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n
-    \ kind: ClusterRole\n  name: konflux-viewer-user-actions\nsubjects:\n  - kind:
-    Group\n    name: system:authenticated\n    apiGroup: rbac.authorization.k8s.io\nEOF\n\n#
+    tenant\nEOF\n\nif [[ \"${ENABLE_LOCAL_QUEUE}\" == \"true\" ]]; then\n    apply_tenant_localqueue
+    \"${MANAGED_NS}\" \"${CLUSTER_QUEUE}\"\nfi\n\n# Step 2: On OpenShift, create a
+    ConfigMap to inject the cluster-wide trusted CA bundle\nif [[ \"${IS_OPENSHIFT}\"
+    == \"true\" ]]; then\n    echo \"\U0001F512 OpenShift detected — creating trusted-ca
+    ConfigMap in '${MANAGED_NS}'...\"\n    # Use server-side apply with --force-conflicts
+    because this ConfigMap is also\n    # managed by a Kyverno policy in some environments.
+    Plain apply would fail with\n    # resource version conflicts when both managers
+    update the resource concurrently.\n    kubectl apply --server-side --force-conflicts
+    -f - <<EOF\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: trusted-ca\n  namespace:
+    ${MANAGED_NS}\n  labels:\n    config.openshift.io/inject-trusted-cabundle: \"true\"\ndata:
+    {}\nEOF\nfi\n\n# Step 3: Copy EnterpriseContractPolicy from enterprise-contract-service
+    namespace\necho \"\U0001F4DC Copying EnterpriseContractPolicy '${CONFORMA_POLICY}'
+    from enterprise-contract-service namespace...\"\nCONFORMA_POLICY_SPEC=$(kubectl
+    get enterprisecontractpolicy \"${CONFORMA_POLICY}\" -n enterprise-contract-service
+    \\\n    -o jsonpath='{.spec}')\nkubectl apply -f - <<EOF\napiVersion: appstudio.redhat.com/v1alpha1\nkind:
+    EnterpriseContractPolicy\nmetadata:\n  name: ${CONFORMA_POLICY}\n  namespace:
+    ${MANAGED_NS}\nspec: ${CONFORMA_POLICY_SPEC}\nEOF\n\n# Step 4: Create RoleBinding
+    for authenticated users\necho \"\U0001F517 Creating RoleBinding for authenticated
+    users...\"\nkubectl apply -f - <<EOF\napiVersion: rbac.authorization.k8s.io/v1\nkind:
+    RoleBinding\nmetadata:\n  name: authenticated-konflux-viewer\n  namespace: ${MANAGED_NS}\nroleRef:\n
+    \ apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: konflux-viewer-user-actions\nsubjects:\n
+    \ - kind: Group\n    name: system:authenticated\n    apiGroup: rbac.authorization.k8s.io\nEOF\n\n#
     Step 5: Create ImageRepository for trusted-artifacts\necho \"\U0001F5BC️  Creating
     ImageRepository for trusted-artifacts...\"\nkubectl apply -f - <<EOF\napiVersion:
     appstudio.redhat.com/v1alpha1\nkind: ImageRepository\nmetadata:\n  name: trusted-artifacts\n

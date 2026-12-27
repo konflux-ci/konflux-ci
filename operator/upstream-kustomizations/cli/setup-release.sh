@@ -11,6 +11,40 @@ set -eu
 WAIT_TIMEOUT=120  # seconds to wait for ImageRepositories to become ready
 POLL_INTERVAL=5   # seconds between polls
 
+# KEEP IN SYNC with create-tenant.sh apply_tenant_localqueue (same YAML / defaults).
+# Create-only / leave-alone: never kubectl apply an existing LocalQueue (would prune
+# administrator fields such as stopPolicy). Matches operator no-adopt for unmanaged queues.
+apply_tenant_localqueue() {
+    local ns="$1"
+    local cq="${2:-cluster-pipeline-queue}"
+    local name="${3:-pipelines-queue}"
+    local existing_cq
+    echo "📋 Creating LocalQueue '${name}' in '${ns}' (clusterQueue=${cq})..."
+    if ! kubectl get clusterqueue "${cq}" >/dev/null 2>&1; then
+        echo "Error: ClusterQueue '${cq}' not found; create it (or fix --cluster-queue) before enabling LocalQueue" >&2
+        exit 1
+    fi
+    if kubectl get localqueue "${name}" -n "${ns}" >/dev/null 2>&1; then
+        existing_cq="$(kubectl get localqueue "${name}" -n "${ns}" -o jsonpath='{.spec.clusterQueue}')"
+        if [[ "${existing_cq}" == "${cq}" ]]; then
+            echo "✅ LocalQueue '${name}' already exists in '${ns}' (clusterQueue=${cq}); leaving unchanged"
+            return 0
+        fi
+        echo "Error: LocalQueue '${name}' in '${ns}' already exists with clusterQueue='${existing_cq}', not '${cq}'." >&2
+        echo "  Refusing to modify an existing LocalQueue. Delete it or pick a different name, then re-run with -q." >&2
+        exit 1
+    fi
+    kubectl create -f - <<EOF
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: ${name}
+  namespace: ${ns}
+spec:
+  clusterQueue: ${cq}
+EOF
+}
+
 usage() {
     cat <<EOF
 Usage: $(basename "$0") [OPTIONS]
@@ -43,6 +77,12 @@ Options:
   -I, --image-name-prefix   Prefix for Quay image repository names. Must be unique
                             across concurrent CI runs to avoid credential collisions.
                             (default: auto-generated from managed namespace + random suffix)
+  -q, --enable-local-queue  Create a Kueue LocalQueue (pipelines-queue) in the
+                            managed namespace if absent; leave same-CQ queues
+                            unchanged; conflict if CQ differs (no modify/adopt).
+                            Also via ENABLE_KUEUE_LOCAL_QUEUE=1.
+  --cluster-queue <name>    ClusterQueue for that LocalQueue (default:
+                            cluster-pipeline-queue). Only used with -q.
   -h, --help                Show this help message
 
 Examples:
@@ -99,6 +139,11 @@ RELEASE_AUTHOR="konflux-ci.noreply"
 CATALOG_REVISION="cf3b0fc897c1bf48d19a8ab999c9223971cce6a2"
 IMAGE_NAME_PREFIX=""
 COMPONENTS=()
+ENABLE_LOCAL_QUEUE=false
+if [[ "${ENABLE_KUEUE_LOCAL_QUEUE:-}" == "1" || "${ENABLE_KUEUE_LOCAL_QUEUE:-}" == "true" ]]; then
+    ENABLE_LOCAL_QUEUE=true
+fi
+CLUSTER_QUEUE="cluster-pipeline-queue"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -116,6 +161,20 @@ while [[ $# -gt 0 ]]; do
             ;;
         -p|--product-name)
             PRODUCT_NAME="$2"
+            shift 2
+            ;;
+        -q|--enable-local-queue)
+            ENABLE_LOCAL_QUEUE=true
+            shift
+            ;;
+        --cluster-queue)
+            # Reject missing / option-looking operands (e.g. `--cluster-queue -q`).
+            if [[ $# -lt 2 || -z "${2-}" || "${2-}" == -* ]]; then
+                echo "Error: --cluster-queue requires a value (got '${2:-<missing>}')" >&2
+                usage >&2
+                exit 1
+            fi
+            CLUSTER_QUEUE="$2"
             shift 2
             ;;
         -v|--product-version)
@@ -226,6 +285,10 @@ metadata:
   labels:
     konflux-ci.dev/type: tenant
 EOF
+
+if [[ "${ENABLE_LOCAL_QUEUE}" == "true" ]]; then
+    apply_tenant_localqueue "${MANAGED_NS}" "${CLUSTER_QUEUE}"
+fi
 
 # Step 2: On OpenShift, create a ConfigMap to inject the cluster-wide trusted CA bundle
 if [[ "${IS_OPENSHIFT}" == "true" ]]; then

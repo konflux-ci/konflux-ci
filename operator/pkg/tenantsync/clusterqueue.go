@@ -57,3 +57,43 @@ func (in *ClusterQueue) DeepCopy() *ClusterQueue {
 func (in *ClusterQueue) DeepCopyObject() runtime.Object {
 	return in.DeepCopy()
 }
+
+// ClusterQueueList is a list of ClusterQueue (required for typed client Get/List).
+// +kubebuilder:object:generate=false
+type ClusterQueueList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []ClusterQueue `json:"items"`
+}
+
+// GetObjectKind implements runtime.Object.
+func (in *ClusterQueueList) GetObjectKind() schema.ObjectKind { return &in.TypeMeta }
+
+// DeepCopyInto copies the receiver into out.
+func (in *ClusterQueueList) DeepCopyInto(out *ClusterQueueList) {
+	*out = *in
+	out.TypeMeta = in.TypeMeta
+	in.ListMeta.DeepCopyInto(&out.ListMeta)
+	if in.Items != nil {
+		in, out := &in.Items, &out.Items
+		*out = make([]ClusterQueue, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
+}
+
+// DeepCopy returns a deep copy of ClusterQueueList.
+func (in *ClusterQueueList) DeepCopy() *ClusterQueueList {
+	if in == nil {
+		return nil
+	}
+	out := new(ClusterQueueList)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject implements runtime.Object.
+func (in *ClusterQueueList) DeepCopyObject() runtime.Object {
+	return in.DeepCopy()
+}

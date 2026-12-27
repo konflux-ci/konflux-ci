@@ -20,11 +20,52 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
+// DefaultTenantLocalQueueSpec opts into creating a Kueue LocalQueue in the
+// default-tenant namespace. Omitted or enabled=false creates nothing
+// and only orphan-cleans queues this controller already owns. If a same-named
+// LocalQueue already exists and is not controlled by KonfluxDefaultTenant,
+// enablement leaves it alone (no adoption) so opt-out cannot delete an
+// administrator-managed queue.
+type DefaultTenantLocalQueueSpec struct {
+	// Enabled controls whether the LocalQueue is created/reconciled.
+	// Defaults to false when omitted. Enabling does not adopt a pre-existing
+	// unmanaged LocalQueue of the same name.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// ClusterQueue is the hub ClusterQueue name referenced by the LocalQueue.
+	// Defaults to cluster-pipeline-queue when empty.
+	// Kueue treats LocalQueue.spec.clusterQueue as immutable; when this value
+	// changes for an owned queue, the controller delete+recreates the LocalQueue
+	// (and refuses replace if the target ClusterQueue does not exist).
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ClusterQueue string `json:"clusterQueue,omitempty"`
+
+	// Name is the LocalQueue object name. Defaults to pipelines-queue
+	// (tekton-kueue default) when empty.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name,omitempty"`
+}
+
+// IsEnabled reports whether LocalQueue provisioning is opted in.
+func (s *DefaultTenantLocalQueueSpec) IsEnabled() bool {
+	return s != nil && s.Enabled != nil && *s.Enabled
+}
 
 // KonfluxDefaultTenantSpec defines the desired state of KonfluxDefaultTenant.
-type KonfluxDefaultTenantSpec struct{}
+type KonfluxDefaultTenantSpec struct {
+	// LocalQueue opts into provisioning a Kueue LocalQueue in default-tenant.
+	// Requires the Kueue LocalQueue API on the cluster. When opted in and the
+	// API is absent, the controller sets LocalQueueProvisioned=False and
+	// Ready=False (reason LocalQueueAPIMissing) and requeues; reconcile does
+	// not return a hard apply error.
+	// +optional
+	LocalQueue *DefaultTenantLocalQueueSpec `json:"localQueue,omitempty"`
+}
 
 // KonfluxDefaultTenantStatus defines the observed state of KonfluxDefaultTenant.
 type KonfluxDefaultTenantStatus struct {

@@ -50,6 +50,7 @@ var _ = BeforeSuite(func() {
 	Expect((&KonfluxDefaultTenantReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
+		APIReader:   mgr.GetAPIReader(),
 		ObjectStore: objectStore,
 	}).SetupWithManager(mgr)).To(Succeed())
 	testutil.StartManager(testEnv, mgr)

@@ -69,6 +69,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/version"
 	// +kubebuilder:scaffold:imports
 )
@@ -87,6 +88,7 @@ func init() {
 	utilruntime.Must(securityv1.Install(scheme))
 
 	utilruntime.Must(konfluxv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(tenantsync.AddToScheme(scheme))
 	// +kubebuilder:scaffold:scheme
 }
 
@@ -477,6 +479,7 @@ func main() {
 	if err = (&defaulttenant.KonfluxDefaultTenantReconciler{
 		Client:      mgr.GetClient(),
 		Scheme:      mgr.GetScheme(),
+		APIReader:   mgr.GetAPIReader(),
 		ObjectStore: objectStore,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxDefaultTenant")
