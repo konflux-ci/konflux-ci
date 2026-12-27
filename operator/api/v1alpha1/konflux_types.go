@@ -340,6 +340,7 @@ type KonfluxStatus struct {
 // +kubebuilder:printcolumn:name="UI-URL",type="string",JSONPath=".status.uiURL",description="URL to access the Konflux UI"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'konflux'",message="Konflux CR must be named 'konflux'. Only one instance is allowed per cluster."
+// +kubebuilder:validation:XValidation:rule="(self.spec.installationType == '' ? 'standard' : self.spec.installationType) == (oldSelf.spec.installationType == '' ? 'standard' : oldSelf.spec.installationType)",message="spec.installationType is immutable and cannot be changed after creation."
 
 // Konflux is the Schema for the konfluxes API.
 type Konflux struct {
