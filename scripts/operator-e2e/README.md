@@ -29,6 +29,12 @@ Override with `METRICS_GINKGO_LABEL_FILTER` (see `run-metrics-integration-tests.
 
 Catalog: `test/go-tests/pkg/metricsauth.DefaultCatalog()` (`group: operator` or `component` per target; `scrapeTokenSecret` and `metricsCASecret` for verified HTTPS operands).
 
+The `image-controller` target needs image-controller, which is off by default. `operator/config/samples/konflux-e2e.yaml` turns it on, and `deploy-local.sh` picks that CR when `QUAY_TOKEN` and `QUAY_ORGANIZATION` are set. Without it, that test times out after 5 minutes. To check the other targets on such a cluster, skip it:
+
+```bash
+bash scripts/operator-e2e/run-metrics-integration-tests.sh "$PWD" -ginkgo.skip=image-controller
+```
+
 ## OpenShift UWM metrics tests
 
 `openshift/run-metrics-openshift-tests.sh` runs `test/go-tests/metricsopenshift` against **user-workload Prometheus** (not port-forward direct scrape). Proves ServiceMonitors are picked up by UWM (`up{namespace,service}==1`) plus HTTPS scrape contract (ServiceMonitor, `prometheus-scrape-token`, verified TLS: `insecureSkipVerify=false`, `tlsConfig.ca`, `serverName`, metrics-reader CRB). UWM readiness (enable flag, Prometheus pods, optional canary) runs in the suite `BeforeSuite` (`pkg/metricsopenshift/wait.go`).

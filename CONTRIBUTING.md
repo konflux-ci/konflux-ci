@@ -365,7 +365,13 @@ source test/e2e/e2e.env
 ./test/e2e/run-e2e.sh
 ```
 
-The script runs proxy integration tests and the conformance suite. Demo-user fixtures
+The script runs the proxy integration tests, the OpenShift UWM metrics tests (only when the
+`openshift-user-workload-monitoring` namespace exists), the metrics integration tests, and then
+the conformance suite. One of the metrics tests scrapes image-controller, which is off by
+default. Set `QUAY_TOKEN` and `QUAY_ORGANIZATION` in `scripts/deploy-local.env` before
+deploying, and `deploy-local.sh` picks `konflux-e2e.yaml`, which turns image-controller on.
+To run the metrics tests on their own, or skip that one, see `scripts/operator-e2e/README.md`.
+Demo-user fixtures
 (`deploy-test-resources.sh`) are skipped unless `E2E_DEPLOY_TEST_RESOURCES=true` is set
 (for Kind Dex `proxy-dex` RBAC; see `test/e2e/e2e.env.template`). GHA and Tekton enable
 fixtures in CI; OpenShift overlay e2e does not need them.
