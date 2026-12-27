@@ -1,13 +1,13 @@
 package github
 
 import (
-	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/gofri/go-github-ratelimit/v2/github_ratelimit"
 	"github.com/gofri/go-github-ratelimit/v2/github_ratelimit/github_secondary_ratelimit"
-	"github.com/google/go-github/v93/github"
+	"github.com/google/go-github/v94/github"
 	"github.com/konflux-ci/konflux-ci/test/go-tests/pkg/utils"
 	"golang.org/x/oauth2"
 )
@@ -33,14 +33,13 @@ type Client struct {
 
 func NewClient(token, organization string) (*Client, error) {
 	ts := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})
-	tc := oauth2.NewClient(context.Background(), ts)
 	// https://docs.github.com/en/rest/guides/best-practices-for-integrators?apiVersion=2022-11-28#dealing-with-secondary-rate-limits
-	rateLimiter := github_ratelimit.NewClient(tc.Transport, github_secondary_ratelimit.WithSingleSleepLimit(time.Minute, nil))
+	rateLimiter := github_ratelimit.NewClient(http.DefaultTransport, github_secondary_ratelimit.WithSingleSleepLimit(time.Minute, nil))
 
 	// Wrap with retry transport so all API calls automatically retry on 5xx
 	rateLimiter.Transport = utils.NewRetryTransport(rateLimiter.Transport)
 
-	client, err := github.NewClient(github.WithHTTPClient(rateLimiter))
+	client, err := github.NewClient(github.WithTokenSource(ts), github.WithTransport(rateLimiter.Transport))
 	if err != nil {
 		return nil, fmt.Errorf("error creating GitHub client: %w", err)
 	}
