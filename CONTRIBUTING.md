@@ -115,8 +115,11 @@ need to be updated as well.
 
 To do that, run the command below and add the produced changes to your PR.
 
+Leave `.fullsend/` out. Agent prompts there start with YAML frontmatter,
+and `markdown-toc` appends a newline on every run for those files.
+
 ```bash
-find . -name "*.md" -not -path "./operator/docs/*" | while read -r file; do
+find . -name "*.md" -not -path "./operator/docs/*" -not -path "./.fullsend/*" | while read -r file; do
     npx markdown-toc $file -i
 done
 ```

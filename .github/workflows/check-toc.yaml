@@ -21,7 +21,9 @@ jobs:
 
       - name: Verify ToC
         run: |
-          find . -name "*.md" -not -path "./operator/docs/*" -not -path "./.cursor/*" -not -path "./skills/*" | while read -r file; do
+          # .fullsend agent prompts start with YAML frontmatter. markdown-toc
+          # appends a newline on every run for those files, so the check never settles.
+          find . -name "*.md" -not -path "./operator/docs/*" -not -path "./.cursor/*" -not -path "./skills/*" -not -path "./.fullsend/*" | while read -r file; do
               npx markdown-toc $file -i
           done
           if [[ $(git status --porcelain) ]]; then

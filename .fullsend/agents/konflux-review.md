@@ -32,12 +32,41 @@ shell. Do not ask for them.
    ```
 
 2. Invoke `konflux-pr-review` and follow it, including the CWE pass it
-   requires. When that skill says to skip the review, do that skip and
-   stop. Its required sentence still goes in the review body.
+   requires. When that skill says to skip the review, the skip is the
+   finished review. Overwrite the provisional file with the result
+   below, run `fullsend-check-output`, and exit. Do not continue to
+   step 3.
 
-3. For any other review, invoke `issue-labels` after the verdict and
-   before the result file. Emit `label_actions` when it recommends
-   labels. Omit `label_actions` when none apply.
+   A lock-file-only PR uses `action` `approve`, with `pr_number`,
+   `repo`, `head_sha`, and `body`, and no `findings`. The body is the
+   hidden SHA comment, then exactly `Did not use the cwe-security-review skill. Skipped: lock-file-only PR`,
+   then `Looks good to me`. Read the pull request's check state from
+   the forge. When the pull request has checks and every one has
+   succeeded, add:
+
+   ```json
+   {"reason": "Lock-file-only PR with green checks.",
+    "actions": [{"action": "add", "label": "ready-for-merge"}]}
+   ```
+
+   When a check is failing or still running, omit `label_actions`.
+
+   A companion-eligible MintMaker/Renovate parent, and a
+   `pending-upstream-image` parent, use `action` `comment`, with
+   `pr_number`, `repo`, `head_sha`, and `body`, and no `findings`. The
+   body is the hidden SHA comment, then exactly one of these sentences,
+   then `This parent was not reviewed.`:
+
+   `Did not use the cwe-security-review skill. Skipped: companion-eligible MintMaker/Renovate parent`
+
+   `Did not use the cwe-security-review skill. Skipped: pending-upstream-image parent`
+
+   Omit `label_actions` on these parents, including `ready-for-merge`
+   and `requires-manual-review`.
+
+3. For a review that was not skipped, invoke `issue-labels` after the
+   verdict and before the result file. Emit `label_actions` when it
+   recommends labels. Omit `label_actions` when none apply.
 
 ## Result
 
@@ -69,9 +98,10 @@ Use `comment` for an advisory note that should not block.
 
 The body starts with a hidden head line, then the sentence
 `konflux-pr-review` requires, then either `Looks good to me` or
-`## Review`. The hidden line is an HTML comment with no line break
-inside it: `<!-- **Head SHA:** <head_sha> -->`. Do not put a CWE
-write-up in the body. That write-up is the finding.
+`## Review`. A skip uses the body from step 2 instead. The hidden line
+is an HTML comment with no line break inside it:
+`<!-- **Head SHA:** <head_sha> -->`. Do not put a CWE write-up in the
+body. That write-up is the finding.
 
 After the final file is written, run:
 
@@ -81,4 +111,3 @@ fullsend-check-output "$FULLSEND_OUTPUT_DIR/agent-result.json"
 
 If the check fails, fix the JSON and run it again. Do not exit on a
 provisional failure file when the review finished.
-
