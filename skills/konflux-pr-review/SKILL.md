@@ -1,15 +1,17 @@
 ---
 name: konflux-pr-review
 description: >-
-  Use when reviewing pull requests in konflux-ci/konflux-ci. Covers
-  upstream/downstream hygiene and other repo-wide review checks that are easy
-  to miss in a focused feature review.
+  Use when reviewing pull requests in konflux-ci/konflux-ci. Review the
+  claimed behavior, callers, tests, and design, then apply the repo-wide
+  checks.
 ---
 
 # PR Review
 
-Apply these checks on every PR, including ones opened by agents (for example
-fullsend). Skip companion-eligible MintMaker/Renovate parents — see
+Review the change, then apply the repo checks below. This includes pull
+requests opened by agents. Skip companion-eligible MintMaker/Renovate
+parents. A companion pull request follows the companion checklist instead
+of the review section below. See
 [companion-pr-review](../companion-pr-review/SKILL.md).
 
 ## Lock-file-only PRs
@@ -27,6 +29,22 @@ companion-eligible MintMaker/Renovate parents. Keep that skill's
 sentence in the posted review body when the pass runs, including when
 it finds nothing, and when the pass is skipped. A skip says that the
 skill did not run and why.
+
+## Review the change
+
+Skip this section for a companion pull request. Use the companion skill's mechanical-diff and CI checklist. Keep the CWE pass. An unexpected structural change is escalated as that skill says.
+
+For each behavior the pull request claims, name its implementation. That is a code path or a changed value. A missing implementation, one that contradicts the claim, or an ignored error treated as success is `request-changes`. Code that matches itself while the claim is only unclear uses `comment`.
+
+For behavior the description never mentions, judge it by what a person using the change would expect. An unstated case that does the wrong thing is a finding. Grade it by the effect on that person.
+
+Trace each changed symbol to its callers, and check a new or changed default for which environments pick it up. A caller broken by the change is `request-changes`.
+
+For every deleted or changed line, check that the old behavior is preserved, replaced on purpose, or unused. A name that is still referenced after it is removed is `request-changes`.
+
+For each new branch, error return, and state transition, name the test that exercises it. The test must assert the behavior. A new branch with no test, or a test that still passes if the change is reverted, is `comment`.
+
+A style note or a nit is `comment`. Each finding names the file and line, why it matters, and how to fix it. Approve only after these checks were done on the diff.
 
 ## Upstream / downstream hygiene
 
