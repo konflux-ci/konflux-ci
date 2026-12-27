@@ -101,12 +101,20 @@ var IntegrationServiceCleanupGVKs = append([]schema.GroupVersionKind{
 	corev1.SchemeGroupVersion.WithKind("ConfigMap"),
 }, kubernetes.ComponentMetricsOrphanCleanupGVKs...)
 
+// runnerExtrasClusterRoleName is the ClusterRole with the runner rules on API groups that only
+// some environments provide. applyManifests skips it when spec.createRunnerExtrasRole is false,
+// and orphan cleanup then deletes it.
+const runnerExtrasClusterRoleName = "konflux-integration-runner-extras"
+
 // IntegrationServiceClusterScopedAllowList restricts which cluster-scoped resources can be deleted
-// during orphan cleanup. Only metrics scrape ClusterRoles and ClusterRoleBindings are listed;
-// other cluster-scoped RBAC managed by this controller is always applied and stays tracked.
+// during orphan cleanup. Only the metrics scrape ClusterRoles and ClusterRoleBindings and the optional
+// runner extras ClusterRole are listed; other cluster-scoped RBAC managed by this controller is always
+// applied and stays tracked. The konflux-integration-runner shell is installed with the operator and
+// must never be listed here.
 var IntegrationServiceClusterScopedAllowList = tracking.ClusterScopedAllowList{
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}: sets.New(
 		"integration-service-metrics-reader",
+		runnerExtrasClusterRoleName,
 	),
 	{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}: sets.New(
 		"prometheus-integration-service-metrics-reader",
@@ -139,7 +147,7 @@ type KonfluxIntegrationServiceReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,resourceNames=integration-service-leader-election-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=integration-service-leader-election-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=integration-service-componentgroup-admin-role;integration-service-componentgroup-editor-role;integration-service-componentgroup-viewer-role;integration-service-integrationtestscenario-admin-role;integration-service-integrationtestscenario-editor-role;integration-service-integrationtestscenario-viewer-role;integration-service-manager-role;integration-service-metrics-auth-role;integration-service-metrics-reader;integration-service-nudgeconfig-admin-role;integration-service-nudgeconfig-editor-role;integration-service-nudgeconfig-viewer-role;integration-service-snapshot-garbage-collector;integration-service-tekton-editor-role;konflux-integration-runner,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=integration-service-componentgroup-admin-role;integration-service-componentgroup-editor-role;integration-service-componentgroup-viewer-role;integration-service-integrationtestscenario-admin-role;integration-service-integrationtestscenario-editor-role;integration-service-integrationtestscenario-viewer-role;integration-service-manager-role;integration-service-metrics-auth-role;integration-service-metrics-reader;integration-service-nudgeconfig-admin-role;integration-service-nudgeconfig-editor-role;integration-service-nudgeconfig-viewer-role;integration-service-snapshot-garbage-collector;integration-service-tekton-editor-role;konflux-integration-runner;konflux-integration-runner-core;konflux-integration-runner-extras,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=integration-service-manager-rolebinding;integration-service-metrics-auth-rolebinding;integration-service-snapshot-garbage-collector;integration-service-tekton-role-binding;prometheus-integration-service-metrics-reader,verbs=bind
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;patch
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch;delete
@@ -279,6 +287,7 @@ func (r *KonfluxIntegrationServiceReconciler) applyManifests(ctx context.Context
 	log := logf.FromContext(ctx)
 
 	metricsEnabled := owner.Spec.ComponentMetrics.IsEnabled()
+	createRunnerExtras := owner.Spec.ShouldCreateRunnerExtrasRole()
 	deferServiceMonitor := metricsEnabled && r.TokenCreator != nil
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.Integration)
@@ -308,6 +317,13 @@ func (r *KonfluxIntegrationServiceReconciler) applyManifests(ctx context.Context
 				"name", obj.GetName(),
 				"namespace", obj.GetNamespace(),
 			)
+			continue
+		}
+
+		// The runner extras role is optional. A skipped object is never applied or tracked, so
+		// CleanupOrphans deletes an existing copy (the name is on the cluster-scoped allow-list).
+		if role, ok := obj.(*rbacv1.ClusterRole); ok && role.Name == runnerExtrasClusterRoleName && !createRunnerExtras {
+			log.V(1).Info("Skipping runner extras ClusterRole", "name", role.Name)
 			continue
 		}
 

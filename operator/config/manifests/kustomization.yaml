@@ -10,6 +10,7 @@ resources:
 - ../default/operator-rbac
 - ../default/user-rbac
 - ../default/release-rbac
+- ../default/integration-rbac
 - ../samples
 - ../scorecard
 

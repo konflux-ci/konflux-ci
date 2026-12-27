@@ -46,6 +46,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const (
@@ -1498,6 +1499,99 @@ var _ = Describe("KonfluxIntegrationService Controller", func() {
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: metricsReaderCRName}, cr)
 				g.Expect(errors.IsNotFound(err)).To(BeTrue())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Context("Runner extras ClusterRole gating via Reconcile", Serial, func() {
+		runnerRoles := func() []client.Object {
+			return []client.Object{
+				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: integrationRunnerCoreName}},
+				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: integrationRunnerExtrasName}},
+			}
+		}
+		getRole := func(ctx context.Context, name string) error {
+			return k8sClient.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRole{})
+		}
+
+		BeforeEach(func(ctx context.Context) {
+			testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxIntegrationService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			})
+			for _, role := range runnerRoles() {
+				testutil.DeleteAndWait(ctx, k8sClient, role)
+			}
+		})
+
+		It("creates core and extras when createRunnerExtrasRole is not set", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxIntegrationService{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, runnerRoles()...)
+
+			for _, name := range []string{integrationRunnerCoreName, integrationRunnerExtrasName} {
+				Eventually(func(g Gomega) {
+					g.Expect(getRole(ctx, name)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			}
+		})
+
+		It("removes extras and keeps core when createRunnerExtrasRole is false", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxIntegrationService{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, runnerRoles()...)
+
+			By("waiting until the extras role exists")
+			Eventually(func(g Gomega) {
+				g.Expect(getRole(ctx, integrationRunnerExtrasName)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("turning the extras role off")
+			disabled := false
+			Eventually(func(g Gomega) {
+				latest := &konfluxv1alpha1.KonfluxIntegrationService{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, latest)).To(Succeed())
+				latest.Spec.CreateRunnerExtrasRole = &disabled
+				g.Expect(k8sClient.Update(ctx, latest)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("waiting until the extras role is deleted")
+			Eventually(func(g Gomega) {
+				g.Expect(errors.IsNotFound(getRole(ctx, integrationRunnerExtrasName))).To(BeTrue())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("checking it stays deleted and core is untouched")
+			Consistently(func(g Gomega) {
+				g.Expect(errors.IsNotFound(getRole(ctx, integrationRunnerExtrasName))).To(BeTrue())
+			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+			Expect(getRole(ctx, integrationRunnerCoreName)).To(Succeed())
+		})
+
+		It("leaves an old operator-owned konflux-integration-runner alone during cleanup", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxIntegrationService{ObjectMeta: metav1.ObjectMeta{Name: CRName}}
+			// An upgraded cluster still holds the role the old operator made: owner labels and a
+			// controller reference to the CR, but no longer in the manifest. Cleanup skips it only
+			// because its name is not on the cluster-scoped allow-list.
+			shell := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{
+				Name: integrationRunnerShellName,
+				Labels: map[string]string{
+					constant.KonfluxOwnerLabel:     CRName,
+					constant.KonfluxComponentLabel: string(manifests.Integration),
+				},
+			}}
+
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, append(runnerRoles(), shell)...)
+			Expect(controllerutil.SetControllerReference(cr, shell, k8sClient.Scheme())).To(Succeed())
+			Expect(k8sClient.Create(ctx, shell)).To(Succeed())
+
+			By("waiting for a reconcile to apply the fragments")
+			Eventually(func(g Gomega) {
+				g.Expect(getRole(ctx, integrationRunnerCoreName)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("checking cleanup keeps the shell")
+			Consistently(func(g Gomega) {
+				g.Expect(getRole(ctx, integrationRunnerShellName)).To(Succeed())
+			}).WithTimeout(5 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
 		})
 	})
 })

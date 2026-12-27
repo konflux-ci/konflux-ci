@@ -207,7 +207,7 @@ build: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/manager ./cmd/main.go
 
 .PHONY: run
-run: manifests generate fmt vet install-user-rbac install-release-rbac ## Run a controller from your host.
+run: manifests generate fmt vet install-user-rbac install-release-rbac install-integration-rbac ## Run a controller from your host.
 	go run -ldflags "$(LDFLAGS)" ./cmd/main.go
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
@@ -278,6 +278,14 @@ install-release-rbac: manifests kustomize ## Install the release pipeline aggreg
 .PHONY: uninstall-release-rbac
 uninstall-release-rbac: kustomize ## Uninstall the release pipeline aggregation shell from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
 	$(KUSTOMIZE) build config/default/release-rbac | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
+
+.PHONY: install-integration-rbac
+install-integration-rbac: manifests kustomize ## Install the integration runner aggregation shell into the K8s cluster specified in ~/.kube/config.
+	$(KUSTOMIZE) build config/default/integration-rbac | $(KUBECTL) apply -f -
+
+.PHONY: uninstall-integration-rbac
+uninstall-integration-rbac: kustomize ## Uninstall the integration runner aggregation shell from the K8s cluster specified in ~/.kube/config. Call with ignore-not-found=true to ignore resource not found errors during deletion.
+	$(KUSTOMIZE) build config/default/integration-rbac | $(KUBECTL) delete --ignore-not-found=$(ignore-not-found) -f -
 
 .PHONY: deploy
 deploy: manifests kustomize ## Deploy controller to the K8s cluster specified in ~/.kube/config.

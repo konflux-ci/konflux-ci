@@ -106,6 +106,27 @@ type KonfluxIntegrationServiceConfigSpec struct {
 	// Clearing the field restores the platform-injected ConfigMap.
 	// +optional
 	TrustedCA *TrustedCAConfigMap `json:"trustedCA,omitempty"`
+
+	// CreateRunnerExtrasRole controls whether the operator creates the
+	// konflux-integration-runner-extras ClusterRole. That role holds the
+	// permissions on the eaas.konflux-ci.dev and ci.openshift.org API groups and is
+	// aggregated into konflux-integration-runner through the
+	// rbac.konflux-ci.dev/aggregate-to-integration-runner label.
+	// Defaults to true if not specified, which keeps the current permissions.
+	// When false, the operator does not create the role and removes it if it exists.
+	// Environments that need those permissions must then provide their own ClusterRole
+	// carrying the aggregation label.
+	// +optional
+	CreateRunnerExtrasRole *bool `json:"createRunnerExtrasRole,omitempty"`
+}
+
+// ShouldCreateRunnerExtrasRole returns true if the konflux-integration-runner-extras
+// ClusterRole should be created. Defaults to true if not specified.
+func (s *KonfluxIntegrationServiceConfigSpec) ShouldCreateRunnerExtrasRole() bool {
+	if s.CreateRunnerExtrasRole == nil {
+		return true
+	}
+	return *s.CreateRunnerExtrasRole
 }
 
 // KonfluxIntegrationServiceSpec defines the desired state of KonfluxIntegrationService.

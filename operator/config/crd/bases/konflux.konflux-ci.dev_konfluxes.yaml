@@ -1819,6 +1819,18 @@ spec:
                           Takes precedence over any CONSOLE_NAME entry in integrationControllerManager.manager.env.
                           When omitted, the upstream integration-service default applies.
                         type: string
+                      createRunnerExtrasRole:
+                        description: |-
+                          CreateRunnerExtrasRole controls whether the operator creates the
+                          konflux-integration-runner-extras ClusterRole. That role holds the
+                          permissions on the eaas.konflux-ci.dev and ci.openshift.org API groups and is
+                          aggregated into konflux-integration-runner through the
+                          rbac.konflux-ci.dev/aggregate-to-integration-runner label.
+                          Defaults to true if not specified, which keeps the current permissions.
+                          When false, the operator does not create the role and removes it if it exists.
+                          Environments that need those permissions must then provide their own ClusterRole
+                          carrying the aggregation label.
+                        type: boolean
                       finallyTimeout:
                         description: |-
                           FinallyTimeout is the timeout for finally tasks (e.g. "2h", "30m").
