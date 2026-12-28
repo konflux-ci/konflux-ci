@@ -18,10 +18,12 @@ package internalregistry
 
 import (
 	"context"
+	"fmt"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"golang.org/x/crypto/bcrypt"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -442,6 +444,65 @@ var _ = Describe("KonfluxInternalRegistry Controller", func() {
 				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
 				g.Expect(secret.Data).To(HaveKey("htpasswd"))
 				g.Expect(secret.Data["htpasswd"]).NotTo(BeEmpty())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("rotates credentials when htpasswd is tampered", func(ctx context.Context) {
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			htpasswdNN := types.NamespacedName{
+				Name:      HtpasswdSecretName,
+				Namespace: internalRegistryNamespace,
+			}
+			clientAuthNN := types.NamespacedName{
+				Name:      ClientCredentialsSecretName,
+				Namespace: internalRegistryNamespace,
+			}
+
+			By("waiting for initial credential Secrets owned by this CR to match")
+			var originalDockerConfig []byte
+			Eventually(func(g Gomega) {
+				htpasswd := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, htpasswdNN, htpasswd)).To(Succeed())
+				g.Expect(metav1.IsControlledBy(htpasswd, registry)).To(BeTrue())
+
+				clientAuth := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, clientAuthNN, clientAuth)).To(Succeed())
+				g.Expect(metav1.IsControlledBy(clientAuth, registry)).To(BeTrue())
+
+				g.Expect(registryCredentialsMatch(htpasswd, clientAuth)).To(BeTrue())
+				originalDockerConfig = append([]byte(nil), clientAuth.Data[corev1.DockerConfigJsonKey]...)
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("tampering with zot-htpasswd using a mismatched bcrypt hash")
+			tamperedHash, err := bcrypt.GenerateFromPassword([]byte("tampered-password"), bcrypt.MinCost)
+			Expect(err).NotTo(HaveOccurred())
+			tamperedEntry := []byte(fmt.Sprintf("%s:%s\n", RegistryAuthUsername, string(tamperedHash)))
+
+			Eventually(func(g Gomega) {
+				htpasswd := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, htpasswdNN, htpasswd)).To(Succeed())
+				htpasswd.Data["htpasswd"] = append([]byte(nil), tamperedEntry...)
+				g.Expect(k8sClient.Update(ctx, htpasswd)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying both Secrets are rotated and match again")
+			Eventually(func(g Gomega) {
+				htpasswd := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, htpasswdNN, htpasswd)).To(Succeed())
+				g.Expect(htpasswd.Data["htpasswd"]).NotTo(Equal(tamperedEntry))
+
+				clientAuth := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, clientAuthNN, clientAuth)).To(Succeed())
+				g.Expect(clientAuth.Data[corev1.DockerConfigJsonKey]).NotTo(Equal(originalDockerConfig))
+
+				dockerPassword, passErr := dockerConfigPassword(clientAuth)
+				g.Expect(passErr).NotTo(HaveOccurred())
+				g.Expect(htpasswdMatchesPassword(htpasswd, dockerPassword)).To(BeTrue())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
