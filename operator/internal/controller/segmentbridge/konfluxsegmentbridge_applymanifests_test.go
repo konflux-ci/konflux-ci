@@ -53,7 +53,7 @@ func TestApplyManifestsGetForComponentFailure(t *testing.T) {
 		ObjectStore: &fakeManifestSource{err: errors.New("boom")},
 	}
 
-	err := r.applyManifests(context.Background(), nil, konfluxv1alpha1.KonfluxSegmentBridgeSpec{})
+	_, err := r.applyManifests(context.Background(), nil, konfluxv1alpha1.KonfluxSegmentBridgeSpec{})
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to get parsed manifests for SegmentBridge")))
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("boom")))
 }
@@ -88,7 +88,7 @@ func TestApplyManifestsCronJobCustomizationFailure(t *testing.T) {
 		},
 	}
 
-	err := r.applyManifests(context.Background(), nil, spec)
+	_, err := r.applyManifests(context.Background(), nil, spec)
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to apply customizations to CronJob")))
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(cronJobName)))
 }
@@ -129,7 +129,7 @@ func TestApplyManifestsApplyOwnedFailure(t *testing.T) {
 		ObjectStore: &fakeManifestSource{objects: []client.Object{cm}},
 	}
 
-	err := r.applyManifests(context.Background(), tc, konfluxv1alpha1.KonfluxSegmentBridgeSpec{})
+	_, err := r.applyManifests(context.Background(), tc, konfluxv1alpha1.KonfluxSegmentBridgeSpec{})
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to apply object")))
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring(cm.Name)))
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("simulated apply failure")))

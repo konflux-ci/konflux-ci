@@ -19,10 +19,12 @@ package condition
 import (
 	"context"
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1065,5 +1067,67 @@ var _ = Describe("Conditions Helper Functions", func() {
 			Entry("an unready proxy", client.ObjectKey{Namespace: "konflux-ui", Name: "proxy"}),
 			Entry("another Deployment named Dex", client.ObjectKey{Namespace: "other-namespace", Name: "dex"}),
 		)
+	})
+
+	Describe("CronJobLastRunCondition", func() {
+		earlier := metav1.NewTime(time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC))
+		later := metav1.NewTime(time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC))
+
+		DescribeTable("derives condition from CronJob status",
+			func(status batchv1.CronJobStatus, wantStatus metav1.ConditionStatus, wantReason, wantMessage string) {
+				cj := &batchv1.CronJob{
+					ObjectMeta: metav1.ObjectMeta{Name: "segment-bridge", Namespace: "segment-bridge"},
+					Status:     status,
+				}
+				cond := CronJobLastRunCondition(cj)
+				Expect(cond.Type).To(Equal("cronjob-lastrun/segment-bridge.segment-bridge"))
+				Expect(cond.Status).To(Equal(wantStatus))
+				Expect(cond.Reason).To(Equal(wantReason))
+				Expect(cond.Message).To(Equal(wantMessage))
+			},
+			Entry("never scheduled",
+				batchv1.CronJobStatus{},
+				metav1.ConditionUnknown, ReasonCronJobNeverRun, "CronJob has not been scheduled yet"),
+			Entry("active run in progress",
+				batchv1.CronJobStatus{LastScheduleTime: &later, LastSuccessfulTime: &earlier, Active: []corev1.ObjectReference{{Name: "job-1"}}},
+				metav1.ConditionUnknown, ReasonCronJobRunning, "CronJob has an active run in progress"),
+			Entry("last scheduled run succeeded (later timestamp)",
+				batchv1.CronJobStatus{LastScheduleTime: &earlier, LastSuccessfulTime: &later},
+				metav1.ConditionTrue, ReasonCronJobLastRunSucceeded, "Last scheduled run succeeded"),
+			Entry("last scheduled run succeeded (equal timestamps)",
+				batchv1.CronJobStatus{LastScheduleTime: &earlier, LastSuccessfulTime: &earlier},
+				metav1.ConditionTrue, ReasonCronJobLastRunSucceeded, "Last scheduled run succeeded"),
+			Entry("succeeded without LastScheduleTime",
+				batchv1.CronJobStatus{LastSuccessfulTime: &earlier},
+				metav1.ConditionTrue, ReasonCronJobLastRunSucceeded, "Last scheduled run succeeded"),
+			Entry("scheduled run finished without success",
+				batchv1.CronJobStatus{LastScheduleTime: &later, LastSuccessfulTime: &earlier},
+				metav1.ConditionFalse, ReasonCronJobLastRunFailed, "Last scheduled run did not succeed"),
+			Entry("scheduled run finished with no prior success",
+				batchv1.CronJobStatus{LastScheduleTime: &earlier},
+				metav1.ConditionFalse, ReasonCronJobLastRunFailed, "Last scheduled run did not succeed"),
+		)
+
+		It("preserves the condition via WithExtraConditions without affecting Ready", func() {
+			scheme := runtime.NewScheme()
+			Expect(appsv1.AddToScheme(scheme)).To(Succeed())
+			Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+			sb := &konfluxv1alpha1.KonfluxSegmentBridge{
+				ObjectMeta: metav1.ObjectMeta{Name: "konflux-segment-bridge", Generation: 1},
+			}
+			cj := &batchv1.CronJob{
+				ObjectMeta: metav1.ObjectMeta{Name: "segment-bridge", Namespace: "segment-bridge"},
+				Status:     batchv1.CronJobStatus{LastScheduleTime: &later, LastSuccessfulTime: &earlier},
+			}
+			cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			Expect(UpdateComponentStatuses(context.Background(), cl, sb, WithExtraConditions(CronJobLastRunCondition(cj)))).To(Succeed())
+			Expect(IsConditionTrue(sb, TypeReady)).To(BeTrue())
+			lastRun := apimeta.FindStatusCondition(sb.GetConditions(), CronJobLastRunConditionType("segment-bridge", "segment-bridge"))
+			Expect(lastRun).NotTo(BeNil())
+			Expect(lastRun.Status).To(Equal(metav1.ConditionFalse))
+			Expect(lastRun.Reason).To(Equal(ReasonCronJobLastRunFailed))
+		})
 	})
 })

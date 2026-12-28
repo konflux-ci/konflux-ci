@@ -19,6 +19,7 @@ package segmentbridge
 import (
 	"context"
 	"fmt"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -848,6 +849,75 @@ var _ = Describe("KonfluxSegmentBridge Controller", func() {
 				g.Expect(k8sClient.Get(ctx, crbNN, crb)).To(Succeed())
 				g.Expect(crb.Subjects).To(Equal(originalSubjects))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
+	Context("CronJob last-run status reporting", func() {
+		BeforeEach(func() { startManager(nil) })
+
+		It("tracks CronJob.Status transitions in a separate condition without affecting Ready", func(ctx context.Context) {
+			createCR(ctx)
+
+			cjNN := types.NamespacedName{Name: cronJobName, Namespace: segmentBridgeNamespace}
+			lastRunType := condition.CronJobLastRunConditionType(segmentBridgeNamespace, cronJobName)
+
+			expectLastRun := func(wantStatus metav1.ConditionStatus, wantReason string) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					cr := &konfluxv1alpha1.KonfluxSegmentBridge{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, cr)).To(Succeed())
+					g.Expect(condition.IsConditionTrue(cr, condition.TypeReady)).To(BeTrue())
+					cond := apimeta.FindStatusCondition(cr.GetConditions(), lastRunType)
+					g.Expect(cond).NotTo(BeNil())
+					g.Expect(cond.Status).To(Equal(wantStatus))
+					g.Expect(cond.Reason).To(Equal(wantReason))
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			}
+
+			updateCronJobStatus := func(status batchv1.CronJobStatus) {
+				GinkgoHelper()
+				Eventually(func(g Gomega) {
+					cj := &batchv1.CronJob{}
+					g.Expect(k8sClient.Get(ctx, cjNN, cj)).To(Succeed())
+					cj.Status = status
+					g.Expect(k8sClient.Status().Update(ctx, cj)).To(Succeed())
+				}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			}
+
+			t1 := metav1.NewTime(time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC))
+			t2 := metav1.NewTime(time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC))
+			t3 := metav1.NewTime(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+
+			By("reporting Unknown/CronJobNeverRun before the first schedule")
+			expectLastRun(metav1.ConditionUnknown, condition.ReasonCronJobNeverRun)
+
+			By("reporting Unknown/CronJobRunning when a Job is active")
+			updateCronJobStatus(batchv1.CronJobStatus{
+				LastScheduleTime: &t1,
+				Active:           []corev1.ObjectReference{{Name: "segment-bridge-1"}},
+			})
+			expectLastRun(metav1.ConditionUnknown, condition.ReasonCronJobRunning)
+
+			By("reporting True/CronJobLastRunSucceeded when the run finishes successfully")
+			updateCronJobStatus(batchv1.CronJobStatus{
+				LastScheduleTime:   &t1,
+				LastSuccessfulTime: &t1,
+			})
+			expectLastRun(metav1.ConditionTrue, condition.ReasonCronJobLastRunSucceeded)
+
+			By("reporting False/CronJobLastRunFailed when a later scheduled run does not succeed")
+			updateCronJobStatus(batchv1.CronJobStatus{
+				LastScheduleTime:   &t2,
+				LastSuccessfulTime: &t1,
+			})
+			expectLastRun(metav1.ConditionFalse, condition.ReasonCronJobLastRunFailed)
+
+			By("recovering to True/CronJobLastRunSucceeded when a subsequent run succeeds")
+			updateCronJobStatus(batchv1.CronJobStatus{
+				LastScheduleTime:   &t3,
+				LastSuccessfulTime: &t3,
+			})
+			expectLastRun(metav1.ConditionTrue, condition.ReasonCronJobLastRunSucceeded)
 		})
 	})
 })

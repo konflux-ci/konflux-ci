@@ -133,7 +133,8 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 		FieldManager:      FieldManager,
 	})
 
-	if err := r.applyManifests(ctx, tc, segmentBridge.Spec); err != nil {
+	cronJob, err := r.applyManifests(ctx, tc, segmentBridge.Spec)
+	if err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -146,7 +147,11 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 		return errHandler.HandleCleanupError(ctx, err)
 	}
 
-	if err := condition.UpdateComponentStatuses(ctx, r.Client, segmentBridge); err != nil {
+	var statusOpts []condition.StatusOption
+	if cronJob != nil {
+		statusOpts = append(statusOpts, condition.WithExtraConditions(condition.CronJobLastRunCondition(cronJob)))
+	}
+	if err := condition.UpdateComponentStatuses(ctx, r.Client, segmentBridge, statusOpts...); err != nil {
 		return errHandler.HandleStatusUpdateError(ctx, err)
 	}
 
@@ -160,25 +165,32 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 }
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
-func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxSegmentBridgeSpec) error {
+// It returns the applied segment-bridge CronJob (with the server-populated status) when present.
+func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc *tracking.Client, spec konfluxv1alpha1.KonfluxSegmentBridgeSpec) (*batchv1.CronJob, error) {
 	objects, err := r.ObjectStore.GetForComponent(manifests.SegmentBridge)
 	if err != nil {
-		return fmt.Errorf("failed to get parsed manifests for SegmentBridge: %w", err)
+		return nil, fmt.Errorf("failed to get parsed manifests for SegmentBridge: %w", err)
 	}
 
+	var appliedCronJob *batchv1.CronJob
 	for _, obj := range objects {
-		if cronJob, ok := obj.(*batchv1.CronJob); ok && cronJob.Name == cronJobName {
-			if err := applySegmentBridgeCronJobCustomizations(cronJob, spec); err != nil {
-				return fmt.Errorf("failed to apply customizations to CronJob %s: %w", cronJob.Name, err)
+		var cronJob *batchv1.CronJob
+		if cj, ok := obj.(*batchv1.CronJob); ok && cj.Name == cronJobName {
+			if err := applySegmentBridgeCronJobCustomizations(cj, spec); err != nil {
+				return nil, fmt.Errorf("failed to apply customizations to CronJob %s: %w", cj.Name, err)
 			}
+			cronJob = cj
 		}
 
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
-			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
+			return nil, fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
 				obj.GetNamespace(), obj.GetName(), tracking.GetKind(obj), manifests.SegmentBridge, err)
 		}
+		if cronJob != nil {
+			appliedCronJob = cronJob
+		}
 	}
-	return nil
+	return appliedCronJob, nil
 }
 
 // applySegmentBridgeCronJobCustomizations applies user-defined resource and env overrides
@@ -289,7 +301,7 @@ func (r *KonfluxSegmentBridgeReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Owns(&corev1.Namespace{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Secret{}).
-		Owns(&batchv1.CronJob{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
+		Owns(&batchv1.CronJob{}, builder.WithPredicates(predicate.CronJobStatusPredicate)).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
 		Watches(&corev1.Secret{},

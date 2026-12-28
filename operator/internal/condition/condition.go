@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -163,6 +164,56 @@ func setDeploymentConditions(
 	}
 
 	return summary
+}
+
+// CronJobLastRunConditionType returns the informational last-run condition type
+// for the given CronJob namespace and name.
+func CronJobLastRunConditionType(namespace, name string) string {
+	return fmt.Sprintf("cronjob-lastrun/%s.%s", namespace, name)
+}
+
+// CronJobLastRunCondition builds a separate informational condition describing
+// the CronJob's latest execution state derived solely from CronJob.Status.
+// Assumes non-overlapping runs (concurrencyPolicy: Forbid). Under Allow (or a
+// rare Replace race), an older Job succeeding after a newer run starts can make
+// LastSuccessfulTime >= LastScheduleTime even if the newer run failed.
+// Messages are kept stable (no timestamps or Job names) to avoid unnecessary
+// status churn across repeated runs.
+func CronJobLastRunCondition(cronJob *batchv1.CronJob) metav1.Condition {
+	condType := CronJobLastRunConditionType(cronJob.Namespace, cronJob.Name)
+	status := &cronJob.Status
+
+	switch {
+	case len(status.Active) > 0:
+		return metav1.Condition{
+			Type:    condType,
+			Status:  metav1.ConditionUnknown,
+			Reason:  ReasonCronJobRunning,
+			Message: "CronJob has an active run in progress",
+		}
+	case status.LastScheduleTime == nil && status.LastSuccessfulTime == nil:
+		return metav1.Condition{
+			Type:    condType,
+			Status:  metav1.ConditionUnknown,
+			Reason:  ReasonCronJobNeverRun,
+			Message: "CronJob has not been scheduled yet",
+		}
+	case status.LastSuccessfulTime != nil &&
+		(status.LastScheduleTime == nil || !status.LastSuccessfulTime.Before(status.LastScheduleTime)):
+		return metav1.Condition{
+			Type:    condType,
+			Status:  metav1.ConditionTrue,
+			Reason:  ReasonCronJobLastRunSucceeded,
+			Message: "Last scheduled run succeeded",
+		}
+	default:
+		return metav1.Condition{
+			Type:    condType,
+			Status:  metav1.ConditionFalse,
+			Reason:  ReasonCronJobLastRunFailed,
+			Message: "Last scheduled run did not succeed",
+		}
+	}
 }
 
 // SetOverallReadyCondition sets the overall Ready condition based on the deployment status summary.
