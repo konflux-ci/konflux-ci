@@ -313,7 +313,7 @@ Use the GitHub API to create a review with per-line comments:
 
 3. **Clean up**: delete the temporary JSON file after posting.
 
-Each comment's `line` must be a line number that appears in the diff (an added or modified line on the RIGHT side). Sign the review body with `_This review was posted by **Gal's Cursor**._`
+Each comment's `line` must be a line number that appears in the diff (an added or modified line on the RIGHT side). Do not sign the review with a person's name.
 
 To reply to an existing comment thread:
 
