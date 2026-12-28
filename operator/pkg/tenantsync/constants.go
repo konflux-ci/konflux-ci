@@ -38,9 +38,30 @@ const (
 	AnnotationSourceNamespaceUID = "multikueue.konflux-ci.dev/source-namespace-uid"
 	// AnnotationSourceLocalQueueUID is the hub LocalQueue UID for a managed spoke LocalQueue.
 	AnnotationSourceLocalQueueUID = "multikueue.konflux-ci.dev/source-localqueue-uid"
+	// AnnotationSourceServiceAccountUID is the hub ServiceAccount UID for a managed spoke copy.
+	AnnotationSourceServiceAccountUID = "multikueue.konflux-ci.dev/source-serviceaccount-uid"
+	// AnnotationSourceRoleUID is the hub Role UID for a managed spoke copy.
+	AnnotationSourceRoleUID = "multikueue.konflux-ci.dev/source-role-uid"
+	// AnnotationSourceRoleBindingUID is the hub RoleBinding UID for a managed spoke copy.
+	AnnotationSourceRoleBindingUID = "multikueue.konflux-ci.dev/source-rolebinding-uid"
 
 	// ManagedByValue is written to AnnotationManagedBy.
 	ManagedByValue = "tenant-sync"
+
+	// BuildPipelineServiceAccountPrefix matches per-component build pipeline accounts.
+	BuildPipelineServiceAccountPrefix = "build-pipeline-"
+	// IntegrationRunnerServiceAccountName is the integration PipelineRun account.
+	IntegrationRunnerServiceAccountName = "konflux-integration-runner"
+	// DefaultServiceAccountName is the namespace default account and is never synced.
+	DefaultServiceAccountName = "default"
+	// BuildRunnerClusterRoleName is the ClusterRole bound to build pipeline accounts.
+	BuildRunnerClusterRoleName = "appstudio-pipelines-runner"
+	// IntegrationRunnerClusterRoleName is the ClusterRole bound to the integration runner.
+	IntegrationRunnerClusterRoleName = "konflux-integration-runner"
+	// IntegrationRunnerJobsRoleName is the namespaced Role and RoleBinding that grant
+	// the integration runner Job and pod-log access. Conformance creates both as
+	// integration-runner-jobs; that name is the sync allowlist key.
+	IntegrationRunnerJobsRoleName = "integration-runner-jobs"
 
 	// DefaultTenantSelector matches Konflux tenant namespaces (includes default-tenant).
 	// Spoke Namespace create/replace copies only the label keys from this

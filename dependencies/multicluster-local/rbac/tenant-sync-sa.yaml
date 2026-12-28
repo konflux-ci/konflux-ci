@@ -4,17 +4,23 @@
 # gain Namespace create, and tenant-sync must not gain Job/PipelineRun/Secret
 # writes. Permissions match operator/pkg/tenantsync spoke operations only.
 #
-# Ownership annotations on managed Namespaces/LocalQueues/RoleBindings are how
-# sync decides orphan GC — they are not authz. Do not grant tenants annotation
-# edit on those objects; this SA should remain the writer (see
-# operator/pkg/tenantsync annotation constants).
+# Ownership annotations on managed Namespaces, LocalQueues, ServiceAccounts,
+# Roles, and RoleBindings are how sync decides orphan GC — they are not authz.
+# Do not grant tenants annotation edit on those objects; this SA should remain
+# the writer (see operator/pkg/tenantsync annotation constants).
 #
 # Blast radius: cluster-wide Namespace/LocalQueue/RoleBinding mutate is required
-# for sync + orphan GC. Ownership checks live only in the sync binary — a stolen
-# hub Secret (tenant-sync-<spoke> kubeconfig / this token) can delete arbitrary
-# spoke Namespaces and LocalQueues. RoleBinding create is limited by k8s
-# escalation rules plus bind on ClusterRole/multikueue-sa-workload only. Treat
-# that Secret carefully; do not copy it into tenant namespaces.
+# for sync + orphan GC. Pipeline-identity sync can create ServiceAccounts in any
+# namespace and write Roles whose rules are only the Job/pod-log verbs granted
+# below. A stolen hub Secret (tenant-sync-<spoke> kubeconfig / this token) can
+# delete arbitrary spoke Namespaces and LocalQueues and perform the identity
+# grants below via the API. Treat that Secret carefully; do not copy it into
+# tenant namespaces. There is no unscoped escalate: RoleBinding create is
+# limited by k8s escalation rules plus bind on the named ClusterRoles below,
+# and a hub integration-runner-jobs Role gaining rules outside the verbs below
+# makes the spoke update fail until this ClusterRole is widened on purpose.
+# Further hardening (admission policy / narrower grants) is optional
+# defense-in-depth, not provided by Kind bootstrap.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -35,6 +41,37 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles"]
+    verbs: ["get", "list", "create", "patch", "delete", "bind"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["get", "list", "create", "patch", "delete"]
+  # bind only the runner and MultiKueue worker ClusterRoles RoleBindings
+  # reference. The ClusterRole objects themselves are applied by spoke
+  # bootstrap, not by this account.
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames:
+      - multikueue-sa-workload
+      - appstudio-pipelines-runner
+      - konflux-integration-runner
+    verbs: ["get", "bind"]
+  # Must already hold every verb copied into Role integration-runner-jobs.
+  # Kubernetes refuses Role create/patch otherwise. Keep this list aligned with
+  # grantIntegrationRunnerJobRBAC in test/go-tests/tests/conformance/setup.go.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "get", "list", "watch"]
   - apiGroups: ["kueue.x-k8s.io"]
     resources: ["localqueues"]
     verbs: ["get", "list", "create", "patch", "delete"]

@@ -460,6 +460,9 @@ func downloadScriptFromConfigMap(namespace, configMapName, key string) ([]byte, 
 
 // grantIntegrationRunnerJobRBAC creates a Role + RoleBinding so that the
 // konflux-integration-runner SA can manage Jobs and Pods in the tenant namespace.
+// Role name integration-runner-jobs is the tenant-sync allowlist key
+// (operator/pkg/tenantsync IntegrationRunnerJobsRoleName). Renaming it stops
+// the spoke copy.
 func grantIntegrationRunnerJobRBAC(hub *framework.ControllerHub, namespace string) error {
 	ctx := context.Background()
 	client := hub.CommonController.KubeRest()

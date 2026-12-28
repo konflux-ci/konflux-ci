@@ -1,4 +1,5 @@
 # MultiKueue tenant Namespace/LocalQueue sync CronJob (issue #10709).
+# Also reads pipeline ServiceAccounts, Roles, and RoleBindings to copy onto spokes (#10717).
 # Spoke kubeconfig volume mounts are added by the controller from CR refs.
 apiVersion: v1
 kind: Namespace
@@ -25,6 +26,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
     verbs: ["get", "list"]
   - apiGroups: ["kueue.x-k8s.io"]
     resources: ["localqueues"]
