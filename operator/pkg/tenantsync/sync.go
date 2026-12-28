@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -64,8 +65,10 @@ type Spoke struct {
 	Client client.Client
 }
 
-// Syncer copies selected hub tenant namespaces and LocalQueues to spokes, and
-// RoleBinds multikueue-sa-workload in each managed spoke tenant namespace (#10720).
+// Syncer copies selected hub tenant namespaces, LocalQueues, and pipeline
+// identities (ServiceAccounts, runner Roles, and runner RoleBindings) to
+// spokes, and RoleBinds multikueue-sa-workload in each managed spoke tenant
+// namespace (#10720).
 type Syncer struct {
 	Hub    client.Client
 	Spokes []Spoke
@@ -111,6 +114,9 @@ func (s *Syncer) Sync(ctx context.Context) error {
 
 	expectedNS := map[string]types.UID{}
 	expectedLQ := map[string]types.UID{} // key: namespace/name
+	expectedSA := map[string]types.UID{}
+	expectedRole := map[string]types.UID{}
+	expectedRB := map[string]types.UID{}
 
 	// Hub-side listing failures abort the run (shared inputs). Per-spoke work is
 	// aggregated so one unhealthy spoke does not block others or GC.
@@ -130,9 +136,25 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			expectedLQ[ns.Name+"/"+lq.Name] = lq.UID
 		}
 
+		hubSAs, hubRoles, hubRBs, err := s.listHubIdentities(ctx, ns.Name)
+		if err != nil {
+			return err
+		}
+		selSAs, selRoles, selRBs := selectPipelineIdentities(hubSAs, hubRoles, hubRBs)
+		for i := range selSAs {
+			expectedSA[ns.Name+"/"+selSAs[i].Name] = selSAs[i].UID
+		}
+		for i := range selRoles {
+			expectedRole[ns.Name+"/"+selRoles[i].Name] = selRoles[i].UID
+		}
+		for i := range selRBs {
+			expectedRB[ns.Name+"/"+selRBs[i].Name] = selRBs[i].UID
+		}
+
 		for _, spoke := range s.Spokes {
 			err := s.syncTenantToSpoke(
-				ctx, log, spoke, hubID, cfg.SpokeClusterQueue, selector, ns, hubLQs.Items)
+				ctx, log, spoke, hubID, cfg.SpokeClusterQueue, selector, ns, hubLQs.Items,
+				selSAs, selRoles, selRBs)
 			if err != nil {
 				log.Error(err, "spoke tenant sync failed; continuing other spokes",
 					"spoke", spoke.Name, "namespace", ns.Name)
@@ -142,7 +164,8 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	}
 
 	for _, spoke := range s.Spokes {
-		if err := s.garbageCollect(ctx, log, spoke, hubID, expectedNS, expectedLQ); err != nil {
+		if err := s.garbageCollect(
+			ctx, log, spoke, hubID, expectedNS, expectedLQ, expectedSA, expectedRole, expectedRB); err != nil {
 			log.Error(err, "spoke garbage collect failed; continuing other spokes",
 				"spoke", spoke.Name)
 			spokeErrs = append(spokeErrs, fmt.Errorf("spoke %s garbage collect: %w", spoke.Name, err))
@@ -156,7 +179,8 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	return nil
 }
 
-// syncTenantToSpoke ensures one hub tenant Namespace/LocalQueues on one spoke.
+// syncTenantToSpoke ensures one hub tenant Namespace, its LocalQueues, and its
+// pipeline identities on one spoke.
 func (s *Syncer) syncTenantToSpoke(
 	ctx context.Context,
 	log logr.Logger,
@@ -165,13 +189,17 @@ func (s *Syncer) syncTenantToSpoke(
 	tenantSelector labels.Selector,
 	hubNS *corev1.Namespace,
 	hubLQs []LocalQueue,
+	hubSAs []corev1.ServiceAccount,
+	hubRoles []rbacv1.Role,
+	hubRBs []rbacv1.RoleBinding,
 ) error {
 	claimed, err := s.ensureSpokeNamespace(ctx, log, spoke, hubID, tenantSelector, hubNS)
 	if err != nil {
 		return err
 	}
-	// Do not create/update LocalQueues or MultiKueue RoleBindings in namespaces
-	// we do not manage (pre-existing unmanaged, other hub, or source-UID mismatch).
+	// Do not create/update LocalQueues, MultiKueue RoleBindings, or pipeline
+	// identities in namespaces we do not manage (pre-existing unmanaged, other
+	// hub, or source-UID mismatch).
 	if !claimed {
 		return nil
 	}
@@ -185,7 +213,7 @@ func (s *Syncer) syncTenantToSpoke(
 	if err := s.ensureSpokeMultiKueueRoleBinding(ctx, log, spoke, hubID, hubNS); err != nil {
 		return err
 	}
-	return nil
+	return s.syncIdentitiesToSpoke(ctx, log, spoke, hubID, hubNS.Name, hubSAs, hubRoles, hubRBs)
 }
 
 func (s *Syncer) normalizedConfig() Config {
@@ -655,6 +683,9 @@ func (s *Syncer) garbageCollect(
 	hubID string,
 	expectedNS map[string]types.UID,
 	expectedLQ map[string]types.UID,
+	expectedSA map[string]types.UID,
+	expectedRole map[string]types.UID,
+	expectedRB map[string]types.UID,
 ) error {
 	var allNS corev1.NamespaceList
 	if err := spoke.Client.List(ctx, &allNS); err != nil {
@@ -677,21 +708,30 @@ func (s *Syncer) garbageCollect(
 					"want", wantUID, "have", ns.Annotations[AnnotationSourceNamespaceUID])
 				continue
 			}
-			// Still a selected tenant for this hub UID: GC orphan LocalQueues inside.
-			// RoleBinding is reconciled on the ensure path; hub Namespace still
-			// exists so RoleBinding orphan GC is a no-op here.
+			// Still a selected tenant for this hub UID: GC orphan children inside.
+			// The MultiKueue RoleBinding is reconciled on the ensure path; the
+			// hub Namespace still exists so its orphan GC is a no-op here.
 			if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
+				return err
+			}
+			if err := s.gcIdentitiesInNamespace(
+				ctx, log, spoke, hubID, ns.Name, expectedSA, expectedRole, expectedRB); err != nil {
 				return err
 			}
 			continue
 		}
 
-		// Not in current tenant selection. Still GC managed LocalQueues via
+		// Not in current tenant selection. Still GC managed children via
 		// direct hub Get (no selector): removing the tenant label must not
-		// leave spoke queues orphaned after the hub LQ is deleted. MultiKueue
-		// RoleBinding follows the same hub-Namespace presence rule. Then
+		// leave spoke objects orphaned after the hub object is deleted. The
+		// MultiKueue RoleBinding follows the same hub-Namespace presence rule.
+		// Then
 		// delete the spoke NS only if the hub NS is gone.
 		if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
+			return err
+		}
+		if err := s.gcIdentitiesInNamespace(
+			ctx, log, spoke, hubID, ns.Name, expectedSA, expectedRole, expectedRB); err != nil {
 			return err
 		}
 		if err := s.gcMultiKueueRoleBindingsInNamespace(ctx, log, spoke, hubID, ns.Name); err != nil {
