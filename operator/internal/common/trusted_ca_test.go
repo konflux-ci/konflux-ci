@@ -617,6 +617,12 @@ func TestTrustedCABundleHash(t *testing.T) {
 		cm := &corev1.ConfigMap{Data: map[string]string{"other": pem}}
 		g.Expect(TrustedCABundleHash(cm, "tls.pem")).To(gomega.BeEmpty())
 	})
+
+	t.Run("hashes empty BinaryData when key is present", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		cm := &corev1.ConfigMap{BinaryData: map[string][]byte{"tls.pem": {}}}
+		g.Expect(TrustedCABundleHash(cm, "tls.pem")).To(gomega.Equal(contenthash.String("")))
+	})
 }
 
 func TestLookupTrustedCAHash(t *testing.T) {
@@ -753,6 +759,64 @@ func TestTrustedCAHashForApply(t *testing.T) {
 		g.Expect(hash).To(gomega.BeEmpty())
 	})
 
+	t.Run("returns empty when the platform bundle Data is empty on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: TrustedCAConfigMapName, Namespace: target.Namespace},
+			Data:       map[string]string{TrustedCADefaultFileVolumePath: ""},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm, liveDeployment(liveHash)).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, openShiftClusterInfo(t), nil, target)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns empty when the platform bundle BinaryData is empty on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: TrustedCAConfigMapName, Namespace: target.Namespace},
+			BinaryData: map[string][]byte{TrustedCADefaultFileVolumePath: {}},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm, liveDeployment(liveHash)).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, openShiftClusterInfo(t), nil, target)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
+	t.Run("hashes non-empty platform bundle BinaryData on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: TrustedCAConfigMapName, Namespace: target.Namespace},
+			BinaryData: map[string][]byte{TrustedCADefaultFileVolumePath: []byte(pem)},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm, liveDeployment(liveHash)).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, openShiftClusterInfo(t), nil, target)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.Equal(contenthash.String(pem)))
+	})
+
+	t.Run("returns empty when the platform ConfigMap is missing on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(liveDeployment(liveHash)).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, openShiftClusterInfo(t), nil, target)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
+	t.Run("returns Get error when reading platform ConfigMap fails on OpenShift", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		forbidden := errors.NewForbidden(
+			schema.GroupResource{Resource: "configmaps"}, TrustedCAConfigMapName, fmt.Errorf("denied"))
+		c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(_ context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+				return forbidden
+			},
+		}).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, openShiftClusterInfo(t), nil, target)
+		g.Expect(err).To(gomega.Equal(forbidden))
+		g.Expect(hash).To(gomega.BeEmpty())
+	})
+
 	t.Run("returns empty when spec is nil on a non-OpenShift cluster", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		cm := &corev1.ConfigMap{
@@ -775,6 +839,20 @@ func TestTrustedCAHashForApply(t *testing.T) {
 		hash, err := TrustedCAHashForApply(context.Background(), c, nil, spec, target)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		g.Expect(hash).To(gomega.Equal(contenthash.String(pem)))
+	})
+
+	t.Run("hashes empty user Data instead of preserving live hash", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: spec.Name, Namespace: target.Namespace},
+			Data:       map[string]string{spec.Key: ""},
+		}
+		prevHash := contenthash.String(pem)
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm, liveDeployment(prevHash)).Build()
+		hash, err := TrustedCAHashForApply(context.Background(), c, nil, spec, target)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(hash).To(gomega.Equal(contenthash.String("")))
+		g.Expect(hash).NotTo(gomega.Equal(prevHash))
 	})
 
 	t.Run("returns empty when the ConfigMap and Deployment are missing", func(t *testing.T) {
