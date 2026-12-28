@@ -956,20 +956,33 @@ func ExtractTokenForUser(client crclient.Client, user, pass string) (string, err
 }
 
 func GetIdTokenForUser(header, user, pass string) (string, error) {
-	return getIdTokenForUserWithRetry(header, user, pass,
-		proxyAPITransientRetryTimeout, konfluxReadyPollInterval)
+	return doTokenRequestWithRetry(func() (*http.Request, error) {
+		return buildConfidentialTokenRequest(header, user, pass)
+	}, proxyAPITransientRetryTimeout, konfluxReadyPollInterval)
 }
 
-// getIdTokenForUserWithRetry retries transient Dex token-endpoint
-// failures (connection errors, 5xx, empty bodies) for up to timeout,
-// polling at interval. Non-transient errors (4xx, malformed JSON) are
-// returned immediately.
-func getIdTokenForUserWithRetry(header, user, pass string, timeout, interval time.Duration) (string, error) {
+// GetIdTokenForPublicClient obtains a Dex ID token using the resource-owner
+// password grant with a public client (no client secret). Kind/local only.
+// It shares the same retry and status/body checks as GetIdTokenForUser.
+func GetIdTokenForPublicClient(clientID, user, pass string) (string, error) {
+	return doTokenRequestWithRetry(func() (*http.Request, error) {
+		return buildPublicTokenRequest(clientID, user, pass)
+	}, proxyAPITransientRetryTimeout, konfluxReadyPollInterval)
+}
+
+// tokenRequestFunc builds an HTTP request for a Dex token endpoint call.
+// It is called once per attempt, so it must be safe to call repeatedly.
+type tokenRequestFunc func() (*http.Request, error)
+
+// doTokenRequestWithRetry retries transient Dex token-endpoint failures
+// (connection errors, 5xx, empty bodies) for up to timeout, polling at
+// interval. Non-transient errors (4xx, malformed JSON) return immediately.
+func doTokenRequestWithRetry(buildReq tokenRequestFunc, timeout, interval time.Duration) (string, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 
 	for attempt := 0; ; attempt++ {
-		token, err, retryable := getIdTokenForUserOnce(header, user, pass)
+		token, err, retryable := doTokenRequestOnce(buildReq)
 		if err == nil {
 			return token, nil
 		}
@@ -986,29 +999,21 @@ func getIdTokenForUserWithRetry(header, user, pass string, timeout, interval tim
 		timeout, lastErr)
 }
 
-// getIdTokenForUserOnce performs a single token request against the Dex
-// password-grant endpoint. It returns the token on success, or an error
-// with a boolean indicating whether the caller should retry.
+// doTokenRequestOnce executes a single token request and classifies the
+// outcome. It returns (token, nil, false) on success, or ("", err, retryable)
+// on failure.
 //
 // Retryable: connection errors, HTTP 5xx, and empty response bodies
 // (Dex may restart when its projected ServiceAccount token refreshes).
 // Non-retryable: HTTP 4xx (authentication/configuration errors) and
 // malformed JSON with a non-empty body.
-func getIdTokenForUserOnce(header, user, pass string) (string, error, bool) {
-	formData := url.Values{}
-	formData.Add("grant_type", "password")
-	formData.Add("scope", "openid profile email groups")
-	formData.Add("username", user)
-	formData.Add("password", pass)
-
-	request, err := http.NewRequest("POST", tokenURL, bytes.NewBufferString(formData.Encode()))
+func doTokenRequestOnce(buildReq tokenRequestFunc) (string, error, bool) {
+	req, err := buildReq()
 	if err != nil {
 		return "", fmt.Errorf("build token request: %w", err), false
 	}
-	request.Header.Set("Authorization", "Basic "+header)
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := proxyHTTPClient.Do(request)
+	resp, err := proxyHTTPClient.Do(req)
 	if err != nil {
 		// Connection errors are retryable — Dex may be restarting.
 		return "", fmt.Errorf("dex token request failed: %w", err), true
@@ -1044,6 +1049,42 @@ func getIdTokenForUserOnce(header, user, pass string) (string, error, bool) {
 	return tokenResp.IdToken, nil, false
 }
 
+// buildConfidentialTokenRequest builds a Dex password-grant request for a
+// confidential client (with a Basic-auth client secret header).
+func buildConfidentialTokenRequest(header, user, pass string) (*http.Request, error) {
+	formData := url.Values{}
+	formData.Add("grant_type", "password")
+	formData.Add("scope", "openid profile email groups")
+	formData.Add("username", user)
+	formData.Add("password", pass)
+
+	req, err := http.NewRequest("POST", tokenURL, bytes.NewBufferString(formData.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Basic "+header)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return req, nil
+}
+
+// buildPublicTokenRequest builds a Dex password-grant request for a public
+// client (client_id in form data, no client secret).
+func buildPublicTokenRequest(clientID, user, pass string) (*http.Request, error) {
+	formData := url.Values{}
+	formData.Add("grant_type", "password")
+	formData.Add("client_id", clientID)
+	formData.Add("scope", "openid profile email groups")
+	formData.Add("username", user)
+	formData.Add("password", pass)
+
+	req, err := http.NewRequest("POST", tokenURL, bytes.NewBufferString(formData.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	return req, nil
+}
+
 // truncateBody returns body as a string, capped at 512 bytes for log
 // readability.
 func truncateBody(body []byte) string {
@@ -1052,46 +1093,6 @@ func truncateBody(body []byte) string {
 		return string(body)
 	}
 	return string(body[:maxLen]) + "...(truncated)"
-}
-
-// GetIdTokenForPublicClient obtains a Dex ID token using the resource-owner
-// password grant with a public client (no client secret). Kind/local only.
-func GetIdTokenForPublicClient(clientID, user, pass string) (string, error) {
-	formData := url.Values{}
-	formData.Add("grant_type", "password")
-	formData.Add("client_id", clientID)
-	formData.Add("scope", "openid profile email groups")
-	formData.Add("username", user)
-	formData.Add("password", pass)
-
-	request, err := http.NewRequest("POST", tokenURL, bytes.NewBufferString(formData.Encode()))
-	if err != nil {
-		return "", err
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := proxyHTTPClient.Do(request)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("dex token endpoint returned HTTP %d: %s", resp.StatusCode, string(body))
-	}
-
-	var tokenResp TokenResponse
-	if err := json.Unmarshal(body, &tokenResp); err != nil {
-		return "", fmt.Errorf("decode token response: %w (%s)", err, string(body))
-	}
-	if tokenResp.IdToken == "" {
-		return "", fmt.Errorf("dex token response missing id_token: %s", string(body))
-	}
-	return tokenResp.IdToken, nil
 }
 
 // jwtAudienceContains reports whether the JWT aud claim is want or includes want.
