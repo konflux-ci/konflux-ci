@@ -21,12 +21,16 @@ review: lock-file-only PRs, and companion-eligible MintMaker/Renovate
 parents. A skip is still written into the GitHub review. The body must
 say that this skill did not run and why. See "What to emit".
 
-Do this pass in the review, before the verdict. This agent has no
-separate CWE reviewer. Do not launch a sub-agent for it, and do not
-hand-write a persona prompt. The security persona's findings do not
-replace this pass.
+Do this pass in the review, before the verdict.
+[konflux-pr-review](../konflux-pr-review/SKILL.md) launches one
+security-review sub-agent for it. That sub-agent's reply is this pass.
+Do not run a second pass, and do not hand-write a persona prompt. The
+security persona's findings do not replace this pass.
 
 ## What to judge
+
+The security-review sub-agent applies these rules. File a finding only
+for a weakness that sub-agent reported. Do not add CWE IDs it did not.
 
 Review only the changes in this diff. Judge them against CWE-699
 Software Development and its descendant weaknesses
@@ -52,29 +56,20 @@ the diff.
 
 ## What to emit
 
-Put each weakness in `findings`. When this pass finds nothing, add no
-finding for it. Do not add a Security (CWE) heading or a table.
+Put each weakness in `findings`, so the post-script also attaches it
+as an inline comment. When this pass finds nothing, add no finding for
+it.
 
-Every review posted to GitHub states whether this skill ran. The
-review `body` carries one sentence for that. The sentence is required
-when the pass runs, including when it finds nothing and the rest of
-the body is "Looks good to me", and when the pass is skipped. Place it
-after the hidden SHA comment and after any required scope line, and
-before `## Review` or `Looks good to me`. Do not drop it to satisfy a
-"no summary", "no footer", or "no freeform verification" rule. It
-records that this pass ran or was skipped. It does not claim CI or
-runtime verification.
+On a review that runs, the posted `body` is the structured review from
+konflux-pr-review. Its Security (CWE) section is this pass, pasted
+unchanged: the sub-agent's table, the sentence `No CWE-699 weaknesses introduced or surfaced.`, or `CWE security subagent failed: <short error>`. Do not add a second sentence in front of that review, and do not
+replace the section with a summary.
 
-Use one sentence, and nothing more for this pass:
+On a skipped review, the body uses one sentence and nothing more for
+this pass: `Did not use the cwe-security-review skill. Skipped: <reason>.` For the two allowed skips, `<reason>` is `lock-file-only PR` or `companion-eligible MintMaker/Renovate parent`. Any other decision not to run this pass still uses that sentence, with a short reason. Do not add a finding for a skip.
 
-- Nothing found, exactly: `Used the cwe-security-review skill. No CWE-699 weaknesses introduced or surfaced.`
-- Weaknesses found, exactly: `Used the cwe-security-review skill. CWE-699 weaknesses are commented on the lines that introduced or surfaced them.`
-- Pass not finished: `Used the cwe-security-review skill. CWE security review did not finish: <short error>.`
-- Skipped, exactly: `Did not use the cwe-security-review skill. Skipped: <reason>.` For the two allowed skips, `<reason>` is `lock-file-only PR` or `companion-eligible MintMaker/Renovate parent`. Any other decision not to run this pass still uses that sentence, with a short reason. Do not add a finding for a skip.
-
-The sentence does not replace a weakness finding. A weakness is still
-one finding, as below. Do not put the weakness write-up in the body.
-The comment is the finding on that diff line.
+The Security section does not replace a weakness finding. A weakness
+is still one finding, as below, and it is also visible in that section.
 
 Each weakness is one finding:
 
@@ -134,12 +129,13 @@ that finding is present.
 Finish the CWE review before you choose approve, request-changes, or comment. Any of the following means it is not finished:
 
 - Skipping because the diff looks harmless
-- A posted review whose body does not say that `cwe-security-review`
-  ran and what it found, or that it was skipped and why
+- A posted review whose Security (CWE) section is missing, rewritten,
+  or replaced by a one-line summary, or a skipped review whose body
+  does not say that this pass was skipped and why
 - Treating the security persona's output as this pass
 - A description that does not start with the CWE ID and `Introduced` or
   `Surfaced`
-- A weakness whose comment is only in the body, or whose `line` is
-  not the new-side line that introduced or surfaced it
+- A weakness that is not also a finding, or whose `line` is not the
+  new-side line that introduced or surfaced it
 - A weakness in code this diff does not change
 - A CWE ID that is not a CWE-699 weakness or a descendant of one

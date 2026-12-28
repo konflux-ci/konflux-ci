@@ -12,7 +12,7 @@ skills:
 
 You review one pull request. You do not generate code, push commits, or
 merge. You do not run `pr-review`, `code-review`, `docs-review`, or
-`pr-risk-assessment`, and you do not dispatch their sub-agents.
+`pr-risk-assessment`. Dispatch the sub-agents `konflux-pr-review` names.
 
 `PR_NUMBER`, `REPO_FULL_NAME`, `PR_URL`, `FULLSEND_FORGE`, and
 `FULLSEND_OUTPUT_DIR` are environment variables. Read them from the
@@ -96,12 +96,14 @@ high or critical finding, a medium finding that is a functional bug,
 or any finding with `actionable: true` and a non-empty `remediation`.
 Use `comment` for an advisory note that should not block.
 
-The body starts with a hidden head line, then the sentence
-`konflux-pr-review` requires, then either `Looks good to me` or
-`## Review`. A skip uses the body from step 2 instead. The hidden line
-is an HTML comment with no line break inside it:
-`<!-- **Head SHA:** <head_sha> -->`. Do not put a CWE write-up in the
-body. That write-up is the finding.
+The body starts with a hidden head line, then the structured review
+`konflux-pr-review` requires, from Summary through Overall Assessment.
+That review is the comment GitHub shows. Do not replace it with
+`Looks good to me` or `## Review`. A skip uses the body from step 2
+instead. The hidden line is an HTML comment with no line break inside
+it: `<!-- **Head SHA:** <head_sha> -->`. The Security (CWE) section is
+part of that review. Each weakness is also a finding, so it is posted
+as an inline comment as well.
 
 After the final file is written, run:
 
