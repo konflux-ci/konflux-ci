@@ -18,11 +18,14 @@ package v1alpha1
 
 import (
 	"maps"
+	"net/url"
 	"regexp"
 	"testing"
 
 	"github.com/onsi/gomega"
 	"k8s.io/utils/ptr"
+
+	"github.com/konflux-ci/konflux-ci/operator/pkg/dex"
 )
 
 func TestRuntimeConfigSpec_All(t *testing.T) {
@@ -243,5 +246,35 @@ func TestIngressSpecValidationPatterns(t *testing.T) {
 		} {
 			g.Expect(ingressHostnamePattern.MatchString(value)).To(gomega.BeFalse(), "hostname %q", value)
 		}
+	})
+}
+
+func TestKonfluxUI_ResolveDexEndpoint(t *testing.T) {
+	base := func() *url.URL {
+		return &url.URL{Scheme: "https", Host: "ui.example.com"}
+	}
+
+	t.Run("returns default endpoint when dex config is nil", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &KonfluxUI{}
+		g.Expect(ui.ResolveDexEndpoint(base()).String()).To(gomega.Equal("https://ui.example.com"))
+	})
+
+	t.Run("returns default endpoint when hostname is empty", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &KonfluxUI{Spec: KonfluxUISpec{Dex: &DexDeploymentSpec{Config: &dex.DexParams{Hostname: ""}}}}
+		g.Expect(ui.ResolveDexEndpoint(base()).String()).To(gomega.Equal("https://ui.example.com"))
+	})
+
+	t.Run("uses hostname override", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &KonfluxUI{Spec: KonfluxUISpec{Dex: &DexDeploymentSpec{Config: &dex.DexParams{Hostname: "dex.custom.example.com"}}}}
+		g.Expect(ui.ResolveDexEndpoint(base()).String()).To(gomega.Equal("https://dex.custom.example.com"))
+	})
+
+	t.Run("uses hostname and port override", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		ui := &KonfluxUI{Spec: KonfluxUISpec{Dex: &DexDeploymentSpec{Config: &dex.DexParams{Hostname: "dex.custom.example.com", Port: "9443"}}}}
+		g.Expect(ui.ResolveDexEndpoint(base()).String()).To(gomega.Equal("https://dex.custom.example.com:9443"))
 	})
 }
