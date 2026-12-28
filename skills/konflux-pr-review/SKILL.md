@@ -267,6 +267,18 @@ Grade the action from the effect on a person using the change:
 
 A style nit stays a `comment`. Do not drop a behavioral finding because it is outside the hunk.
 
+After the findings and the action are chosen, set `risk_assessment` from this review. Do not run `pr-risk-assessment`, and do not score diff size, git history, or the linked issue. The score is the highest severity among the findings:
+
+| Highest finding | `score` | `level` |
+|-----------------|---------|---------|
+| none, or only `info` | 1 | `low` |
+| `low` | 2 | `moderate` |
+| `medium` | 3 | `elevated` |
+| `high` | 4 | `high` |
+| `critical` | 5 | `critical` |
+
+`rationale` is one sentence naming that finding and the file. When there is no finding, say the review found nothing that changes the result for a person using the change. Omit `tier1_signals`, `tier2_signals`, `tier3_signals`, and `degraded`. A lock-file-only approval uses score 1 and level `low`, with a rationale that the diff is only lock files. A skipped companion or pending-upstream parent was not reviewed, so leave `risk_assessment` off.
+
 ## 7. Post inline comments on the PR (only after explicit user approval)
 
 This section applies when a person is driving the review. When `$FULLSEND_OUTPUT_DIR` is set, skip it. The post-script posts the body and the inline comments from the result file.
