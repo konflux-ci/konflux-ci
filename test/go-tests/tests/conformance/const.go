@@ -25,4 +25,9 @@ const (
 	// test metadata
 	devEnvTestLabel          = "konflux"
 	upstreamKonfluxTestLabel = "upstream-konflux"
+	// multiclusterPostBuildLabel marks signing, Snapshot, integration, and release
+	// specs. The Kind MultiKueue workflow passes
+	// -ginkgo.label-filter='!multicluster-post-build' so those specs stay in the
+	// full suite and are not executed on the hub+spoke job.
+	multiclusterPostBuildLabel = "multicluster-post-build"
 )

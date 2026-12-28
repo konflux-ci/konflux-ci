@@ -197,6 +197,9 @@ spec:
     enabled: true
   # Default tenant creates a shared namespace accessible by all authenticated users.
   # Needed for E2E tests. See konflux_v1alpha1_konflux.yaml for detailed documentation.
+  # Do not enable localQueue here: Multicluster Kind applies this CR before
+  # wire_multikueue creates cluster-pipeline-queue, and Ready stays False until
+  # that ClusterQueue exists. CI enables localQueue after wiring, before conformance.
   defaultTenant:
     enabled: true
   # E2E-specific: Enable image-controller for E2E tests

@@ -50,5 +50,8 @@ bash "${REPO_ROOT}/scripts/operator-e2e/run-metrics-integration-tests.sh" "${REP
 
 echo "Running E2E conformance tests..."
 cd "${REPO_ROOT}/test/go-tests"
+# Suite wall-clock ceiling. Default 45m (GHA single-cluster); Multicluster Kind CI
+# sets E2E_CONFORMANCE_TEST_TIMEOUT=90m; Tekton Kind uses 75m via run-conformance-tests.sh.
+E2E_CONFORMANCE_TEST_TIMEOUT="${E2E_CONFORMANCE_TEST_TIMEOUT:-45m}"
 # -mod=mod overrides GOFLAGS=-mod=vendor that may be present on some systems; this repo doesn't vendor.
-go test -mod=mod ./tests/conformance -v -timeout 45m -ginkgo.vv "$@"
+go test -mod=mod ./tests/conformance -v -timeout "${E2E_CONFORMANCE_TEST_TIMEOUT}" -ginkgo.vv "$@"

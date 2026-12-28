@@ -1,4 +1,7 @@
 ---
+# Static smoke-namespace copy used by apply_queue_basics (hub + spoke).
+# default-tenant / managed tenants get pipelines-queue via opt-in LocalQueue
+# controllers (not bootstrap); tenant sync copies labeled tenants to spokes.
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata:

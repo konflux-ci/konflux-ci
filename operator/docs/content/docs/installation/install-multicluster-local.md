@@ -34,7 +34,10 @@ Export anything you need first, or tear down Multicluster later and re-run
    (`installationType: spoke`: Kind + cert-manager + operator + spoke CR; no Tekton/Kueue yet).
 4. **Wire** — installs Kueue, enables TektonConfig kueue Hub/Spoke with CEL
    placement (release PipelineRuns stay on the hub; others go to spokes via
-   MultiKueue), copies the hub Tekton Chains signing key (`signing-secrets` +
+   MultiKueue), applies the same CI MutatingAdmissionPolicy bundle as the hub
+   (`dependencies/admission-policies/policy`) on each spoke so build TaskRun
+   pods created there have their CPU and memory requests reduced, copies the
+   hub Tekton Chains signing key (`signing-secrets` +
    `public-key` in `tekton-pipelines`) to every spoke (fingerprint checked per
    spoke during sync), checks that the hub release public key matches it,
    registers `MultiKueueCluster` + AdmissionCheck, waits until Active,
@@ -173,11 +176,16 @@ depends on PipelineRun labels:
 | `appstudio.openshift.io/service=release` | `hub-pipelines-queue` (no MultiKueue AdmissionCheck) | **Hub** |
 | Anything else (typical builds) | `pipelines-queue` via `multiKueue()` | **One spoke** |
 
-`pipelines-queue` (MultiKueue) lives in `multikueue-smoke`. `hub-pipelines-queue`
-is applied there and, when those namespaces already exist, also in
-`default-managed-tenant` and `default-tenant` so managed/tenant release
-PipelineRuns can admit on the hub. Release pipelines need the hub Kubernetes API
-(Release / Snapshot / related CRs); builds stay MultiKueue-dispatched (#10711).
+`pipelines-queue` (MultiKueue) is applied on the hub in `multikueue-smoke` only
+at bootstrap. `default-tenant` / managed tenants opt in via
+`Konflux.spec.defaultTenant.localQueue` (or the managed-tenant equivalent);
+tenant sync then copies labeled tenant LocalQueues to spokes. Do not bootstrap
+an unmanaged `pipelines-queue` into those tenants — that breaks opt-out
+cleanup. `hub-pipelines-queue` is still applied in `multikueue-smoke` and, when
+those namespaces already exist, also in `default-managed-tenant` and
+`default-tenant` so managed/tenant release PipelineRuns can admit on the hub.
+Release pipelines need the hub Kubernetes API (Release / Snapshot / related
+CRs); builds stay MultiKueue-dispatched (#10711).
 
 Wiring applies `dependencies/multicluster-local/tekton-kueue-config.yaml` after
 TektonConfig so `multiKueueOverride` stays `false`. The Hub Tekton operand can
@@ -211,9 +219,11 @@ run name, spoke contexts, and last Workload/PipelineRun state on failure.
 Deploy keeps Kind contexts in private per-cluster files under the work dir
 (CWE-59) and prints a merged `kubeconfig` path — point `KUBECONFIG` at that
 merged file (CI does the same). Spoke worker RBAC stays least-privilege
-(CWE-250): MultiKueue uses cluster-wide discovery watches only, with
+(CWE-250): MultiKueue uses cluster-wide discovery watches only (including
+TaskRun reads so hub `proxy-aae` can list spoke TaskRuns), with
 Job/PipelineRun/Workload/Secret writes RoleBound to `multikueue-smoke` at
-bootstrap and to each tenant-sync-managed spoke tenant namespace.
+bootstrap and to each tenant-sync-managed spoke tenant namespace
+(`default-tenant` / `default-managed-tenant` when present).
 Secret mutate there is tenant-scoped via that RoleBinding but not name-scoped
 (`resourceNames` cannot pin dynamic PaC git-auth Secret names); MultiKueue and
 syncer-service share the worker kubeconfig by design (#10720).
@@ -339,13 +349,21 @@ path — remove the subdirectory (or the whole parent if you no longer need it).
 ## CI note
 
 PRs that touch the multicluster scripts, related dependencies, the Go smoke
-package, or the operator may run
-`.github/workflows/operator-multikueue-kind-smoke.yaml`, which bootstraps hub+1
-spoke via `deploy-multicluster-local.sh`, writes a merged Kind kubeconfig for
-later steps (private per-cluster files alone are not on the default load path),
-then runs `go test ./multikueuekind/` (Active/Ready on every spoke, scheduled
-tenant Namespace/LocalQueue sync, pipeline ServiceAccount and runner RoleBinding
-sync, and a short PipelineRun with TaskRun pods on exactly one spoke).
+package, conformance/e2e paths, or the operator may run
+`.github/workflows/operator-multikueue-kind-smoke.yaml` (name kept for now),
+which bootstraps hub+1 spoke via `deploy-multicluster-local.sh`, writes a
+merged Kind kubeconfig for later steps (private per-cluster files alone are
+not on the default load path), then runs `go test ./multikueuekind/`
+(Active/Ready on every spoke, scheduled tenant Namespace/LocalQueue sync,
+pipeline ServiceAccount and runner RoleBinding sync, and a short PipelineRun
+with TaskRun pods on exactly one spoke).
+
+On **same-repo** PRs and merge queue, that job also deploys with GitHub/Quay
+secrets (`SKIP_SECRETS=false`, `konflux-e2e` CR) and runs full conformance
+(`test/e2e/run-e2e.sh`) against the hub context so Multicluster TaskRun
+`TEST_OUTPUT` checks (hub `proxy-aae` reading spoke TaskRuns) are exercised
+in CI. Local Multicluster still defaults `SKIP_SECRETS=true`. **Fork** PRs
+keep smoke-only without secrets (fork workflows cannot use repo secrets).
 
 ## Chains signing key (hub → spokes)
 
@@ -424,7 +442,7 @@ MultiKueue wiring:
 
 | Finding | Mitigation |
 |---------|------------|
-| CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns). Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke` (bootstrap) and to each tenant-sync-managed spoke tenant namespace (`multikueue-sa-workload` RoleBinding); Secrets are RoleBound there with `get`/`create`/`update` only (syncer-service; no list/watch/patch/delete) — tenant-scoped, not `resourceNames`-pinned (dynamic PaC git-auth names; shared MultiKueue+syncer worker kubeconfig). Hub `tenant-sync` CronJob SA: cluster-wide Secret `get` only (no `list`) for named ImageRepository push credentials — `resourceNames` cannot scope dynamic names (#10842). Spoke `tenant-sync-sa`: Namespace and LocalQueue management, ClusterQueue `get`, ServiceAccount and RoleBinding management for MultiKueue and pipeline identity sync, `get`+`bind` only on ClusterRoles `multikueue-sa-workload`, `appstudio-pipelines-runner`, `konflux-integration-runner`, and `konflux-integration-runner-jobs`, and Secret `get`/`list`/`create`/`patch`/`delete` for Image Controller registry credential copies (no Job/Pod/pod-log verbs, no Role `bind`, no unscoped `escalate`). Cluster-wide Namespace/LocalQueue/RoleBinding/Secret mutate is required for sync + orphan GC; sync ownership checks do not constrain a stolen hub `tenant-sync-<spoke>` kubeconfig — treat that Secret as blast-radius for those kinds (see `dependencies/multicluster-local/rbac/tenant-sync-sa.yaml`). |
+| CWE-250 (least privilege) | Spoke `multikueue-sa`: cluster-wide discovery is `get`/`list`/`watch` only (namespaces, ClusterQueues, Workloads, Jobs, PipelineRuns, TaskRuns). TaskRun reads are required so hub `proxy-aae` can list spoke TaskRuns in any tenant namespace. Create/update/delete for Jobs/PipelineRuns/Workloads is RoleBound to `multikueue-smoke` (bootstrap) and to each tenant-sync-managed spoke tenant namespace (`multikueue-sa-workload` RoleBinding); Secrets are RoleBound there with `get`/`create`/`update` only (syncer-service; no list/watch/patch/delete) — tenant-scoped, not `resourceNames`-pinned (dynamic PaC git-auth names; shared MultiKueue+syncer worker kubeconfig). Hub `tenant-sync` CronJob SA: cluster-wide Secret `get` only (no `list`) for named ImageRepository push credentials — `resourceNames` cannot scope dynamic names (#10842). Spoke `tenant-sync-sa`: Namespace and LocalQueue management, ClusterQueue `get`, ServiceAccount and RoleBinding management for MultiKueue and pipeline identity sync, `get`+`bind` only on ClusterRoles `multikueue-sa-workload`, `appstudio-pipelines-runner`, `konflux-integration-runner`, and `konflux-integration-runner-jobs`, and Secret `get`/`list`/`create`/`patch`/`delete` for Image Controller registry credential copies (no Job/Pod/pod-log verbs, no Role `bind`, no unscoped `escalate`). Cluster-wide Namespace/LocalQueue/RoleBinding/Secret mutate is required for sync + orphan GC; sync ownership checks do not constrain a stolen hub `tenant-sync-<spoke>` kubeconfig — treat that Secret as blast-radius for those kinds (see `dependencies/multicluster-local/rbac/tenant-sync-sa.yaml`). |
 | CWE-59 (symlink / link following) | Kind kubeconfigs and MultiKueue identity files are written under a mode-`700` `mktemp` work dir via temp file + `mv -f` (replace, do not follow a pre-planted symlink). Chains sync uses `mktemp -d` + `umask 077` for temporary key files, then deletes the directory. |
 | CWE-214 (sensitive data on argv) | `mc_render` substitutes SA tokens with Bash parameter expansion so secret values never appear on a child-process argv. |
 | CWE-22 (path traversal) | Chains secret key names with `/` or `..` are refused before writing extract files. |
