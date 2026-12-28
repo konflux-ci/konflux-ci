@@ -320,6 +320,12 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 				ginkgo.It("should eventually complete successfully", func() {
 					err = fw.AsKubeAdmin.HasController.WaitForComponentPipelineToBeFinished(component, "build", headSHA, "",
 						fw.AsKubeAdmin.TektonController, &has.RetryOptions{Retries: 5, Always: true}, pipelineRun)
+					if err != nil {
+						// Prefer the PipelineRun under test for SA resolution; dumpDiagnostics
+						// also triggers SCC logging but skips when already probed for this component.
+						logBuildPipelineSCCDiagnostics(fw.AsKubeAdmin, component.GetName(), userNamespace, pipelineRun)
+						dumpDiagnostics(fw.AsKubeAdmin, component.GetName(), appName, userNamespace)
+					}
 					gomega.Expect(err).NotTo(gomega.HaveOccurred())
 					headSHA = pipelineRun.Labels["pipelinesascode.tekton.dev/sha"]
 				})

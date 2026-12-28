@@ -1,0 +1,18 @@
+# Allow release-service to create RoleBindings that reference
+# release-pipeline-resource-role after that role gained SCC use.
+# Without clusterroles/bind, the API server privilege-escalation check
+# denies the binding once the aggregated role includes permissions the
+# controller SA does not hold (same pattern as build-service-manager-role
+# binding appstudio-pipelines-runner).
+- op: add
+  path: /rules/-
+  value:
+    apiGroups:
+      - rbac.authorization.k8s.io
+    resources:
+      - clusterroles
+    resourceNames:
+      - release-pipeline-resource-role
+    verbs:
+      - bind
+      - get
