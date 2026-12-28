@@ -18,6 +18,7 @@ package ui
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"time"
 
@@ -33,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/clock"
 	testclock "k8s.io/utils/clock/testing"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
@@ -40,22 +42,42 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/internal/controller/testutil"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/oauth2proxy"
 )
+
+const testMetricsOIDCIssuer = "https://issuer.example.test"
+
+func testServiceAccountToken(issuer string) string {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"iss":%q}`, issuer)))
+	return "eyJhbGciOiJub25lIn0." + payload + ".signature"
+}
+
+type fakeUIOIDCDiscovery struct {
+	provider oauth2proxy.OIDCProviderConfig
+	err      error
+}
+
+func (d fakeUIOIDCDiscovery) Discover(context.Context) (oauth2proxy.OIDCProviderConfig, error) {
+	return d.provider, d.err
+}
 
 // fakeUITokenCreator is a test-local implementation of kubernetes.TokenCreator.
 type fakeUITokenCreator struct {
-	token     string
-	expiresAt time.Time
-	calls     int
-	err       error
+	token             string
+	expiresAt         time.Time
+	calls             int
+	err               error
+	RecordedAudiences []string
 }
 
 func (f *fakeUITokenCreator) CreateScraperToken(
 	_ context.Context,
 	_ types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
 	f.calls++
+	f.RecordedAudiences = audiences
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
@@ -87,18 +109,27 @@ func testUIWithComponentMetrics(metrics *konfluxv1alpha1.ComponentMetricsConfig)
 }
 
 var _ = Describe("UI Prometheus scrape token", func() {
-	startManagerWithTokenCreator := func(tokenCreator kubernetes.TokenCreator, clk clock.Clock) chan event.TypedGenericEvent[client.Object] {
+	startManagerWithTokenCreator := func(
+		tokenCreator kubernetes.TokenCreator,
+		clk clock.Clock,
+	) chan event.TypedGenericEvent[client.Object] {
 		mgrCtx, mgrCancel := context.WithCancel(testEnv.Ctx)
 		mgr := testutil.NewTestManager(testEnv)
 		rotationEvents := make(chan event.TypedGenericEvent[client.Object], 1)
+		oidcDiscovery := oauth2proxy.OIDCDiscovery(fakeUIOIDCDiscovery{
+			provider: oauth2proxy.OIDCProviderConfig{
+				IssuerURL: testMetricsOIDCIssuer,
+			},
+		})
 		reconciler := &KonfluxUIReconciler{
-			Client:              mgr.GetClient(),
-			Scheme:              mgr.GetScheme(),
-			ObjectStore:         objectStore,
-			ClusterInfo:         nil,
-			TokenCreator:        tokenCreator,
-			SecretReader:        mgr.GetAPIReader(),
-			TokenRotationEvents: rotationEvents,
+			Client:               mgr.GetClient(),
+			Scheme:               mgr.GetScheme(),
+			ObjectStore:          objectStore,
+			ClusterInfo:          nil,
+			MetricsOIDCDiscovery: oidcDiscovery,
+			TokenCreator:         tokenCreator,
+			SecretReader:         mgr.GetAPIReader(),
+			TokenRotationEvents:  rotationEvents,
 		}
 		if clk != nil {
 			reconciler.Clock = clk
@@ -145,7 +176,7 @@ var _ = Describe("UI Prometheus scrape token", func() {
 		It("creates prometheus-scrape-token and wires ServiceMonitor bearerTokenSecret", func(ctx context.Context) {
 			clk := testclock.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 			fake := &fakeUITokenCreator{
-				token:     "ui-envtest-scrape-token",
+				token:     testServiceAccountToken(testMetricsOIDCIssuer),
 				expiresAt: clk.Now().Add(time.Hour),
 			}
 			rotationEvents := startManagerWithTokenCreator(fake, clk)
@@ -162,12 +193,38 @@ var _ = Describe("UI Prometheus scrape token", func() {
 			Eventually(func(g Gomega) {
 				secret := &corev1.Secret{}
 				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
-				g.Expect(secret.Data[kubernetes.ScrapeTokenSecretKey]).To(Equal([]byte("ui-envtest-scrape-token")))
+				g.Expect(secret.Data[kubernetes.ScrapeTokenSecretKey]).To(Equal([]byte(testServiceAccountToken(testMetricsOIDCIssuer))))
 				g.Expect(secret.Annotations).To(HaveKeyWithValue(
 					"konflux.konflux-ci.dev/scrape-token-expires-at",
 					clk.Now().Add(time.Hour).UTC().Format(time.RFC3339),
 				))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			Expect(fake.RecordedAudiences).To(Equal([]string{"konflux-ui-proxy-metrics"}))
+
+			By("verifying metrics oauth2-proxy uses discovered issuer and isolated bearer-token settings")
+			deployment := &appsv1.Deployment{}
+			Eventually(func(g Gomega) {
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: proxyDeploymentName, Namespace: uiNamespace,
+				}, deployment)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+			loginProxy := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+			Expect(loginProxy).NotTo(BeNil())
+			Expect(envToMap(loginProxy.Env)["OAUTH2_PROXY_EMAIL_DOMAINS"]).To(Equal("*"))
+			metricsProxy := kubernetes.FindContainer(
+				deployment.Spec.Template.Spec.Containers, oauth2proxy.MetricsContainerName,
+			)
+			Expect(metricsProxy).NotTo(BeNil())
+			metricsEnv := envToMap(metricsProxy.Env)
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_OIDC_ISSUER_URL", testMetricsOIDCIssuer))
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_CLIENT_ID", oauth2proxy.MetricsClientID))
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_OIDC_EMAIL_CLAIM", "sub"))
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", "true"))
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", "false"))
+			Expect(metricsEnv).To(HaveKeyWithValue("OAUTH2_PROXY_COOKIE_NAME", oauth2proxy.MetricsCookieName))
+			Expect(metricsEnv).To(HaveKeyWithValue(
+				"OAUTH2_PROXY_PROVIDER_CA_FILES", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"))
+			Expect(metricsEnv).NotTo(HaveKey("OAUTH2_PROXY_EMAIL_DOMAINS"))
 
 			By("verifying ServiceMonitor is created with HTTPS bearerTokenSecret and tlsConfig")
 			sm := &unstructured.Unstructured{}
@@ -222,13 +279,13 @@ var _ = Describe("UI Prometheus scrape token", func() {
 
 			By("exercising the token rotation event watch source")
 			clk.SetTime(clk.Now().Add(40 * time.Minute))
-			fake.token = "ui-after-rotation-event"
+			fake.token = testServiceAccountToken(testMetricsOIDCIssuer)
 			fake.expiresAt = clk.Now().Add(time.Hour)
 			rotationEvents <- event.TypedGenericEvent[client.Object]{Object: &corev1.Secret{}}
 			Eventually(func(g Gomega) {
 				secret := &corev1.Secret{}
 				g.Expect(k8sClient.Get(ctx, secretNN, secret)).To(Succeed())
-				g.Expect(secret.Data[kubernetes.ScrapeTokenSecretKey]).To(Equal([]byte("ui-after-rotation-event")))
+				g.Expect(secret.Data[kubernetes.ScrapeTokenSecretKey]).To(Equal([]byte(testServiceAccountToken(testMetricsOIDCIssuer))))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("ignoring metrics TLS secrets in other namespaces")
@@ -247,7 +304,7 @@ var _ = Describe("UI Prometheus scrape token", func() {
 		It("recreates prometheus-scrape-token when deleted", func(ctx context.Context) {
 			clk := testclock.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 			fake := &fakeUITokenCreator{
-				token:     "ui-envtest-scrape-token",
+				token:     testServiceAccountToken(testMetricsOIDCIssuer),
 				expiresAt: clk.Now().Add(time.Hour),
 			}
 			startManagerWithTokenCreator(fake, clk)
@@ -280,7 +337,7 @@ var _ = Describe("UI Prometheus scrape token", func() {
 
 			clk := testclock.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 			fake := &fakeUITokenCreator{
-				token:     "ui-envtest-scrape-token",
+				token:     testServiceAccountToken(testMetricsOIDCIssuer),
 				expiresAt: clk.Now().Add(time.Hour),
 			}
 			startManagerWithTokenCreator(fake, clk)
@@ -332,13 +389,45 @@ var _ = Describe("UI Prometheus scrape token", func() {
 				g.Expect(found).To(BeTrue(), "expected Ready=False condition after TokenCreator failure")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
+
+		It("fails when the minted token issuer differs from OIDC discovery", func(ctx context.Context) {
+			testutil.EnsureNamedMetricsTLSSecret(ctx, k8sClient, uiNamespace, uiTLSSecretName)
+			ui := testUIWithComponentMetrics(testutil.DefaultComponentMetricsConfig())
+			Expect(k8sClient.Create(ctx, ui)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, ui, uiClusterScopedMetricsChildren...)
+
+			reconciler := &KonfluxUIReconciler{
+				Client:      k8sClient,
+				Scheme:      k8sClient.Scheme(),
+				ObjectStore: objectStore,
+				TokenCreator: &fakeUITokenCreator{
+					token:     testServiceAccountToken("https://different-issuer.example.test"),
+					expiresAt: time.Now().Add(time.Hour),
+				},
+				MetricsOIDCDiscovery: fakeUIOIDCDiscovery{
+					provider: oauth2proxy.OIDCProviderConfig{
+						IssuerURL: testMetricsOIDCIssuer,
+					},
+				},
+				SecretReader: k8sClient,
+			}
+			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ui)})
+			Expect(err).To(MatchError(ContainSubstring(
+				"does not match discovered issuer",
+			)))
+			secret := &corev1.Secret{}
+			getErr := k8sClient.Get(ctx, types.NamespacedName{
+				Name: kubernetes.ScrapeTokenSecretName, Namespace: uiNamespace,
+			}, secret)
+			Expect(apierrors.IsNotFound(getErr)).To(BeTrue())
+		})
 	})
 
 	Context("when component metrics are disabled", func() {
 		It("does not create prometheus-scrape-token", func(ctx context.Context) {
 			clk := testclock.NewFakeClock(time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC))
 			fake := &fakeUITokenCreator{
-				token:     "ui-envtest-scrape-token",
+				token:     testServiceAccountToken(testMetricsOIDCIssuer),
 				expiresAt: clk.Now().Add(time.Hour),
 			}
 			startManagerWithTokenCreator(fake, clk)

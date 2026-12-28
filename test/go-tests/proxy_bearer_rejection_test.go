@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/dex"
+	konfluxkubernetes "github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -107,6 +108,13 @@ var _ = Describe("Test bearer credentials", func() {
 		expectProxyGETWithBearer(proxyNamespacesPath, token, http.StatusForbidden)
 	})
 
+	It("rejects the UI metrics scrape token on the Dex-authenticated API route", func() {
+		token, err := uiMetricsServiceAccountToken(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(token).NotTo(BeEmpty())
+		expectProxyGETWithBearer(proxyNamespacesPath, token, http.StatusForbidden)
+	})
+
 	It("rejects a garbage session cookie", func() {
 		expectProxyGET(proxyNamespacesPath, func(req *http.Request) {
 			req.AddCookie(&http.Cookie{Name: proxySessionCookieName, Value: "not-a-session"})
@@ -161,6 +169,24 @@ func kubernetesServiceAccountToken(ctx context.Context) (string, error) {
 	tokenRequest := &authenticationv1.TokenRequest{
 		Spec: authenticationv1.TokenRequestSpec{
 			ExpirationSeconds: &expiration,
+		},
+	}
+	if err := proxyClient.SubResource("token").Create(ctx, sa, tokenRequest); err != nil {
+		return "", err
+	}
+	return tokenRequest.Status.Token, nil
+}
+
+func uiMetricsServiceAccountToken(ctx context.Context) (string, error) {
+	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+		Name:      konfluxkubernetes.MetricsScraperServiceAccountName,
+		Namespace: "konflux-ui",
+	}}
+	expiration := int64(600)
+	tokenRequest := &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{
+			ExpirationSeconds: &expiration,
+			Audiences:         []string{"konflux-ui-proxy-metrics"},
 		},
 	}
 	if err := proxyClient.SubResource("token").Create(ctx, sa, tokenRequest); err != nil {

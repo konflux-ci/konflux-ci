@@ -26,11 +26,6 @@ import (
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-var (
-	userName = "user2@konflux.dev"
-	password = "password"
-)
-
 // expectedImpersonateUser returns the username the proxy sets in the
 // Impersonate-User header. On OpenShift the OAuth flow authenticates as
 // kubeadmin which maps to the "kube:admin" identity; Dex uses the email.

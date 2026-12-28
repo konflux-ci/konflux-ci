@@ -25,11 +25,23 @@ const scrapeRequestTimeout = 30 * time.Second
 // ScrapeResult holds the HTTP response from a metrics scrape.
 type ScrapeResult struct {
 	StatusCode int
+	Location   string
 	Body       []byte
 }
 
 // ServiceAccountToken mints a token for the scraper service account.
 func ServiceAccountToken(ctx context.Context, cfg *rest.Config, namespace, name string) (string, error) {
+	return ServiceAccountTokenWithAudiences(ctx, cfg, namespace, name, nil)
+}
+
+// ServiceAccountTokenWithAudiences mints a token for a service account with the
+// requested audiences.
+func ServiceAccountTokenWithAudiences(
+	ctx context.Context,
+	cfg *rest.Config,
+	namespace, name string,
+	audiences []string,
+) (string, error) {
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return "", err
@@ -38,6 +50,7 @@ func ServiceAccountToken(ctx context.Context, cfg *rest.Config, namespace, name 
 		ctx, name, &authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{
 				ExpirationSeconds: ptr.To(int64(3600)),
+				Audiences:         audiences,
 			},
 		}, metav1.CreateOptions{},
 	)
@@ -81,6 +94,24 @@ type ScrapeTLSConfig struct {
 
 // ScrapeLocal GETs a metrics URL using a bearer token.
 func ScrapeLocal(ctx context.Context, localURL, token, scheme string, tlsCfg ScrapeTLSConfig) (*ScrapeResult, error) {
+	return scrapeLocal(ctx, localURL, token, scheme, tlsCfg, true)
+}
+
+// ScrapeLocalNoRedirect GETs a metrics URL without following HTTP redirects.
+func ScrapeLocalNoRedirect(
+	ctx context.Context,
+	localURL, token, scheme string,
+	tlsCfg ScrapeTLSConfig,
+) (*ScrapeResult, error) {
+	return scrapeLocal(ctx, localURL, token, scheme, tlsCfg, false)
+}
+
+func scrapeLocal(
+	ctx context.Context,
+	localURL, token, scheme string,
+	tlsCfg ScrapeTLSConfig,
+	followRedirects bool,
+) (*ScrapeResult, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, localURL, nil)
 	if err != nil {
 		return nil, err
@@ -107,17 +138,28 @@ func ScrapeLocal(ctx context.Context, localURL, token, scheme string, tlsCfg Scr
 		transport = &http.Transport{TLSClientConfig: tlsConfig}
 	}
 	client := &http.Client{Timeout: scrapeRequestTimeout, Transport: transport}
+	if !followRedirects {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
+	body, readErr := io.ReadAll(resp.Body)
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
 	}
-	return &ScrapeResult{StatusCode: resp.StatusCode, Body: body}, nil
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return &ScrapeResult{
+		StatusCode: resp.StatusCode,
+		Location:   resp.Header.Get("Location"),
+		Body:       body,
+	}, nil
 }
 
 // ScrapeLocalHTTPS GETs an HTTPS metrics URL using a bearer token.

@@ -378,9 +378,22 @@ available, or the existing verification-disabled fallback otherwise.
 
 ## Metrics
 
-Caddy exposes native Prometheus metrics on `:2112/metrics`. A TODO exists
-to protect this endpoint with
-[kube-rbac-proxy](https://github.com/openshift/kube-rbac-proxy).
+Caddy exposes native Prometheus metrics on `:2112/metrics`. The proxy Deployment
+also runs a separate `oauth2-proxy-metrics` sidecar bound to
+`127.0.0.1:6001`; it validates UI scrape tokens with audience
+`konflux-ui-proxy-metrics`. The UI reconciler maintains its client and cookie
+secrets and a tracked `oauth2-proxy-metrics-allowed-subject` ConfigMap containing
+the allowed subject, `system:serviceaccount:konflux-ui:metrics-scraper`. The
+sidecar listener has no Service port.
+
+Its issuer is taken from the API server's OIDC discovery document; it uses
+`https://kubernetes.default.svc/openid/v1/jwks` for signing keys. The UI
+reconciler verifies that the minted scrape token has the discovered issuer and
+requires the JWKS endpoint to be accessible without authentication.
+
+Caddy's `:2112` handler uses `forward_auth` through this sidecar before serving
+`/metrics`, so requests need a valid bearer token for the expected audience and
+allowed service-account subject. The endpoint also uses TLS.
 
 ## File Reference
 

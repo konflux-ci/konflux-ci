@@ -49,7 +49,39 @@ const (
 	// SessionCookieName is the oauth2-proxy session cookie (OAUTH2_PROXY_COOKIE_NAME).
 	// The __Host- prefix requires Secure, Path=/, and no Domain attribute.
 	SessionCookieName = "__Host-konflux-ci-cookie"
+
+	// MetricsContainerName is the container name for the UI metrics authenticator.
+	MetricsContainerName = "oauth2-proxy-metrics"
+	// MetricsClientID is the audience expected in UI metrics scraper tokens.
+	MetricsClientID = "konflux-ui-proxy-metrics"
+	// MetricsHTTPAddress is the metrics authenticator's loopback-only listener.
+	MetricsHTTPAddress = "127.0.0.1:6001"
+	// MetricsDefaultIssuerURL is used by direct overlay tests without an injected discovery result.
+	MetricsDefaultIssuerURL = "https://kubernetes.default.svc"
+	// MetricsJWKSURL is the API server's public service-account signing keys endpoint.
+	MetricsJWKSURL = "https://kubernetes.default.svc/openid/v1/jwks"
+	// MetricsPlaceholderBaseURL is used only for the unused oauth2-proxy login flow URLs.
+	MetricsPlaceholderBaseURL = "https://localhost"
+	// MetricsClientSecretName is the Secret holding the metrics OIDC client secret.
+	MetricsClientSecretName = "oauth2-proxy-metrics-client-secret" //nolint:gosec // resource name, not a credential
+	// MetricsCookieSecretName is the Secret holding the metrics proxy cookie secret.
+	MetricsCookieSecretName = "oauth2-proxy-metrics-cookie-secret" //nolint:gosec // resource name, not a credential
+	// MetricsAllowedSubjectsConfigMapName is the ConfigMap containing the allowed subject.
+	MetricsAllowedSubjectsConfigMapName = "oauth2-proxy-metrics-allowed-subject"
+	// MetricsAllowedSubjectsDataKey is the ConfigMap key containing the allowed subject.
+	MetricsAllowedSubjectsDataKey = "allowed-subject"
+	// MetricsAllowedSubjectsVolumeName is the pod volume containing the subject file.
+	MetricsAllowedSubjectsVolumeName = "oauth2-proxy-metrics-allowed-subject"
+	// MetricsAllowedSubjectsMountPath is the metrics proxy's read-only subject-file directory.
+	MetricsAllowedSubjectsMountPath = "/etc/oauth2-proxy-metrics"
+	// MetricsAllowedSubjectsFilePath is the metrics proxy's subject allowlist file.
+	MetricsAllowedSubjectsFilePath = MetricsAllowedSubjectsMountPath + "/" + MetricsAllowedSubjectsDataKey
+	// MetricsCookieName is the session cookie name for metrics oauth2-proxy.
+	MetricsCookieName = "__Host-konflux-ci-metrics-cookie"
 )
+
+//nolint:gosec // Environment variable name, not a credential.
+const oidcRedirectURLEnv = "OAUTH2_PROXY_REDIRECT_URL"
 
 var (
 	// dexInternalURL is the internal Dex service URL used for token redemption and JWKS.
@@ -89,12 +121,12 @@ func WithOIDCURLs(endpoint *url.URL, relativeRedirect bool) customization.Contai
 	}
 	if relativeRedirect {
 		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: "/oauth2/callback"},
+			{Name: oidcRedirectURLEnv, Value: "/oauth2/callback"},
 			{Name: "OAUTH2_PROXY_REVERSE_PROXY", Value: "true"},
 		}, env...)
 	} else {
 		env = append([]corev1.EnvVar{
-			{Name: "OAUTH2_PROXY_REDIRECT_URL", Value: endpoint.JoinPath("/oauth2/callback").String()},
+			{Name: oidcRedirectURLEnv, Value: endpoint.JoinPath("/oauth2/callback").String()},
 		}, env...)
 	}
 	return customization.WithEnv(env...)
@@ -186,4 +218,48 @@ func WithWhitelistDomains(hosts ...string) customization.ContainerOption {
 	return customization.WithEnv(
 		corev1.EnvVar{Name: "OAUTH2_PROXY_WHITELIST_DOMAINS", Value: strings.Join(hosts, ",")},
 	)
+}
+
+// OIDCProviderConfig contains the service-account issuer from OIDC discovery.
+type OIDCProviderConfig struct {
+	IssuerURL string
+}
+
+// BuildMetricsOAuth2ProxyOptions configures the loopback-only oauth2-proxy used
+// to authenticate UI metrics requests with Kubernetes service-account tokens.
+func BuildMetricsOAuth2ProxyOptions(provider OIDCProviderConfig) []customization.ContainerOption {
+	return []customization.ContainerOption{
+		customization.WithEnv(
+			corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER", Value: "oidc"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_CLIENT_ID", Value: MetricsClientID},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_HTTP_ADDRESS", Value: MetricsHTTPAddress},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_OIDC_DISCOVERY", Value: "true"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_ISSUER_URL", Value: provider.IssuerURL},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_JWKS_URL", Value: MetricsJWKSURL},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_LOGIN_URL", Value: MetricsPlaceholderBaseURL + "/oauth2/start"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_REDEEM_URL", Value: MetricsPlaceholderBaseURL + "/oauth2/redeem"},
+			corev1.EnvVar{Name: oidcRedirectURLEnv, Value: MetricsPlaceholderBaseURL + "/oauth2/callback"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_PROVIDER_CA_FILES", Value: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_OIDC_EMAIL_CLAIM", Value: "sub"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE", Value: MetricsAllowedSubjectsFilePath},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", Value: "true"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", Value: "false"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_SECURE", Value: "true"},
+			corev1.EnvVar{Name: "OAUTH2_PROXY_COOKIE_NAME", Value: MetricsCookieName},
+			corev1.EnvVar{
+				Name: "OAUTH2_PROXY_CLIENT_SECRET",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: MetricsClientSecretName},
+					Key:                  "client-secret",
+				}},
+			},
+			corev1.EnvVar{
+				Name: "OAUTH2_PROXY_COOKIE_SECRET",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: MetricsCookieSecretName},
+					Key:                  "cookie-secret",
+				}},
+			},
+		),
+	}
 }

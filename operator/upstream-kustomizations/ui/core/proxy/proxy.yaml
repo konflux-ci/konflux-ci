@@ -212,6 +212,25 @@ spec:
         securityContext:
           readOnlyRootFilesystem: true
           runAsNonRoot: true
+      - image: registry.access.redhat.com/hi/oauth2-proxy
+        name: oauth2-proxy-metrics
+        ports:
+          - containerPort: 6001
+            protocol: TCP
+        resources:
+          limits:
+            cpu: 300m
+            memory: 256Mi
+          requests:
+            cpu: 30m
+            memory: 128Mi
+        volumeMounts:
+          - name: oauth2-proxy-metrics-allowed-subject
+            mountPath: /etc/oauth2-proxy-metrics
+            readOnly: true
+        securityContext:
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
       volumes:
         - name: generate-proxy-config-script
           configMap:
@@ -311,6 +330,12 @@ spec:
           secret:
             secretName: watson-config
             optional: true
+        - name: oauth2-proxy-metrics-allowed-subject
+          configMap:
+            name: oauth2-proxy-metrics-allowed-subject
+            items:
+              - key: allowed-subject
+                path: allowed-subject
 
 ---
 apiVersion: v1

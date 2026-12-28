@@ -61,6 +61,23 @@ func getUIDeployment(t *testing.T, name string) *appsv1.Deployment {
 	return nil
 }
 
+func getUIService(t *testing.T, name string) *corev1.Service {
+	t.Helper()
+	store := testutil.GetTestObjectStore(t)
+	objects, err := store.GetForComponent(manifests.UI)
+	if err != nil {
+		t.Fatalf("failed to get UI manifests: %v", err)
+	}
+
+	for _, obj := range objects {
+		if service, ok := obj.(*corev1.Service); ok && service.Name == name {
+			return service
+		}
+	}
+	t.Fatalf("service %q not found in UI manifests", name)
+	return nil
+}
+
 // requiredOAuth2ProxyEnvVars are the environment variables that must be set for oauth2-proxy.
 var requiredOAuth2ProxyEnvVars = []string{
 	"OAUTH2_PROXY_PROVIDER",
@@ -229,6 +246,69 @@ func TestBuildProxyOverlay(t *testing.T) {
 		assertOAuth2ProxyEnvVarsSet(g, container)
 	})
 
+	t.Run("metrics oauth2-proxy is configured independently of user overrides", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		provider := oauth2proxy.OIDCProviderConfig{
+			IssuerURL: "https://discovered-issuer.example.test",
+		}
+		spec := &konfluxv1alpha1.ProxyDeploymentSpec{
+			OAuth2Proxy: &konfluxv1alpha1.ContainerSpec{
+				Env: []corev1.EnvVar{{
+					Name:  "OAUTH2_PROXY_CLIENT_ID",
+					Value: "custom-ui-login-client",
+				}},
+			},
+		}
+
+		deployment := getUIDeployment(t, proxyDeploymentName)
+		overlay, err := buildProxyOverlayWithMetricsOIDC(
+			spec, nil, "", "", false, provider, buildOAuth2ProxyOptions(testEndpoint, false, nil)...,
+		)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
+		g.Expect(overlay.ApplyToDeployment(deployment)).To(gomega.Succeed())
+
+		loginProxy := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, oauth2ProxyContainerName)
+		g.Expect(loginProxy).NotTo(gomega.BeNil())
+		loginEnv := envToMap(loginProxy.Env)
+		g.Expect(loginEnv["OAUTH2_PROXY_CLIENT_ID"]).To(gomega.Equal("custom-ui-login-client"))
+		g.Expect(loginEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_EMAIL_DOMAINS", "*"))
+
+		metricsProxy := kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, oauth2proxy.MetricsContainerName)
+		g.Expect(metricsProxy).NotTo(gomega.BeNil())
+		metricsEnv := envToMap(metricsProxy.Env)
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_OIDC_ISSUER_URL", provider.IssuerURL))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_OIDC_JWKS_URL", oauth2proxy.MetricsJWKSURL))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_CLIENT_ID", oauth2proxy.MetricsClientID))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_OIDC_EMAIL_CLAIM", "sub"))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", "true"))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", "false"))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue("OAUTH2_PROXY_COOKIE_NAME", oauth2proxy.MetricsCookieName))
+		g.Expect(metricsEnv["OAUTH2_PROXY_COOKIE_NAME"]).NotTo(gomega.Equal(oauth2proxy.SessionCookieName))
+		g.Expect(metricsEnv).To(gomega.HaveKeyWithValue(
+			"OAUTH2_PROXY_PROVIDER_CA_FILES", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"))
+		g.Expect(metricsEnv).NotTo(gomega.HaveKey("OAUTH2_PROXY_EMAIL_DOMAINS"))
+		g.Expect(metricsProxy.Ports).To(gomega.Equal([]corev1.ContainerPort{{
+			ContainerPort: 6001,
+			Protocol:      corev1.ProtocolTCP,
+		}}))
+		for _, port := range getUIService(t, proxyServiceName).Spec.Ports {
+			g.Expect(port.Port).NotTo(gomega.Equal(int32(6001)))
+			g.Expect(port.TargetPort.IntVal).NotTo(gomega.Equal(int32(6001)))
+		}
+		allowedSubjectsMount := kubernetes.FindVolumeMount(
+			metricsProxy.VolumeMounts, oauth2proxy.MetricsAllowedSubjectsVolumeName,
+		)
+		g.Expect(allowedSubjectsMount).NotTo(gomega.BeNil())
+		g.Expect(allowedSubjectsMount.MountPath).To(gomega.Equal(oauth2proxy.MetricsAllowedSubjectsMountPath))
+		g.Expect(allowedSubjectsMount.ReadOnly).To(gomega.BeTrue())
+
+		allowedSubjectsVolume := kubernetes.FindVolume(
+			deployment.Spec.Template.Spec.Volumes, oauth2proxy.MetricsAllowedSubjectsVolumeName,
+		)
+		g.Expect(allowedSubjectsVolume).NotTo(gomega.BeNil())
+		g.Expect(allowedSubjectsVolume.ConfigMap.Name).To(gomega.Equal(oauth2proxy.MetricsAllowedSubjectsConfigMapName))
+	})
+
 	t.Run("both containers can be customized", func(t *testing.T) {
 		g := gomega.NewWithT(t)
 		spec := &konfluxv1alpha1.ProxyDeploymentSpec{
@@ -283,7 +363,13 @@ func TestBuildProxyOverlay(t *testing.T) {
 		g.Expect(rpContainer).NotTo(gomega.BeNil(), "reverse-proxy container must exist in proxy deployment")
 		originalImage := rpContainer.Image
 
-		overlay, err := buildProxyOverlay(spec, nil, "", "", false, buildOAuth2ProxyOptions(testEndpoint, false, nil)...)
+		const (
+			segmentSecretName = "segment-bridge-config-test"
+			kubeArchiveCAHash = "test-ca-hash"
+		)
+		overlay, err := buildProxyOverlay(
+			spec, nil, segmentSecretName, kubeArchiveCAHash, true, buildOAuth2ProxyOptions(testEndpoint, false, nil)...,
+		)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
 		err = overlay.ApplyToDeployment(deployment)
 		g.Expect(err).NotTo(gomega.HaveOccurred())
@@ -291,6 +377,14 @@ func TestBuildProxyOverlay(t *testing.T) {
 		rpContainer = kubernetes.FindContainer(deployment.Spec.Template.Spec.Containers, reverseProxyContainerName)
 		g.Expect(rpContainer).NotTo(gomega.BeNil())
 		g.Expect(rpContainer.Image).To(gomega.Equal(originalImage))
+		segmentVolume := kubernetes.FindVolume(deployment.Spec.Template.Spec.Volumes, segmentSecretVolume)
+		g.Expect(segmentVolume).NotTo(gomega.BeNil())
+		g.Expect(segmentVolume.Secret.SecretName).To(gomega.Equal(segmentSecretName))
+		g.Expect(rpContainer.SecurityContext).NotTo(gomega.BeNil())
+		g.Expect(ptr.Deref(rpContainer.SecurityContext.RunAsUser, int64(0))).To(gomega.Equal(int64(1001)))
+		initContainer := kubernetes.FindContainer(deployment.Spec.Template.Spec.InitContainers, generateProxyConfigContainerName)
+		g.Expect(initContainer).NotTo(gomega.BeNil())
+		g.Expect(envToMap(initContainer.Env)).To(gomega.HaveKeyWithValue(kubeArchiveCAPathEnv, kubeArchiveCAPath))
 	})
 
 	t.Run("invalid proxy hostnames are rejected", func(t *testing.T) {
