@@ -48,13 +48,16 @@ use that read-only shim instead of `gh api` for API calls. Otherwise use
 
 The checkout you are in is the pull request head. Do not check out another branch.
 
-### Resolve the upstream base ref
+### Resolve the base ref
 
-Determine the base branch to diff against. Always prefer `upstream/main`; fall back to `upstream/development` if `main` does not exist.
+The comparison point is the pull request's base from step 1: `baseRefName` and `baseRefOid`. Do not assume `upstream/main` or `upstream/development`. A fullsend checkout has `origin`, and a pull request may target a branch other than `main`.
 
-1. `git rev-parse --verify upstream/main` — if this succeeds, use `upstream/main` as BASE_REF; if it fails, use `upstream/development`.
+1. If `git cat-file -e <baseRefOid>^{commit}` succeeds, BASE_REF is that commit.
+2. Otherwise, if `git rev-parse --verify origin/<baseRefName>` succeeds, BASE_REF is that ref.
+3. Otherwise, if `git rev-parse --verify upstream/<baseRefName>` succeeds, BASE_REF is that ref.
+4. If none of those exist, the local base is unavailable. Review from the per-file patches fetched in step 1. Do not diff against a different branch.
 
-Use `$BASE_REF` as the comparison point for all diffs in the review (for example `git diff $BASE_REF...HEAD`).
+Use `$BASE_REF` for local diffs when it was resolved (for example `git diff $BASE_REF...HEAD`).
 
 ### CWE security subagent
 
@@ -69,21 +72,21 @@ This skill is the request for that security review. Do not skip it because the c
 - Do not resume a previous security-review agent
 - `Full Repository Path`: absolute path of this checkout, not some other workspace
 - `Diff`: `branch changes`
-- `Base Branch`: the resolved `BASE_REF`
+- `Base Branch`: the resolved `BASE_REF`, or `baseRefName` when the local base is unavailable
 
 Use this prompt exactly:
 
 ```text
 Full Repository Path: <checkout absolute path>
 Diff: branch changes
-Base Branch: <BASE_REF>
+Base Branch: <BASE_REF, or baseRefName when the local base is unavailable>
 Custom Instructions:
 Review only the changes in this diff. Judge them against CWE-699 Software Development and its descendant weaknesses (https://cwe.mitre.org/data/definitions/699.html).
 
 Report a weakness only when this change introduces it or surfaces it.
 - Introduced: the weakness is new in this diff.
 - Surfaced: the weakness already existed, and this diff makes it reachable, removes or weakens a control, moves a trust boundary, or feeds untrusted data into an existing sink.
-Omit weaknesses in code this change does not affect. Omit anything you cannot map to a specific CWE-699 weakness. Omit tests, style, and general quality notes.
+Omit weaknesses in code this change does not affect. Omit anything you cannot map to a specific CWE-699 weakness. Omit test-quality notes, style notes, and general quality notes. Report a CWE weakness in executable test code and test helpers. CI runs those files with a GitHub token and Kubernetes administrator access.
 
 Reply with only a markdown table, highest severity first, or the single sentence "No CWE-699 weaknesses introduced or surfaced."
 
@@ -91,7 +94,7 @@ Reply with only a markdown table, highest severity first, or the single sentence
 | High, Medium, or Low | CWE-NNN name | Introduced or Surfaced | file:line | How this change causes it |
 ```
 
-If the call fails because the prompt or path was wrong, correct it and retry once. On any other failure, retry once with the same prompt. If `Base Branch` is the only problem, retry once with the short branch name (`main` or `development`). If it still fails, do not invent findings.
+If the call fails because the prompt or path was wrong, correct it and retry once. On any other failure, retry once with the same prompt. If `Base Branch` is the only problem, retry once with `baseRefName`. If it still fails, do not invent findings.
 
 **Red flags — stop and launch the subagent:**
 
@@ -341,8 +344,10 @@ gh api repos/{owner}/{repo}/pulls/{number}/comments/{comment_id}/replies -f body
 
 This repo is upstream. Diffs must not name specific downstream consumers.
 
+When BASE_REF was resolved, search the local diff. When it was not, search the added lines in the step 1 patches instead.
+
 ```bash
-git diff origin/main...HEAD -- . ':!AGENTS.md' ':!skills/konflux-pr-review/**' \
+git diff "$BASE_REF"...HEAD -- . ':!AGENTS.md' ':!skills/konflux-pr-review/**' \
   | rg -n '^\+.*infra-deployments'
 ```
 
