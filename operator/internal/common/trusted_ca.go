@@ -157,10 +157,7 @@ func TrustedCAHashForApply(ctx context.Context, c client.Reader, ci *clusterinfo
 		if ci == nil || !ci.IsOpenShift() {
 			return "", nil
 		}
-		return LookupTrustedCAHash(ctx, c, target.Namespace, &konfluxv1alpha1.TrustedCAConfigMap{
-			Name: TrustedCAConfigMapName,
-			Key:  TrustedCADefaultFileVolumePath,
-		})
+		return lookupPlatformTrustedCAHash(ctx, c, target.Namespace)
 	}
 	hash, err := LookupTrustedCAHash(ctx, c, target.Namespace, spec)
 	if err != nil {
@@ -202,6 +199,33 @@ func LookupTrustedCAHash(ctx context.Context, c client.Reader, namespace string,
 		return "", err
 	}
 	return TrustedCABundleHash(cm, spec.Key), nil
+}
+
+// lookupPlatformTrustedCAHash returns a content hash for the OpenShift platform
+// trusted-ca ConfigMap when its ca-bundle.crt key is present and non-empty.
+// Missing ConfigMaps, missing keys, and empty values return ("", nil) so an
+// unpopulated platform bundle does not stamp an empty-string hash.
+func lookupPlatformTrustedCAHash(ctx context.Context, c client.Reader, namespace string) (string, error) {
+	cm := &corev1.ConfigMap{}
+	if err := c.Get(ctx, types.NamespacedName{Name: TrustedCAConfigMapName, Namespace: namespace}, cm); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	if v, ok := cm.Data[TrustedCADefaultFileVolumePath]; ok {
+		if v == "" {
+			return "", nil
+		}
+		return contenthash.String(v), nil
+	}
+	if v, ok := cm.BinaryData[TrustedCADefaultFileVolumePath]; ok {
+		if len(v) == 0 {
+			return "", nil
+		}
+		return contenthash.String(string(v)), nil
+	}
+	return "", nil
 }
 
 // TrustedCABundleHash returns a content hash of key in cm.
