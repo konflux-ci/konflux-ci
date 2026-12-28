@@ -47,17 +47,20 @@ import (
 // (KnownTypes iteration vs Update) and can panic under load or with -race.
 
 type fakeTokenCreator struct {
-	token     string
-	expiresAt time.Time
-	err       error
-	scraper   types.NamespacedName
+	token             string
+	expiresAt         time.Time
+	err               error
+	scraper           types.NamespacedName
+	RecordedAudiences []string
 }
 
 func (f *fakeTokenCreator) CreateScraperToken(
 	_ context.Context,
 	scraper types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
+	f.RecordedAudiences = audiences
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
@@ -163,6 +166,9 @@ func TestReconcilePrometheusScrapeToken_CreatesToken(t *testing.T) {
 	}
 	if creator.scraper != scraper {
 		t.Fatalf("scraper SA: got %#v want %#v", creator.scraper, scraper)
+	}
+	if creator.RecordedAudiences != nil {
+		t.Fatalf("audiences: got %#v want nil", creator.RecordedAudiences)
 	}
 }
 

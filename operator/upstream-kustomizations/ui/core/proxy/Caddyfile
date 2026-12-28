@@ -18,7 +18,6 @@
 	}
 }
 
-# TODO: protect metrics with kube-rbac-proxy sidecar (https://github.com/openshift/kube-rbac-proxy)
 :2112 {
 	tls {
 		get_certificate file {
@@ -26,7 +25,36 @@
 			key /mnt/serving-cert/tls.key
 		}
 	}
+	route {
+		forward_auth 127.0.0.1:6001 {
+			uri /oauth2/auth
+			header_up Authorization {http.request.header.Authorization}
+		}
 	metrics /metrics
+	}
+}
+
+# Loopback-only relay for the metrics oauth2-proxy's service-account JWKS.
+# No other path or method is forwarded to the Kubernetes API.
+http://127.0.0.1:9444 {
+	bind 127.0.0.1
+	@jwks {
+		method GET
+		path /openid/v1/jwks
+	}
+	handle @jwks {
+		route {
+			inject_cached_vars
+			request_header -Authorization
+			reverse_proxy https://kubernetes.default.svc {
+				header_up Authorization "Bearer {http.vars.kube_token}"
+				transport http {
+					tls_trust_pool file /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+				}
+			}
+		}
+	}
+	respond 404
 }
 
 :9443 {

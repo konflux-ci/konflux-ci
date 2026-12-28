@@ -106,8 +106,11 @@ const (
 	dexConfigMapVolumeName = "dex"
 
 	// OAuth2 proxy secret names
-	oauth2ProxyClientSecretName = "oauth2-proxy-client-secret" //nolint:gosec // not credentials, just resource names
-	oauth2ProxyCookieSecretName = "oauth2-proxy-cookie-secret" //nolint:gosec // not credentials, just resource names
+	oauth2ProxyClientSecretName                    = "oauth2-proxy-client-secret" //nolint:gosec // not credentials, just resource names
+	oauth2ProxyCookieSecretName                    = "oauth2-proxy-cookie-secret" //nolint:gosec // not credentials, just resource names
+	oauth2ProxyMetricsClientSecretName             = oauth2proxy.MetricsClientSecretName
+	oauth2ProxyMetricsCookieSecretName             = oauth2proxy.MetricsCookieSecretName
+	oauth2ProxyMetricsAllowedSubjectsConfigMapName = oauth2proxy.MetricsAllowedSubjectsConfigMapName
 
 	// Segment Secret constants
 	segmentSecretBaseName = "segment-bridge-config"
@@ -180,12 +183,13 @@ var UIClusterScopedAllowList = tracking.ClusterScopedAllowList{
 // KonfluxUIReconciler reconciles a KonfluxUI object
 type KonfluxUIReconciler struct {
 	client.Client
-	Scheme              *runtime.Scheme
-	ObjectStore         *manifests.ObjectStore
-	ClusterInfo         *clusterinfo.Info
-	TokenCreator        kubernetes.TokenCreator
-	Clock               clock.Clock
-	TokenRotationEvents <-chan event.TypedGenericEvent[client.Object]
+	Scheme               *runtime.Scheme
+	ObjectStore          *manifests.ObjectStore
+	ClusterInfo          *clusterinfo.Info
+	MetricsOIDCDiscovery oauth2proxy.OIDCDiscovery
+	TokenCreator         kubernetes.TokenCreator
+	Clock                clock.Clock
+	TokenRotationEvents  <-chan event.TypedGenericEvent[client.Object]
 	// SecretReader loads metrics TLS and KubeArchive CA Secrets; prefer mgr.GetAPIReader() to avoid stale cache.
 	SecretReader client.Reader
 }
@@ -220,6 +224,7 @@ type KonfluxUIReconciler struct {
 
 type uiApplyConfig struct {
 	clusterInfo         *clusterinfo.Info
+	metricsOIDCProvider oauth2proxy.OIDCProviderConfig
 	dexConfigMapName    string
 	segmentSecretName   string
 	kubeArchiveCAHash   string
@@ -303,8 +308,25 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "reconcile Kite CA bundle")
 	}
 
+	metricsOIDCProvider := oauth2proxy.OIDCProviderConfig{IssuerURL: oauth2proxy.MetricsDefaultIssuerURL}
+	if ui.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
+		if r.MetricsOIDCDiscovery == nil {
+			return errHandler.HandleWithReason(
+				ctx,
+				fmt.Errorf("kubernetes OIDC discovery is not configured"),
+				condition.ReasonApplyFailed,
+				"discover metrics token issuer",
+			)
+		}
+		metricsOIDCProvider, err = r.MetricsOIDCDiscovery.Discover(ctx)
+		if err != nil {
+			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "discover metrics token issuer")
+		}
+	}
+
 	cfg := uiApplyConfig{
 		clusterInfo:         r.ClusterInfo,
+		metricsOIDCProvider: metricsOIDCProvider,
 		dexConfigMapName:    dexConfigMapName,
 		segmentSecretName:   segmentSecretName,
 		kubeArchiveCAHash:   kubeArchiveCAHash,
@@ -312,6 +334,10 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 		kiteCAHash:          kiteCAHash,
 		endpoint:            endpoint,
 		additionalFQDNs:     additionalFQDNs,
+	}
+
+	if err := r.ensureMetricsOAuth2ProxyAllowedSubjects(ctx, tc); err != nil {
+		return errHandler.HandleWithReason(ctx, err, condition.ReasonConfigMapFailed, "ensure metrics oauth2-proxy allowed subjects")
 	}
 
 	// Apply all embedded manifests
@@ -332,9 +358,6 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 
 	scrapeResult := reconcile.Result{}
 	if ui.Spec.ComponentMetrics.IsEnabled() && r.TokenCreator != nil {
-		// Note: The operator provisions prometheus-scrape-token and configures ServiceMonitor
-		// bearerTokenSecret auth here, though Caddy does not enforce bearer token validation
-		// on :2112 yet (see Caddyfile TODO for kube-rbac-proxy).
 		scraper := kubernetes.OperandMetricsScraperSA(uiNamespace)
 		var scrapeErr error
 		scrapeResult, scrapeErr = common.ReconcilePrometheusScrapeToken(ctx, common.ScrapeTokenReconcilerConfig{
@@ -346,6 +369,8 @@ func (r *KonfluxUIReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			OperandNamespace:     uiNamespace,
 			ServiceMonitorName:   uiServiceMonitorName,
 			MetricsTLSSecretName: uiTLSSecretName,
+			Audiences:            []string{oauth2proxy.MetricsClientID},
+			ExpectedIssuer:       metricsOIDCProvider.IssuerURL,
 			Apply: func(applyCtx context.Context, secret *corev1.Secret) error {
 				return tc.ApplyOwned(applyCtx, secret)
 			},
@@ -520,7 +545,15 @@ func applyUIDeploymentCustomizations(deployment *appsv1.Deployment, ui *konfluxv
 		// OpenShift SCCs inject a numeric UID automatically so this is only
 		// needed on non-OpenShift (e.g. Kind).
 		needsRunAsUser := cfg.clusterInfo == nil || !cfg.clusterInfo.IsOpenShift()
-		proxyOverlay, err := buildProxyOverlay(ui.Spec.Proxy, ui.Spec.RuntimeConfig, cfg.segmentSecretName, cfg.kubeArchiveCAHash, needsRunAsUser, oauth2ProxyOpts...)
+		proxyOverlay, err := buildProxyOverlayWithMetricsOIDC(
+			ui.Spec.Proxy,
+			ui.Spec.RuntimeConfig,
+			cfg.segmentSecretName,
+			cfg.kubeArchiveCAHash,
+			needsRunAsUser,
+			cfg.metricsOIDCProvider,
+			oauth2ProxyOpts...,
+		)
 		if err != nil {
 			return err
 		}
@@ -585,7 +618,32 @@ func applyUIServiceAccountCustomizations(serviceAccount *corev1.ServiceAccount, 
 // kubeArchiveCAHash selects the dedicated KubeArchive CA bundle when non-empty.
 // needsRunAsUser injects runAsUser on the reverse-proxy container for non-OpenShift clusters.
 // oauth2ProxyOpts are applied to the oauth2-proxy container before user-provided overrides.
-func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec, segmentSecretName, kubeArchiveCAHash string, needsRunAsUser bool, oauth2ProxyOpts ...customization.ContainerOption) (*customization.PodOverlay, error) {
+func buildProxyOverlay(
+	spec *konfluxv1alpha1.ProxyDeploymentSpec,
+	runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec,
+	segmentSecretName, kubeArchiveCAHash string,
+	needsRunAsUser bool,
+	oauth2ProxyOpts ...customization.ContainerOption,
+) (*customization.PodOverlay, error) {
+	return buildProxyOverlayWithMetricsOIDC(
+		spec,
+		runtimeConfig,
+		segmentSecretName,
+		kubeArchiveCAHash,
+		needsRunAsUser,
+		oauth2proxy.OIDCProviderConfig{IssuerURL: oauth2proxy.MetricsDefaultIssuerURL},
+		oauth2ProxyOpts...,
+	)
+}
+
+func buildProxyOverlayWithMetricsOIDC(
+	spec *konfluxv1alpha1.ProxyDeploymentSpec,
+	runtimeConfig *konfluxv1alpha1.RuntimeConfigSpec,
+	segmentSecretName, kubeArchiveCAHash string,
+	needsRunAsUser bool,
+	metricsOIDCProvider oauth2proxy.OIDCProviderConfig,
+	oauth2ProxyOpts ...customization.ContainerOption,
+) (*customization.PodOverlay, error) {
 	// Create CA bundle volume that will be mounted in oauth2-proxy container.
 	// The Secret is created by cert-manager from the oauth2-proxy-cert Certificate resource
 	// (see operator/upstream-kustomizations/ui/dex/dex.yaml).
@@ -627,6 +685,7 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 	}
 
 	var reverseProxyOpts []customization.ContainerOption
+	metricsOAuth2ProxyOpts := oauth2proxy.BuildMetricsOAuth2ProxyOptions(metricsOIDCProvider)
 	if needsRunAsUser {
 		reverseProxyOpts = append(reverseProxyOpts, customization.WithRunAsUser(1001))
 	}
@@ -651,6 +710,9 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 				customization.DeploymentContext{},
 			),
 			customization.WithContainerBuilder(oauth2ProxyContainerName, oauth2ProxyOpts...)(
+				customization.DeploymentContext{},
+			),
+			customization.WithContainerBuilder(oauth2proxy.MetricsContainerName, metricsOAuth2ProxyOpts...)(
 				customization.DeploymentContext{},
 			),
 		)
@@ -685,6 +747,10 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 		customization.WithContainerBuilder(
 			oauth2ProxyContainerName,
 			oauth2ProxyOpts...,
+		)(customization.DeploymentContext{Replicas: spec.Replicas}),
+		customization.WithContainerBuilder(
+			oauth2proxy.MetricsContainerName,
+			metricsOAuth2ProxyOpts...,
 		)(customization.DeploymentContext{Replicas: spec.Replicas}),
 	)
 	return customization.NewPodOverlay(podOpts...), nil
@@ -948,7 +1014,34 @@ func (r *KonfluxUIReconciler) ensureUISecrets(ctx context.Context, tc *tracking.
 	if err := ensureSecret(oauth2ProxyClientSecretName, "client-secret", 20, true); err != nil {
 		return fmt.Errorf("client-secret: %w", err)
 	}
-	return ensureSecret(oauth2ProxyCookieSecretName, "cookie-secret", 16, false)
+	if err := ensureSecret(oauth2ProxyCookieSecretName, "cookie-secret", 16, false); err != nil {
+		return fmt.Errorf("cookie-secret: %w", err)
+	}
+	if err := ensureSecret(oauth2ProxyMetricsClientSecretName, "client-secret", 20, true); err != nil {
+		return fmt.Errorf("metrics client-secret: %w", err)
+	}
+	if err := ensureSecret(oauth2ProxyMetricsCookieSecretName, "cookie-secret", 16, false); err != nil {
+		return fmt.Errorf("metrics cookie-secret: %w", err)
+	}
+	return nil
+}
+
+func (r *KonfluxUIReconciler) ensureMetricsOAuth2ProxyAllowedSubjects(ctx context.Context, tc *tracking.Client) error {
+	subject := fmt.Sprintf("system:serviceaccount:%s:%s", uiNamespace, kubernetes.MetricsScraperServiceAccountName)
+	configMap := &corev1.ConfigMap{
+		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      oauth2proxy.MetricsAllowedSubjectsConfigMapName,
+			Namespace: uiNamespace,
+		},
+		Data: map[string]string{
+			oauth2proxy.MetricsAllowedSubjectsDataKey: subject,
+		},
+	}
+	if err := tc.ApplyOwned(ctx, configMap); err != nil {
+		return fmt.Errorf("apply metrics oauth2-proxy allowed-subject ConfigMap: %w", err)
+	}
+	return nil
 }
 
 // generateRandomBytes generates a random secret value with the specified encoding.

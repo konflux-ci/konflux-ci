@@ -57,6 +57,67 @@ func TestWithProvider(t *testing.T) {
 	g.Expect(envMap["OAUTH2_PROXY_PROMPT"]).To(Equal("login"))
 }
 
+func TestBuildMetricsOAuth2ProxyOptions(t *testing.T) {
+	g := NewGomegaWithT(t)
+	provider := OIDCProviderConfig{
+		IssuerURL: "https://issuer.example.test",
+	}
+	container := &corev1.Container{}
+	for _, option := range BuildMetricsOAuth2ProxyOptions(provider) {
+		option(container, customization.DeploymentContext{})
+	}
+
+	envMap := envVarsToMap(container.Env)
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_PROVIDER", "oidc"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_CLIENT_ID", MetricsClientID))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_HTTP_ADDRESS", MetricsHTTPAddress))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_SKIP_OIDC_DISCOVERY", "true"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_OIDC_ISSUER_URL", provider.IssuerURL))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_OIDC_JWKS_URL", MetricsJWKSRelayURL))
+	g.Expect(envMap).To(HaveKeyWithValue(
+		"OAUTH2_PROXY_LOGIN_URL", MetricsPlaceholderBaseURL+"/oauth2/start"))
+	g.Expect(envMap).To(HaveKeyWithValue(
+		"OAUTH2_PROXY_REDEEM_URL", MetricsPlaceholderBaseURL+"/oauth2/redeem"))
+	g.Expect(envMap).To(HaveKeyWithValue(
+		"OAUTH2_PROXY_REDIRECT_URL", MetricsPlaceholderBaseURL+"/oauth2/callback"))
+	g.Expect(envMap).To(HaveKeyWithValue(
+		"OAUTH2_PROXY_PROVIDER_CA_FILES", "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_OIDC_EMAIL_CLAIM", "sub"))
+	g.Expect(envMap).To(HaveKeyWithValue(
+		"OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE", MetricsAllowedSubjectsFilePath))
+	g.Expect(envMap).NotTo(HaveKey("OAUTH2_PROXY_EMAIL_DOMAINS"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_SKIP_JWT_BEARER_TOKENS", "true"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_BEARER_TOKEN_LOGIN_FALLBACK", "false"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_COOKIE_SECURE", "true"))
+	g.Expect(envMap).To(HaveKeyWithValue("OAUTH2_PROXY_COOKIE_NAME", MetricsCookieName))
+
+	for _, expected := range []struct {
+		name       string
+		secretName string
+		key        string
+	}{
+		{name: "OAUTH2_PROXY_CLIENT_SECRET", secretName: MetricsClientSecretName, key: "client-secret"},
+		{name: "OAUTH2_PROXY_COOKIE_SECRET", secretName: MetricsCookieSecretName, key: "cookie-secret"},
+	} {
+		var found *corev1.EnvVar
+		for i := range container.Env {
+			if container.Env[i].Name == expected.name {
+				found = &container.Env[i]
+				break
+			}
+		}
+		if found == nil {
+			t.Fatalf("missing env var %s", expected.name)
+		}
+		g.Expect(found.ValueFrom).NotTo(BeNil())
+		if found.ValueFrom == nil || found.ValueFrom.SecretKeyRef == nil {
+			t.Fatalf("env var %s does not reference a Secret key", expected.name)
+		}
+		g.Expect(found.ValueFrom.SecretKeyRef.Name).To(Equal(expected.secretName))
+		g.Expect(found.ValueFrom.SecretKeyRef.Key).To(Equal(expected.key))
+	}
+}
+
 func TestWithOIDCURLs(t *testing.T) {
 	tests := []struct {
 		name             string
