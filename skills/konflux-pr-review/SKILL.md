@@ -5,22 +5,24 @@ description: >-
   agent-authored PRs. A pass that only summarizes the diff is not this review.
 ---
 
-# PR Review
+# PR Code Review
 
-Review the change, then apply the repo checks below. This includes pull
-requests opened by agents. Skip companion-eligible MintMaker/Renovate
-parents. A companion pull request follows the companion checklist instead
-of the review section below. See
-[companion-pr-review](../companion-pr-review/SKILL.md).
+Review a pull request in konflux-ci/konflux-ci. The pull request head is
+already checked out. Do not clone the repository, fetch a second copy, or
+create a worktree.
 
-The patch is the list of edits. The review is the tree at the PR head.
-Check out that commit and read the changed files. Do not review from
-`gh pr diff` alone.
+Every review includes the CWE security subagent below. The structured
+review is incomplete until that subagent has returned.
 
-When `$FULLSEND_OUTPUT_DIR` is set, write the result file. Do not post it
-yourself, and do not launch a sub-agent for this review or for the CWE
-pass. When a person asked for the review in an editor, present the record
-below and do not post to GitHub until they explicitly say to post.
+When `$FULLSEND_OUTPUT_DIR` is set, do not post to GitHub and do not wait
+for a person. Write the result in [Expected output](#expected-output).
+When a person is driving the review, present the structured review and do
+not post until they explicitly say to post.
+
+Skip companion-eligible MintMaker/Renovate parents. A companion pull
+request follows [companion-pr-review](../companion-pr-review/SKILL.md)
+instead of the review below. Keep the CWE skip sentence that skill and
+the agent prompt require.
 
 ## Lock-file-only PRs
 
@@ -28,102 +30,319 @@ Skip review for PRs that only update lock files (`package-lock.json`,
 `yarn.lock`). Approve without sub-agents and apply `ready-for-merge` if CI
 passes. If the diff also touches non-lock files, fall through to normal review.
 
-## CWE security pass
+## 1. Fetch PR metadata and the authoritative diff
 
-When the fullsend review agent is producing the review result, follow
-[cwe-security-review](../cwe-security-review/SKILL.md) on every review
-that is not skipped. Same skips as this skill: lock-file-only PRs and
-companion-eligible MintMaker/Renovate parents. Keep that skill's
-sentence in the posted review body when the pass runs, including when
-it finds nothing, and when the pass is skipped. A skip says that the
-skill did not run and why.
+Always fetch metadata and the diff from the GitHub API first. These are
+the source of truth for which lines changed. The review itself is the
+tree at the pull request head. Read the changed files there. Do not
+review from `gh pr diff` alone.
 
-In an editor session that has a security-review sub-agent, that sub-agent
-is this pass. Paste its table, or the sentence `No CWE-699 weaknesses introduced or surfaced.` Do not assign CWE IDs yourself. Do not launch that sub-agent from the fullsend review agent.
+When `~/.cursor/skills/address-pr-review-comments/gh-api-read.sh` exists,
+use that read-only shim instead of `gh api` for API calls. Otherwise use
+`gh` for GET requests.
 
-## Review the change
+- `gh pr view <number>` with JSON fields: title, author, body, state, base/head branches, file list, stats.
+- `repos/{owner}/{repo}/pulls/<number>/files` for the per-file patches (use `--paginate` for large PRs). This is the exact diff GitHub shows.
 
-Skip this section for a companion pull request. Use the companion skill's mechanical-diff and CI checklist. Keep the CWE pass. An unexpected structural change is escalated as that skill says.
+## 2. Resolve the base ref and run the CWE subagent
 
-For each behavior the pull request claims, name its implementation. That is a code path or a changed value. A missing implementation, one that contradicts the claim, or an ignored error treated as success is `request-changes`. Code that matches itself while the claim is only unclear uses `comment`.
+The checkout you are in is the pull request head. Do not check out another branch.
 
-For behavior the description never mentions, judge it by what a person using the change would expect. An unstated case that does the wrong thing is a finding. Grade it by the effect on that person.
+### Resolve the upstream base ref
 
-### Outside the hunk
+Determine the base branch to diff against. Always prefer `upstream/main`; fall back to `upstream/development` if `main` does not exist.
 
-Do these before the verdict. Each hit is a finding. `request-changes` when a person using the change gets the wrong result. `comment` when the result is easy to miss, or when the test does not prove the claim. A style note stays a `comment`. Do not drop a hit because the description never claimed it, because the line the bug depends on was not edited, or because a neighbor uses the same timeout.
+1. `git rev-parse --verify upstream/main` — if this succeeds, use `upstream/main` as BASE_REF; if it fails, use `upstream/development`.
 
-Put the finding on a line that appears on the new side of the diff. When the bug is an unchanged line, use the new line that calls it or depends on it.
+Use `$BASE_REF` as the comparison point for all diffs in the review (for example `git diff $BASE_REF...HEAD`).
 
-1. **Control flow around a new call.** In the function that now calls the new code, read every return, including returns this diff did not edit. An early return that skips the new work on a path a running cluster actually hits is a finding. Say which reconcile, secret, or flag takes that return.
+### CWE security subagent
 
-2. **Status leaves the file.** A new condition or error is not done when it is set. Find who copies it: parent status, aggregated Ready, `HandleApplyError`, or the same helper. File a finding when the default or disabled path publishes a False condition that a parent copies onto an otherwise healthy object, or when an expected wait (finalizer, NotFound, object still Terminating) is reported as an apply failure. Name the condition reason and the message string the object will show.
+Required on every review that is not skipped, after `BASE_REF` is resolved and before the structured review is written. Launch one fresh security subagent and wait for it.
 
-3. **Tests that do not run the change.** For each new behavior, name the test and the assertion. A test that still passes if that behavior is deleted is a `comment`. Say which script, API call, or branch the test must execute. Creating the object the script would create is not that test.
+This skill is the request for that security review. Do not skip it because the change looks safe, is documentation, is small, or because the user did not say "security" again.
 
-### Callers, deletions, and branches
+- `subagent_type`: `security-review`
+- `description`: `Security Review`
+- `run_in_background`: false
+- Omit `model`. The subagent then uses the same model as the parent. Do not pass a different model slug.
+- Do not resume a previous security-review agent
+- `Full Repository Path`: absolute path of this checkout, not some other workspace
+- `Diff`: `branch changes`
+- `Base Branch`: the resolved `BASE_REF`
 
-Trace each changed symbol to its callers, and check a new or changed default for which environments pick it up. A caller broken by the change is `request-changes`.
+Use this prompt exactly:
 
-For every deleted or changed line, check that the old behavior is preserved, replaced on purpose, or unused. A name that is still referenced after it is removed is `request-changes`.
+```text
+Full Repository Path: <checkout absolute path>
+Diff: branch changes
+Base Branch: <BASE_REF>
+Custom Instructions:
+Review only the changes in this diff. Judge them against CWE-699 Software Development and its descendant weaknesses (https://cwe.mitre.org/data/definitions/699.html).
 
-For each new branch, error return, and state transition, name the test that exercises it. The test must assert the behavior. A new branch with no test is `comment`.
+Report a weakness only when this change introduces it or surfaces it.
+- Introduced: the weakness is new in this diff.
+- Surfaced: the weakness already existed, and this diff makes it reachable, removes or weakens a control, moves a trust boundary, or feeds untrusted data into an existing sink.
+Omit weaknesses in code this change does not affect. Omit anything you cannot map to a specific CWE-699 weakness. Omit tests, style, and general quality notes.
 
-Read the code the new code calls, and the code that calls it, far enough to see ownership, watches, and cleanup. A controller change includes who owns the object, what a conflict does, and what happens when a watch was not registered because a CRD was missing at process start.
+Reply with only a markdown table, highest severity first, or the single sentence "No CWE-699 weaknesses introduced or surfaced."
 
-Check scripts, defaults, and RBAC the diff changes. A new default that existing environments pick up is a finding when it changes their behavior.
+| Severity | CWE | Effect | Location | Weakness |
+| High, Medium, or Low | CWE-NNN name | Introduced or Surfaced | file:line | How this change causes it |
+```
 
-### Record
+If the call fails because the prompt or path was wrong, correct it and retry once. On any other failure, retry once with the same prompt. If `Base Branch` is the only problem, retry once with the short branch name (`main` or `development`). If it still fails, do not invent findings.
 
-Approve only after the outside-the-hunk checks and the branch-to-test naming are done. An empty findings list means those checks found nothing.
+**Red flags — stop and launch the subagent:**
 
-In an editor session, present these sections and stop. Do not post.
+- Doing the CWE pass yourself instead of launching the subagent
+- Passing `model` or choosing a different model than the parent
+- Writing the structured review before the subagent returns
+- Pointing `Full Repository Path` at a different checkout
+- Skipping because the diff looks harmless
 
-- **Summary** — what the PR does
-- **What looks good**
-- **Security (CWE)** — the pass result from the CWE section, unchanged
-- **Suggestions / Concerns** — file, line, current behavior, the change to make, and severity (`minor nit`, `suggestion`, or `concern`)
-- **Regression Risks** — old behavior, how this diff breaks it, who hits it
-- **Test Coverage Gaps** — file, function, the untested case, and what a test should assert
-- **Test Strategy** — whether a green suite can hide a broken feature
-- **Potential Issues** — operational failures that are not CWE findings
-- **Overall Assessment**
+The Security (CWE) section is one of these, and nothing else:
 
-When `$FULLSEND_OUTPUT_DIR` is set, do not use those headings as the review body. Each suggestion, regression, test gap, and potential issue is a finding with `file`, `line`, and a description that includes why it matters and the change to make. The body stays the hidden SHA comment, the CWE sentence, and either `Looks good to me` or `## Review`.
+1. The subagent's table, unchanged
+2. `No CWE-699 weaknesses introduced or surfaced.`
+3. `CWE security subagent failed: <short error>`
+
+If the subagent returns findings in another shape, paste that output. Do not assign CWE IDs yourself.
+
+On a fullsend run, also follow [cwe-security-review](../cwe-security-review/SKILL.md) for how each weakness becomes a finding. The Security (CWE) section stays the subagent result.
+
+## 3. Understand context
+
+- Read existing files being modified to understand codebase patterns, conventions, and architecture.
+- Trace symbols back to definitions and usages. Do not review a hunk in isolation.
+- In the function that now calls new code, read every return, including returns this diff did not edit. An early return that skips the new work on a path a running cluster actually hits is a finding. Say which reconcile, secret, or flag takes that return.
+- A new condition or error is not finished when it is set. Find who copies it: parent status, aggregated Ready, `HandleApplyError`, or the same helper. A False condition on the default or disabled path that a parent copies onto an otherwise healthy object is a finding. An expected wait (finalizer, NotFound, object still Terminating) reported as an apply failure is a finding. Name the condition reason and the message string the object will show.
+- Understand reconciliation, ownership, and watch patterns if it is a controller change. Include who owns the object, what a conflict does, and what happens when a watch was not registered because a CRD was missing at process start.
+- Check completeness: are all relevant files updated? Are there files that should have been changed but were not?
+- **Design review**: Does the approach fit the problem? Are there simpler or more idiomatic alternatives? Are responsibilities cleanly separated, or are concerns conflated? (for example polling vs event-driven, tight coupling vs loose coupling, shared mutable state vs message passing.)
+- **Deployment and configuration**: Review scripts, config files, and defaults that changed. Check whether default behavior shifts affect existing environments (local dev, CI, production). Flag test-only resources that leak into non-test paths.
+
+## 4. Analyze test coverage
+
+Before writing the review, systematically assess whether the PR has sufficient test coverage:
+
+- **Inventory what changed**: list every new or modified function, method, type, conditional branch, and error path from the diff.
+- **Find existing tests**: for each item in the inventory, search for tests that exercise it. Check `*_test.go` files in the same package, integration test directories, and E2E test suites.
+- **Identify gaps**: any changed code path without a corresponding test is a gap. Prioritize gaps in:
+  - New public API surface (exported functions, new CRD fields, new CLI flags)
+  - Error handling and validation logic
+  - Conditional branches (especially newly added else/default/fallback cases)
+  - State transitions and reconciliation logic
+  - Security-sensitive paths (authz checks, input sanitization)
+- **Evaluate existing tests against the change**: do pre-existing tests still validate the modified behavior, or have they become stale after the change?
+- **Check for test-only changes without corresponding code changes** (and the reverse): a PR that changes behavior but does not update tests, or updates tests without corresponding code changes, is suspicious.
+- **Tests that do not run the change**: for each new behavior, name the test and the assertion. A test that still passes if that behavior is deleted is a finding. Say which script, API call, or branch the test must execute. Creating the object the script would create is not that test.
+
+Record all findings. They feed into the "Test Coverage Gaps" section of the structured review.
+
+## 5. Check for regressions
+
+Before writing the review, actively look for ways the PR could break existing functionality:
+
+- **Diff the upstream base**: run `git diff $BASE_REF...HEAD` to identify all removed or changed lines relative to the upstream branch. For each deletion or modification, verify the old behavior is either preserved, intentionally replaced, or no longer needed.
+- **Trace callers of changed functions and scripts**: search the codebase for every call site, pipeline reference, or parameter usage of modified symbols. Confirm callers still work with the new signatures, defaults, and semantics. A caller broken by the change is a finding.
+- **Check parameter and result changes**: if a task, pipeline, or function changes its parameters, defaults, output format, or exit codes, verify that all consumers handle the new contract. Look for hard-coded assumptions that would silently break.
+- **Review removed or renamed code paths**: when code is deleted or renamed, search for references that still point to the old name or path. Flag any orphaned references.
+- **Examine conditional logic changes**: if conditionals (`if`/`else`, `when` expressions, shell `[[ ]]` tests) are modified, enumerate the cases that the old logic handled and verify none are dropped.
+- **Verify backward compatibility**: if the change is in a shared or reusable component (step action, shared task, library script), check whether other pipelines or tasks that depend on it still function.
+- **Test coverage for regressions**: check whether existing tests still cover the modified behavior, and whether new tests are needed to guard against the specific regressions identified above.
+
+For each behavior the pull request claims, name its implementation. A missing implementation, one that contradicts the claim, or an ignored error treated as success is a finding. For behavior the description never mentions, judge it by what a person using the change would expect. Do not drop a hit because the description never claimed it, because the line the bug depends on was not edited, or because a neighbor uses the same timeout.
+
+## 6. Provide a structured review
+
+When a person is driving the review, stop here. Present the review and wait for explicit approval before posting.
+
+The user may:
+
+- Ask follow-up questions about specific suggestions
+- Challenge assumptions or provide additional context
+- Ask you to drop, rephrase, or add review comments
+- Decide some points are not worth raising
+
+Do not post comments until the user explicitly tells you to. There is no implicit approval. The user must say something like "post it", "go ahead", "submit the review", or similar.
+
+When `$FULLSEND_OUTPUT_DIR` is set, do not wait. The same text is the `body` in [Expected output](#expected-output).
+
+### Summary
+
+One paragraph: what the PR does and why.
+
+### What looks good
+
+Positive aspects: clean patterns, correct coverage, good tests, and so on.
+
+### Security (CWE)
+
+Required. Paste the security subagent result defined in step 2. Do not rewrite it, summarize it away, or replace it with your own security notes.
+
+### Suggestions / Concerns
+
+Actionable suggestions with code examples. For each:
+
+- Explain the issue clearly
+- Show current code vs suggested
+- Rate severity (minor nit, suggestion, concern)
+
+### Regression Risks
+
+Specific ways the PR could break existing functionality. For each risk:
+
+- Identify the existing behavior that could regress
+- Explain the mechanism (removed code path, changed default, new parameter, and so on)
+- Assess likelihood and blast radius (which pipelines, tasks, or consumers are affected)
+- Suggest mitigation if applicable (add a test, keep backward compatibility, add a default)
+
+### Test Coverage Gaps
+
+Actively search for missing test coverage. Do not just note whether tests exist. Identify specific gaps:
+
+- **Map every new or changed code path to a test**: for each new function, method, branch, or error path introduced by the PR, verify there is a test that exercises it. List any code paths that lack coverage.
+- **Check boundary and edge cases**: are nil or empty inputs, maximum values, concurrent access, and error returns tested? For each untested edge case, describe the scenario and why it matters.
+- **Verify negative tests exist**: does the PR test what should not happen? (for example invalid input is rejected, unauthorized access is denied, duplicate operations are idempotent.) Flag missing negative tests.
+- **Trace conditional branches**: for every `if`/`else`, `switch`/`case`, or early return added or modified, confirm each branch has a corresponding test case. Call out untested branches explicitly.
+- **Check integration points**: if the PR adds interactions between components (API calls, event emissions, reconciler watches), verify there are integration or E2E tests that cover the full interaction, not just unit tests of each side in isolation.
+- **Assess test quality, not just presence**: a test that always passes regardless of implementation is worse than no test. Look for tests that assert on incidental details rather than the actual behavior under test. Flag tests that would still pass if the feature were reverted.
+- **Identify regression test gaps**: for each regression risk identified in section 5, check whether there is a test that would catch the regression. If not, recommend a specific test.
+
+Present findings as a concrete list: for each gap, specify the file, function or line, the untested scenario, and suggest what a test should assert.
+
+### Test Strategy
+
+Observations about the testing approach:
+
+- Are the tests testing what the feature claims to do? Could the feature be broken while tests still pass?
+- Is the test infrastructure unnecessarily complex or fragile? (for example runtime deserialization of test data that the compiler could validate, duplicated test helpers across packages.)
+- Do E2E or integration tests validate the full feature flow, or do they test a side channel that would pass even if the feature were broken?
+
+### Potential Issues
+
+Anything that could cause bugs or operational problems. CWE weaknesses belong in Security (CWE).
+
+### Overall Assessment
+
+Brief verdict on PR quality and readiness.
+
+## Expected output
+
+The structured review above is the review. It is not a scratchpad.
+
+### Editor
+
+Present those sections and stop. After the user explicitly says to post, add inline comments as in the next section. The review comment body is that same structured review.
+
+### Fullsend
+
+When `$FULLSEND_OUTPUT_DIR` is set, write
+`$FULLSEND_OUTPUT_DIR/agent-result.json` and run
+`fullsend-check-output` on it. Do not post. The post-script posts `body`
+as the review comment and posts each finding that has a file and a
+new-side diff line as an inline comment.
+
+`body` is the comment a person sees. It is the same structured review an
+editor session presents, with the same headings, in this order: Summary,
+What looks good, Security (CWE), Suggestions / Concerns, Regression
+Risks, Test Coverage Gaps, Test Strategy, Potential Issues, Overall
+Assessment. Start `body` with the hidden head line the agent prompt
+requires, then that review. Do not replace the review with
+`Looks good to me` or a short `## Review`. The hidden line is an HTML
+comment, so the visible comment matches the editor review.
+
+Each suggestion, regression risk, test gap, potential issue, and CWE
+weakness is also a finding. A finding still belongs in the body section
+it came from when its line cannot be attached as an inline comment.
+
+Grade the action from the effect on a person using the change:
+
+- `request-changes` when they get the wrong result: the change contradicts its claim, a caller breaks, an old name is still referenced, an early return skips the new work, or a status condition reports the wrong reason. `severity` is `high` or `medium`, `actionable` is true, and `remediation` is the change to make.
+- `comment` when the result is easy to miss, a branch has no test, or a test would still pass if the behavior were removed. `severity` is `low` or `info`. Leave `actionable` false so an advisory note does not block.
+- `approve` only when those checks found nothing that requires a change. The body is still the full structured review.
+
+`category` must already be allowed by the review-result schema. Use `logic-error` or `edge-case` for a behavior bug, `missing-test` or `test-inadequate` for a gap, `api-contract` or `breaking-config` for a broken caller, and a security category such as `injection-vuln` or `data-exposure` for a CWE weakness. Set `file` to the file under review. Set `line` to a line on the new side of the diff. When the bug is an unchanged line, use the new line that calls it or depends on it. Omit `dimension`.
+
+A style nit stays a `comment`. Do not drop a behavioral finding because it is outside the hunk.
+
+## 7. Post inline comments on the PR (only after explicit user approval)
+
+This section applies when a person is driving the review. When `$FULLSEND_OUTPUT_DIR` is set, skip it. The post-script posts the body and the inline comments from the result file.
+
+**NEVER post comments without explicit user approval.** Wait until the user explicitly says to post (for example "post it", "go ahead", "submit the review", "comment on the PR"). Do not interpret silence, a lack of objections, or a general "looks good" about the PR itself as approval to post. If in doubt, ask.
+
+When the user has approved, post the structured review as the review body, and post each suggestion, regression, test gap, and CWE finding the user did not drop as an **inline review comment** on a specific line. This makes the feedback actionable and easy for the PR author to address.
+
+Start a CWE comment with the CWE ID and `Introduced` or `Surfaced`.
+
+Use the GitHub API to create a review with per-line comments:
+
+1. Write a temporary JSON file (for example `.pr-review-body.json`) with the review payload. `body` is the structured review from section 6.
+
+```json
+{
+  "commit_id": "<HEAD commit SHA>",
+  "event": "COMMENT",
+  "body": "<the structured review>",
+  "comments": [
+    {
+      "path": "path/to/file.sh",
+      "line": 42,
+      "side": "RIGHT",
+      "body": "**Suggestion**: explanation and code example..."
+    }
+  ]
+}
+```
+
+2. Post it: `gh api repos/{owner}/{repo}/pulls/{number}/reviews --input .pr-review-body.json`
+
+3. **Clean up**: delete the temporary JSON file after posting.
+
+Each comment's `line` must be a line number that appears in the diff (an added or modified line on the RIGHT side). Sign the review body with `_This review was posted by **Gal's Cursor**._`
+
+To reply to an existing comment thread:
+
+```bash
+gh api repos/{owner}/{repo}/pulls/{number}/comments/{comment_id}/replies -f body="..."
+```
+
+## Review principles
+
+- **Edge cases**: error paths, nil or empty inputs, race conditions
+- **Consistency**: follows existing codebase patterns, all similar call sites updated
+- **Completeness**: tests, RBAC, error handling
+- **Test coverage**: every new code path deserves a test. Actively search for gaps rather than assuming coverage exists
+- **Performance (code)**: unnecessary allocations, missing filtering or predicates, N+1 queries
+- **Performance (infra/runtime)**: how often does an operation run vs how often does it need to? Consider the impact of periodic operations (reloads, reconciliation loops, polling) on a high-traffic or large-scale cluster, not just single-instance dev environments.
+- **Import cycles**: trace the dependency graph for new cross-package imports
+- **Security**: CWE introduction and surfacing belong to the security subagent. Still flag RBAC least-privilege, input validation, and cascade deletion in the design review when they matter.
+- **Regressions**: trace every deletion and modification back to its callers. Assume nothing is unused until proven otherwise
+- **Be specific**: reference exact line numbers and file paths, show concrete code suggestions
+- **Be balanced**: acknowledge what is done well, not just problems
+- **Design patterns**: evaluate whether the chosen approach fits the problem. Question the mechanism itself when a simpler or more idiomatic alternative exists
+- **Cross-cutting concerns**: look for patterns that span code, config, tests, and deployment (test fixtures in production paths, duplicated abstractions across packages, gaps between stated feature intent and what tests actually validate)
 
 ## Upstream / downstream hygiene
 
 This repo is upstream. Diffs must not name specific downstream consumers.
 
 ```bash
-# Flag only occurrences introduced by this PR (covers .github/, .tekton/, etc.).
-# Allow AGENTS.md and this skill (they document the ban by example).
 git diff origin/main...HEAD -- . ':!AGENTS.md' ':!skills/konflux-pr-review/**' \
   | rg -n '^\+.*infra-deployments'
 ```
 
-If that prints matches:
+If that prints matches, request changes. Replace the name with generic phrasing ("in some environments", "by external policies", "legacy / external consumers"). Do not accept "based on" or "copied from" comments that link a named downstream repo.
 
-- **Request changes** — replace with generic phrasing ("in some environments",
-  "by external policies", "legacy / external consumers") that still flags
-  possible downstream impact without naming a consumer.
-- Do **not** accept "based on" / "copied from" comments that link a named
-  downstream repo.
-
-Also flag other named consumer repos or internal deployment URLs introduced
-without a clear upstream need.
+Also flag other named consumer repos or internal deployment URLs introduced without a clear upstream need.
 
 ## Test framework consistency
 
-When a PR touches test files, verify framework and assertion consistency with the
-target file and its neighbors. The repo intentionally uses mixed styles
-(Ginkgo/Gomega, `testing.T`+Gomega, testify, plain `testing.T`) across different
-packages — see AGENTS.md § Code Style for the locality rule. Do not request
-framework conversion unless the PR itself introduces an inconsistent mix
-**within** a package that has no precedent for that style.
+When a PR touches test files, verify framework and assertion consistency with the target file and its neighbors. The repo intentionally uses mixed styles (Ginkgo/Gomega, `testing.T`+Gomega, testify, plain `testing.T`) across different packages. See AGENTS.md for the locality rule. Do not request framework conversion unless the PR itself introduces an inconsistent mix within a package that has no precedent for that style.
 
-Apply [ginkgo-testing](../ginkgo-testing/SKILL.md) patterns only to tests that
-use Ginkgo/Gomega.
+Apply [ginkgo-testing](../ginkgo-testing/SKILL.md) patterns only to tests that use Ginkgo/Gomega.
 
 ## Also apply when relevant
 
