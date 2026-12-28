@@ -1615,6 +1615,74 @@ var _ = Describe("KonfluxReleaseService Controller", func() {
 		})
 	})
 
+	Context("Retry timeout CRD validation", func() {
+		// release-service decodes these timeouts as metav1.Duration, and a value it
+		// cannot parse makes the whole ReleaseServiceConfig unreadable to it.
+		newCR := func(timeout konfluxv1alpha1.TimeoutMitigation) *konfluxv1alpha1.KonfluxReleaseService {
+			return &konfluxv1alpha1.KonfluxReleaseService{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+				Spec: konfluxv1alpha1.KonfluxReleaseServiceSpec{
+					KonfluxReleaseServiceConfigSpec: konfluxv1alpha1.KonfluxReleaseServiceConfigSpec{
+						RetryablePipelines: []konfluxv1alpha1.RetryablePipeline{{
+							URL:        "https://github.com/konflux-ci/release-service-catalog.git",
+							Revision:   ".*",
+							PathInRepo: "pipelines/managed/fbc-release/fbc-release.yaml",
+							RetryPolicy: konfluxv1alpha1.RetryPolicy{
+								MaxRetries:  1,
+								Mitigations: &konfluxv1alpha1.RetryMitigations{Timeout: &timeout},
+							},
+						}},
+					},
+				},
+			}
+		}
+
+		const timeoutPath = "spec.retryablePipelines[0].retryPolicy.mitigations.timeout"
+
+		DescribeTable("rejects timeouts that release-service cannot parse",
+			func(ctx context.Context, timeout konfluxv1alpha1.TimeoutMitigation, field string) {
+				cr := newCR(timeout)
+				err := k8sClient.Create(ctx, cr)
+				if err == nil {
+					testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+				}
+				Expect(errors.IsInvalid(err)).To(BeTrue(), "expected validation failure, got: %v", err)
+				Expect(err.Error()).To(ContainSubstring(timeoutPath + field))
+			},
+			Entry("an increment with a spelled-out unit",
+				konfluxv1alpha1.TimeoutMitigation{Pipeline: &konfluxv1alpha1.TimeoutAdjustment{Increment: "5 minutes"}},
+				".pipeline.increment"),
+			Entry("an increment in days",
+				konfluxv1alpha1.TimeoutMitigation{Task: &konfluxv1alpha1.TimeoutAdjustment{Increment: "1d"}},
+				".task.increment"),
+			Entry("an increment without a unit",
+				konfluxv1alpha1.TimeoutMitigation{Pipeline: &konfluxv1alpha1.TimeoutAdjustment{Increment: "30"}},
+				".pipeline.increment"),
+			Entry("an empty increment",
+				konfluxv1alpha1.TimeoutMitigation{Task: &konfluxv1alpha1.TimeoutAdjustment{Increment: ""}},
+				".task.increment"),
+			Entry("a maxTimeout with a spelled-out unit",
+				konfluxv1alpha1.TimeoutMitigation{Pipeline: &konfluxv1alpha1.TimeoutAdjustment{Increment: "30m", MaxTimeout: "12 hours"}},
+				".pipeline.maxTimeout"),
+		)
+
+		DescribeTable("accepts timeouts that release-service can parse",
+			func(ctx context.Context, duration string) {
+				cr := newCR(konfluxv1alpha1.TimeoutMitigation{
+					Pipeline: &konfluxv1alpha1.TimeoutAdjustment{Increment: duration, MaxTimeout: duration},
+					Task:     &konfluxv1alpha1.TimeoutAdjustment{Increment: duration, MaxTimeout: duration},
+				})
+				Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+				testutil.DeferCleanupParentAndChildren(k8sClient, cr, rsClusterScopedChildren()...)
+			},
+			Entry("hours and minutes", "1h30m"),
+			Entry("a fraction", "1.5h"),
+			Entry("zero", "0"),
+			Entry("seconds", "90s"),
+			Entry("milliseconds", "300ms"),
+		)
+	})
+
 	Context("Component metrics gating via Reconcile", Serial, func() {
 		serviceMonitorGVK := schema.GroupVersionKind{
 			Group:   "monitoring.coreos.com",

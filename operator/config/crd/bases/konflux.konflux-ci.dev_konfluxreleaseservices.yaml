@@ -405,12 +405,16 @@ spec:
                                     for PipelineRun timeouts.
                                   properties:
                                     increment:
-                                      description: Increment is the duration to add
-                                        to the timeout on each retry.
+                                      description: |-
+                                        Increment is the duration to add to the timeout on each retry,
+                                        as a Go duration such as "30m" or "1h30m".
+                                      pattern: ^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$
                                       type: string
                                     maxTimeout:
-                                      description: MaxTimeout is the maximum time
-                                        allowed across retries.
+                                      description: |-
+                                        MaxTimeout is the maximum time allowed across retries,
+                                        as a Go duration such as "12h".
+                                      pattern: ^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$
                                       type: string
                                   required:
                                   - increment
@@ -420,12 +424,16 @@ spec:
                                     for TaskRun timeouts.
                                   properties:
                                     increment:
-                                      description: Increment is the duration to add
-                                        to the timeout on each retry.
+                                      description: |-
+                                        Increment is the duration to add to the timeout on each retry,
+                                        as a Go duration such as "30m" or "1h30m".
+                                      pattern: ^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$
                                       type: string
                                     maxTimeout:
-                                      description: MaxTimeout is the maximum time
-                                        allowed across retries.
+                                      description: |-
+                                        MaxTimeout is the maximum time allowed across retries,
+                                        as a Go duration such as "12h".
+                                      pattern: ^[-+]?(0|(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+)$
                                       type: string
                                   required:
                                   - increment
