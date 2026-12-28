@@ -956,6 +956,45 @@ func ExtractTokenForUser(client crclient.Client, user, pass string) (string, err
 }
 
 func GetIdTokenForUser(header, user, pass string) (string, error) {
+	return getIdTokenForUserWithRetry(header, user, pass,
+		proxyAPITransientRetryTimeout, konfluxReadyPollInterval)
+}
+
+// getIdTokenForUserWithRetry retries transient Dex token-endpoint
+// failures (connection errors, 5xx, empty bodies) for up to timeout,
+// polling at interval. Non-transient errors (4xx, malformed JSON) are
+// returned immediately.
+func getIdTokenForUserWithRetry(header, user, pass string, timeout, interval time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	var lastErr error
+
+	for attempt := 0; ; attempt++ {
+		token, err, retryable := getIdTokenForUserOnce(header, user, pass)
+		if err == nil {
+			return token, nil
+		}
+		lastErr = err
+		if !retryable {
+			return "", err
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(interval)
+	}
+	return "", fmt.Errorf("dex token request did not succeed within %s: %w",
+		timeout, lastErr)
+}
+
+// getIdTokenForUserOnce performs a single token request against the Dex
+// password-grant endpoint. It returns the token on success, or an error
+// with a boolean indicating whether the caller should retry.
+//
+// Retryable: connection errors, HTTP 5xx, and empty response bodies
+// (Dex may restart when its projected ServiceAccount token refreshes).
+// Non-retryable: HTTP 4xx (authentication/configuration errors) and
+// malformed JSON with a non-empty body.
+func getIdTokenForUserOnce(header, user, pass string) (string, error, bool) {
 	formData := url.Values{}
 	formData.Add("grant_type", "password")
 	formData.Add("scope", "openid profile email groups")
@@ -964,28 +1003,55 @@ func GetIdTokenForUser(header, user, pass string) (string, error) {
 
 	request, err := http.NewRequest("POST", tokenURL, bytes.NewBufferString(formData.Encode()))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("build token request: %w", err), false
 	}
 	request.Header.Set("Authorization", "Basic "+header)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := proxyHTTPClient.Do(request)
 	if err != nil {
-		return "", err
+		// Connection errors are retryable — Dex may be restarting.
+		return "", fmt.Errorf("dex token request failed: %w", err), true
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read dex token response body: %w", err), true
+	}
+
+	if resp.StatusCode >= 500 {
+		return "", fmt.Errorf("dex token endpoint returned HTTP %d: %s",
+			resp.StatusCode, truncateBody(body)), true
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("dex token endpoint returned HTTP %d: %s",
+			resp.StatusCode, truncateBody(body)), false
+	}
+	if len(body) == 0 {
+		return "", fmt.Errorf("dex token endpoint returned an empty body"), true
 	}
 
 	var tokenResp TokenResponse
-	err = json.Unmarshal(body, &tokenResp)
-	if err != nil {
-		return "", err
+	if err := json.Unmarshal(body, &tokenResp); err != nil {
+		return "", fmt.Errorf("decode dex token response: %w (%s)",
+			err, truncateBody(body)), false
 	}
-	return tokenResp.IdToken, nil
+	if tokenResp.IdToken == "" {
+		return "", fmt.Errorf("dex token response missing id_token: %s",
+			truncateBody(body)), false
+	}
+	return tokenResp.IdToken, nil, false
+}
+
+// truncateBody returns body as a string, capped at 512 bytes for log
+// readability.
+func truncateBody(body []byte) string {
+	const maxLen = 512
+	if len(body) <= maxLen {
+		return string(body)
+	}
+	return string(body[:maxLen]) + "...(truncated)"
 }
 
 // GetIdTokenForPublicClient obtains a Dex ID token using the resource-owner
