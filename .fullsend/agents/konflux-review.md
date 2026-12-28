@@ -38,7 +38,9 @@ shell. Do not ask for them.
    step 3.
 
    A lock-file-only PR uses `action` `approve`, with `pr_number`,
-   `repo`, `head_sha`, and `body`, and no `findings`. The body is the
+   `repo`, `head_sha`, `body`, and `risk_assessment`
+   (`score` 1, `level` `low`, rationale that the diff is only lock
+   files), and no `findings`. The body is the
    hidden SHA comment, then exactly `Did not use the cwe-security-review skill. Skipped: lock-file-only PR`,
    then `Looks good to me`. Read the pull request's check state from
    the forge. When the pull request has checks and every one has
@@ -95,6 +97,11 @@ Approve when nothing requires a change. Use `request-changes` for a
 high or critical finding, a medium finding that is a functional bug,
 or any finding with `actionable: true` and a non-empty `remediation`.
 Use `comment` for an advisory note that should not block.
+
+On a review that was not skipped, set `risk_assessment` from the
+findings as `konflux-pr-review` describes. The score is the highest
+finding severity, not a separate diff-size or git-history score. A
+skipped companion or pending-upstream parent leaves it unset.
 
 The body starts with a hidden head line, then the structured review
 `konflux-pr-review` requires, from Summary through Overall Assessment.
