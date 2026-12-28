@@ -145,6 +145,23 @@ echo "  Tenant sync:     ${ENABLE_MULTIKUEUE_TENANT_SYNC}"
 echo "  Work dir:        ${WORK_DIR}"
 echo ""
 
+# Warn when SKIP_SECRETS=true but the CR resolver would pick konflux-e2e.yaml
+# (requires quaytoken secret for image-controller). The user either needs to
+# create secrets separately or switch to a CR that does not enable image-controller.
+if [ "${SKIP_SECRETS}" = "true" ] && [ -n "${QUAY_TOKEN:-}" ] && [ -n "${QUAY_ORGANIZATION:-}" ] \
+    && [ -z "${KONFLUX_CR:-}" ]; then
+    echo "WARNING: SKIP_SECRETS=true but QUAY_TOKEN/QUAY_ORGANIZATION are set."
+    echo "         deploy-local.sh will auto-select konflux-e2e.yaml, which enables"
+    echo "         image-controller. Without the quaytoken secret, image-controller"
+    echo "         stays unready and the Konflux CR will not reach Ready state."
+    echo ""
+    echo "  Options:"
+    echo "    1. Set SKIP_SECRETS=false to create secrets during bootstrap."
+    echo "    2. Set KONFLUX_CR to a sample that does not enable image-controller."
+    echo "    3. Create the quaytoken secret manually before or after bootstrap."
+    echo ""
+fi
+
 MC_TOTAL_START=$(date +%s)
 
 # Single-cluster deploy-local uses Kind name "konflux" and binds hub host ports
@@ -256,6 +273,13 @@ else
 fi
 HUB_KUBECONFIG="$(export_kind_kubeconfig "${HUB_CLUSTER}")"
 mc_stage_end "hub"
+
+# Ensure Tekton Results TLS is issued by konflux-issuer regardless of whether
+# deploy-local.sh ran. The script is idempotent: it no-ops when the applied CR
+# does not set proxy.tektonResults.caBundleSecretRef and on OpenShift.
+echo ""
+echo "=== Tekton Results TLS (konflux-issuer) ==="
+env KUBECONFIG="${HUB_KUBECONFIG}" bash "${SCRIPT_DIR}/ensure-tekton-results-tls.sh" "${REPO_ROOT}"
 
 # --- Spokes ---
 SPOKE_CLUSTERS=()
