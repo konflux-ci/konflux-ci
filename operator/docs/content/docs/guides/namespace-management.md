@@ -49,6 +49,27 @@ spec:
 When set to `false`, create dedicated per-team namespaces as described in the
 [Creating a tenant namespace](#creating-a-tenant-namespace) section below.
 
+{{% alert color="warning" %}}
+**Disabling the default tenant cascade-deletes the `default-tenant` namespace**
+and everything in it, including any Secrets, RoleBindings, or other resources
+that were created there. This happens because the operator sets a controller
+`ownerReference` on the namespace — when the `KonfluxDefaultTenant` CR is
+removed, Kubernetes garbage collection deletes the namespace and all namespaced
+resources in it.
+
+- **GitOps / ExternalSecret environments** self-heal: once the operator
+  recreates the namespace on re-enable, Argo CD retry or ExternalSecret
+  controllers repopulate the resources automatically.
+- **One-shot resource creation** (e.g. `kubectl create` during Kind or
+  local bootstrap) does **not** self-heal. You must re-create any manually
+  managed resources after re-enabling the default tenant.
+
+This behavior is intentional and consistent with other optional components
+that own their namespace (telemetry / segment-bridge, image-controller).
+Whether any component should diverge from this pattern is tracked in
+[#10785](https://github.com/konflux-ci/konflux-ci/issues/10785).
+{{% /alert %}}
+
 ### Creating a tenant namespace
 
 1. Create the namespace:
