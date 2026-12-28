@@ -10,6 +10,11 @@ permissions:
   contents: read
   pull-requests: read
 
+# Cancel older runs of the same PR. Merge queue refs are unique, so those runs are not affected.
+concurrency:
+  group: operator-multikueue-kind-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check-changes:
     name: Check for relevant changes
