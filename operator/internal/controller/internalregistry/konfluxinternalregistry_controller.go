@@ -22,6 +22,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	"golang.org/x/crypto/bcrypt"
@@ -182,7 +183,7 @@ func (r *KonfluxInternalRegistryReconciler) SetupWithManager(mgr ctrl.Manager) e
 }
 
 // ensureRegistryCredentials keeps Zot htpasswd credentials and the client dockerconfig
-// secret in sync. If either side is missing or empty, both are rotated together.
+// secret in sync. If either side is missing, invalid, or out of sync, both are rotated together.
 func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx context.Context, tc *tracking.Client) error {
 	htpasswd := &corev1.Secret{}
 	htpasswd.SetName(HtpasswdSecretName)
@@ -198,10 +199,9 @@ func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx contex
 		return fmt.Errorf("get %s: %w", ClientCredentialsSecretName, err)
 	}
 
-	// Keep credentials unchanged only when both secrets already have data.
-	// If either side is missing/empty, rotate both so they stay in sync.
-	rotateCredentials := !hasSecretData(htpasswd, "htpasswd") ||
-		!hasSecretData(registryAuthSecret, corev1.DockerConfigJsonKey)
+	// Keep credentials unchanged only when both secrets exist and their credentials match.
+	// If either side is missing, malformed, or out of sync, rotate both together.
+	rotateCredentials := !registryCredentialsMatch(htpasswd, registryAuthSecret)
 
 	password := ""
 	if rotateCredentials {
@@ -271,13 +271,70 @@ func (r *KonfluxInternalRegistryReconciler) ensureRegistryCredentials(ctx contex
 	return nil
 }
 
-// hasSecretData returns true when the given key has non-empty data in either
-// secret.Data or secret.StringData.
-func hasSecretData(secret *corev1.Secret, key string) bool {
+type dockerAuthEntry struct {
+	Auth string `json:"auth"`
+}
+
+type dockerAuthConfig struct {
+	Auths map[string]dockerAuthEntry `json:"auths"`
+}
+
+// secretData returns the non-empty value for key from secret.Data or secret.StringData.
+func secretData(secret *corev1.Secret, key string) ([]byte, bool) {
 	if secret == nil {
+		return nil, false
+	}
+	if data := secret.Data[key]; len(data) > 0 {
+		return data, true
+	}
+	if strData := secret.StringData[key]; strData != "" {
+		return []byte(strData), true
+	}
+	return nil, false
+}
+
+// registryCredentialsMatch reports whether htpasswd and registryAuthSecret both contain
+// valid credentials for RegistryServiceHost and RegistryAuthUsername whose password
+// matches the bcrypt hash stored in htpasswd.
+func registryCredentialsMatch(htpasswd, registryAuthSecret *corev1.Secret) bool {
+	htpasswdRaw, ok := secretData(htpasswd, "htpasswd")
+	if !ok {
 		return false
 	}
-	return len(secret.Data[key]) > 0 || secret.StringData[key] != ""
+	dockerConfigRaw, ok := secretData(registryAuthSecret, corev1.DockerConfigJsonKey)
+	if !ok {
+		return false
+	}
+
+	var cfg dockerAuthConfig
+	if err := json.Unmarshal(dockerConfigRaw, &cfg); err != nil {
+		return false
+	}
+	entry, ok := cfg.Auths[RegistryServiceHost]
+	if !ok || entry.Auth == "" {
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(entry.Auth)
+	if err != nil {
+		return false
+	}
+	dockerUser, password, ok := strings.Cut(string(decoded), ":")
+	if !ok || dockerUser != RegistryAuthUsername || password == "" {
+		return false
+	}
+
+	line := strings.TrimRight(string(htpasswdRaw), "\r\n")
+	// Reject multi-line htpasswd payloads; bcrypt.CompareHashAndPassword ignores
+	// trailing bytes beyond the 60-byte hash and would otherwise accept extra entries.
+	if strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	htpasswdUser, hash, ok := strings.Cut(line, ":")
+	if !ok || htpasswdUser != RegistryAuthUsername || hash == "" {
+		return false
+	}
+
+	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
 // generateRandomSecret returns a URL-safe random string derived from the requested
@@ -293,13 +350,6 @@ func generateRandomSecret(length int) (string, error) {
 // buildDockerConfigJSON builds a docker config payload with a single auth entry
 // for the provided registry host.
 func buildDockerConfigJSON(registry, username, password string) (string, error) {
-	type dockerAuthEntry struct {
-		Auth string `json:"auth"`
-	}
-	type dockerAuthConfig struct {
-		Auths map[string]dockerAuthEntry `json:"auths"`
-	}
-
 	auth := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("%s:%s", username, password)))
 	cfg := dockerAuthConfig{
 		Auths: map[string]dockerAuthEntry{
