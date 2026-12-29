@@ -655,6 +655,120 @@ func TestGCKeepsIdentityWhenTenantLabelRemoved(t *testing.T) {
 	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})).To(gomega.Succeed())
 }
 
+func TestSyncRoleBindingReplaceToleratesAlreadyExistsRace(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hubID := "hub-1"
+
+	existing := runnerBinding("binding", "rb-old",
+		clusterRoleRef(BuildRunnerClusterRoleName), saSubject("build-pipeline-comp"))
+	existing.Annotations = ownershipAnnotations(hubID, AnnotationSourceRoleBindingUID, "rb-old")
+
+	desired := runnerBinding("binding", "rb-new",
+		clusterRoleRef(IntegrationRunnerClusterRoleName), saSubject("build-pipeline-comp"))
+	current := desired.DeepCopy()
+	current.Annotations = ownershipAnnotations(hubID, AnnotationSourceRoleBindingUID, "rb-new")
+
+	getCalls := 0
+	spoke := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(
+				ctx context.Context,
+				c client.WithWatch,
+				key client.ObjectKey,
+				obj client.Object,
+				opts ...client.GetOption,
+			) error {
+				getCalls++
+				switch getCalls {
+				case 1:
+					*(obj.(*rbacv1.RoleBinding)) = *existing.DeepCopy()
+					return nil
+				case 2:
+					return apierrors.NewNotFound(rbacv1.Resource("rolebindings"), key.Name)
+				default:
+					*(obj.(*rbacv1.RoleBinding)) = *current.DeepCopy()
+					return nil
+				}
+			},
+			Delete: func(
+				ctx context.Context,
+				c client.WithWatch,
+				obj client.Object,
+				opts ...client.DeleteOption,
+			) error {
+				return nil
+			},
+			Create: func(
+				ctx context.Context,
+				c client.WithWatch,
+				obj client.Object,
+				opts ...client.CreateOption,
+			) error {
+				return apierrors.NewAlreadyExists(rbacv1.Resource("rolebindings"), obj.GetName())
+			},
+		}).Build()
+
+	s := &Syncer{
+		Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: hubID, Logger: logr.Discard()},
+	}
+	spokeTarget := s.Spokes[0]
+	g.Expect(s.ensureSpokeRoleBinding(ctx, logr.Discard(), spokeTarget, hubID, ns, desired)).
+		To(gomega.Succeed())
+
+	got := &rbacv1.RoleBinding{}
+	g.Expect(spoke.Get(ctx, types.NamespacedName{Name: "binding", Namespace: ns}, got)).
+		To(gomega.Succeed())
+	g.Expect(got.RoleRef.Name).To(gomega.Equal(IntegrationRunnerClusterRoleName))
+	g.Expect(got.Annotations[AnnotationSourceRoleBindingUID]).To(gomega.Equal("rb-new"))
+}
+
+func TestSelectRejectsInvalidSubjectSets(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ns := identityTestNS
+	sas := []corev1.ServiceAccount{
+		*hubServiceAccount("custom-task-sa", "sa-custom"),
+	}
+	rbs := []rbacv1.RoleBinding{
+		*runnerBinding("empty", "rb-empty", clusterRoleRef(BuildRunnerClusterRoleName)),
+		*runnerBinding("blank", "rb-blank", clusterRoleRef(BuildRunnerClusterRoleName),
+			rbacv1.Subject{Kind: "ServiceAccount", Name: "", Namespace: ns}),
+		*runnerBinding("default", "rb-default", clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject(DefaultServiceAccountName)),
+		*runnerBinding("cross-namespace", "rb-cross", clusterRoleRef(BuildRunnerClusterRoleName),
+			rbacv1.Subject{Kind: "ServiceAccount", Name: "custom-task-sa", Namespace: "other"}),
+	}
+
+	gotSAs, gotRBs, problems := selectPipelineIdentities(ns, sas, nil, rbs)
+	g.Expect(gotSAs).To(gomega.BeEmpty())
+	g.Expect(gotRBs).To(gomega.BeEmpty())
+	g.Expect(problems).To(gomega.BeEmpty())
+}
+
+func TestSelectRejectsUnexpectedRoleRefKind(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ns := identityTestNS
+	sas := []corev1.ServiceAccount{
+		*hubServiceAccount("custom-task-sa", "sa-custom"),
+	}
+	rbs := []rbacv1.RoleBinding{
+		*runnerBinding("unexpected-kind", "rb-unexpected",
+			rbacv1.RoleRef{
+				APIGroup: "rbac.authorization.k8s.io",
+				Kind:     "ClusterRoleBinding",
+				Name:     "unexpected-role",
+			},
+			saSubject("custom-task-sa")),
+	}
+
+	gotSAs, gotRBs, problems := selectPipelineIdentities(ns, sas, nil, rbs)
+	g.Expect(gotSAs).To(gomega.BeEmpty())
+	g.Expect(gotRBs).To(gomega.BeEmpty())
+	g.Expect(problems).To(gomega.BeEmpty())
+}
+
 type recordingClient struct {
 	client.Client
 	created []string
