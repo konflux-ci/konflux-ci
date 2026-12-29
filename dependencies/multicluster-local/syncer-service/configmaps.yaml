@@ -1,0 +1,38 @@
+# Knative sharedmain expects these ConfigMaps (not in the upstream release bundle).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-logging
+  namespace: syncer-service
+data:
+  zap-logger-config: |
+    {
+      "level": "info",
+      "development": false,
+      "outputPaths": ["stdout"],
+      "errorOutputPaths": ["stderr"],
+      "encoding": "json",
+      "encoderConfig": {
+        "timeKey": "ts",
+        "levelKey": "level",
+        "nameKey": "logger",
+        "callerKey": "caller",
+        "messageKey": "msg",
+        "stacktraceKey": "stacktrace",
+        "lineEnding": "",
+        "levelEncoder": "",
+        "timeEncoder": "iso8601",
+        "durationEncoder": "",
+        "callerEncoder": ""
+      }
+    }
+  loglevel.controller: info
+  loglevel.webhook: info
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-observability
+  namespace: syncer-service
+data:
+  metrics.backend-destination: none

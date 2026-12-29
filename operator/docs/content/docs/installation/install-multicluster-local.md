@@ -38,7 +38,11 @@ Export anything you need first, or tear down Multicluster later and re-run
    `public-key` in `tekton-pipelines`) to every spoke (fingerprint checked per
    spoke during sync), checks that the hub release public key matches it,
    registers `MultiKueueCluster` + AdmissionCheck, waits until Active,
-   optionally verifies hub→spoke API auth.
+   optionally verifies hub→spoke API auth, then deploys
+   [syncer-service](https://github.com/openshift-pipelines/syncer-service) on
+   the hub (Kind fallback: Tekton Operator creates a `SyncerService` CR for Hub
+   but the Kubernetes operator does not reconcile it; skips manual apply if
+   that CR is already Ready).
 5. **Tenant sync** (default on; **experimental**) — creates spoke kubeconfig
    Secrets in `tenant-sync` (scoped `tenant-sync-sa` token + Kind DNS rewrite),
    enables `multiKueueTenantSync` on the hub Konflux CR, then waits for the
@@ -180,13 +184,17 @@ onto MultiKueue before CEL runs.
 ### Go smoke (same as CI)
 
 After a successful deploy, run the MultiKueue Kind assertions
-(KFLUXVNGD-1596 / #10711). The suite discovers spokes from hub `MultiKueueCluster`
-objects, checks Active/Ready on each, asserts tenant-sync CronJob image
-co-location and scheduled Namespace/LocalQueue sync (when enabled), then:
+(KFLUXVNGD-1596 / #10711 / #10720). The suite discovers spokes from hub
+`MultiKueueCluster` objects, checks Active/Ready on each, asserts tenant-sync
+CronJob image co-location and scheduled Namespace/LocalQueue/RoleBinding sync
+(when enabled), asserts hub `syncer-service` is Ready, then:
 
-1. Creates a non-release smoke PipelineRun and asserts TaskRun pods on exactly
+1. Creates a non-release smoke PipelineRun annotated with
+   `pipelinesascode.tekton.dev/git-auth-secret` and asserts the named Secret is
+   copied to the executing spoke (Kind stand-in for PaC; no GitHub App required).
+2. Creates a non-release smoke PipelineRun and asserts TaskRun pods on exactly
    one spoke (none on the hub).
-2. Creates a release-labeled smoke PipelineRun
+3. Creates a release-labeled smoke PipelineRun
    (`appstudio.openshift.io/service=release`) and asserts TaskRun pods on the
    hub (none on spokes).
 
