@@ -28,6 +28,16 @@ that require replacement from mutable fields that can be updated in place.
 Check for unnecessary UID churn and a missing-object window. Preserve fields
 owned or populated by the destination API server.
 
+Apply the same immutability check to drift correction. When a managed object
+has drifted and the reconciler corrects it via Patch or Update, verify that no
+field in the correction payload is immutable after creation in the K8s API. A
+common pitfall: a spec-equality function correctly detects drift in an
+immutable field, but the correction path includes that field in a patch, which
+the API server rejects at runtime. The correction must delete and recreate the
+object for the immutable portion. Fake clients do not enforce immutability —
+this drift-correction path requires an envtest or real API server test that
+proves the immutable-field case converges.
+
 ## Claims and selection predicates
 
 Turn exclusion claims in the PR body, documentation, and comments into
