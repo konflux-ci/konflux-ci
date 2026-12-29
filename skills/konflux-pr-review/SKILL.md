@@ -116,6 +116,11 @@ On a fullsend run, also follow [cwe-security-review](../cwe-security-review/SKIL
 
 ## 3. Understand context
 
+When the diff changes a controller, reconciler, synchronizer, Kubernetes object
+copy/mirroring logic, or the RBAC used by one of those components, read and
+apply [references/reconciler-lifecycle-review.md](references/reconciler-lifecycle-review.md).
+Complete its lifecycle and authorization checks before deciding the verdict.
+
 - Read existing files being modified to understand codebase patterns, conventions, and architecture.
 - Trace symbols back to definitions and usages. Do not review a hunk in isolation.
 - In the function that now calls new code, read every return, including returns this diff did not edit. An early return that skips the new work on a path a running cluster actually hits is a finding. Say which reconcile, secret, or flag takes that return.
