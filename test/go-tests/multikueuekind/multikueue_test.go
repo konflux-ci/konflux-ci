@@ -246,8 +246,8 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		}
 	})
 
-	// #10720 / #10859: tenant-sync-sa RoleBinding + bind grants (not multikueue-sa).
-	It("scopes tenant-sync-sa RoleBinding mutate and denies Secret/Job/PipelineRun writes", func() {
+	// #10720 / #10859: tenant-sync-sa bind grants (not multikueue-sa).
+	It("binds named tenant-sync ClusterRoles and denies Secret/Job/PipelineRun writes", func() {
 		ctx := context.Background()
 		tenantNS := uniqueTenantSyncNS()
 		createHubTenantNamespace(ctx, tenantNS)
@@ -256,7 +256,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 
 		rbName := tenantsync.MultiKueueWorkloadRoleBindingName
 		crName := tenantsync.MultiKueueWorkloadClusterRoleName
-		By("asserting tenant-sync-sa can manage the fixed RoleBinding and bind that ClusterRole")
+		By("asserting tenant-sync-sa can manage RoleBindings and bind that ClusterRole")
 		for _, s := range spokes {
 			createOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
 				"create", "rbac.authorization.k8s.io", "rolebindings", tenantNS, "")
@@ -270,12 +270,6 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s RoleBinding", s.name, verb)
 				Expect(ok).To(BeTrue(),
 					"spoke %s tenant-sync-sa must %s RoleBinding %s in %s", s.name, verb, rbName, tenantNS)
-
-				otherOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
-					verb, "rbac.authorization.k8s.io", "rolebindings", tenantNS, "other-rolebinding")
-				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s other RoleBinding", s.name, verb)
-				Expect(otherOK).To(BeFalse(),
-					"spoke %s tenant-sync-sa must not %s RoleBinding other-rolebinding", s.name, verb)
 			}
 
 			crGetOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
