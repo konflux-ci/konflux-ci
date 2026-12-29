@@ -141,9 +141,9 @@ func runSetupRelease(appName, componentName, tenantNS, managedNS, releaseName st
 		}
 		patches := []scriptPatch{
 			{
-			// Rename the ECP in the heredoc so the managed-namespace copy matches
-			// the name the ReleasePlanAdmission points at.  fatal=true: a no-op here
-			// silently breaks the release run.
+				// Rename the ECP in the heredoc so the managed-namespace copy matches
+				// the name the ReleasePlanAdmission points at.  fatal=true: a no-op here
+				// silently breaks the release run.
 				name:          "ecp-rename",
 				re:            regexp.MustCompile(`(?m)^  name: \$\{CONFORMA_POLICY\}$`),
 				repl:          []byte("  name: " + ecpName),
@@ -461,8 +461,9 @@ func downloadScriptFromConfigMap(namespace, configMapName, key string) ([]byte, 
 // grantIntegrationRunnerJobRBAC creates a Role + RoleBinding so that the
 // konflux-integration-runner SA can manage Jobs and Pods in the tenant namespace.
 // Role name integration-runner-jobs is the tenant-sync allowlist key
-// (operator/pkg/tenantsync IntegrationRunnerJobsRoleName). Renaming it stops
-// the spoke copy.
+// (operator/pkg/tenantsync IntegrationRunnerJobsRoleName). The spoke binding
+// references ClusterRole konflux-integration-runner-jobs; the Role is not
+// copied. Renaming the Role or RoleBinding stops that spoke binding.
 func grantIntegrationRunnerJobRBAC(hub *framework.ControllerHub, namespace string) error {
 	ctx := context.Background()
 	client := hub.CommonController.KubeRest()

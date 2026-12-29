@@ -18,6 +18,7 @@ package tenantsync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -37,11 +38,11 @@ type identityAction int
 const (
 	identityLeave identityAction = iota
 	identityUpdate
-	identityReplace
 )
 
 // listHubIdentities reads ServiceAccounts, Roles, and RoleBindings in one hub
-// tenant namespace. A list error aborts the sync run so GC cannot run on a
+// tenant namespace. Roles are read only to validate integration-runner-jobs;
+// they are not copied. A list error aborts the sync run so GC cannot run on a
 // partial set.
 func (s *Syncer) listHubIdentities(
 	ctx context.Context, namespace string,
@@ -61,30 +62,75 @@ func (s *Syncer) listHubIdentities(
 	return sas.Items, roles.Items, rbs.Items, nil
 }
 
-// selectPipelineIdentities returns the hub objects the spoke copy should match.
-// User and maintainer RoleBindings are not selected. The default ServiceAccount
-// is never selected. A ServiceAccount is selected when it is the integration
-// runner, its name starts with build-pipeline-, or it is a ServiceAccount
-// subject of a selected RoleBinding (per-task overrides).
+// IntegrationRunnerJobRules is the only ruleset tenant-sync will bind on a
+// spoke for Role integration-runner-jobs. The spoke ClusterRole of the same
+// rules is installed by bootstrap.
+//
+//nolint:goconst // RBAC verb lists are clearer as literals than named constants.
+func IntegrationRunnerJobRules() []rbacv1.PolicyRule {
+	return []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "delete"}},
+		{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"}},
+		{
+			APIGroups: []string{"batch"},
+			Resources: []string{"jobs"},
+			Verbs:     []string{"create", "delete", "get", "list", "watch"},
+		},
+	}
+}
+
+// selectPipelineIdentities returns the spoke ServiceAccounts and RoleBindings
+// to copy. A binding is copied only when its RoleRef is allowlisted and every
+// subject is a non-default ServiceAccount in the same namespace, and those
+// ServiceAccounts are present in this list snapshot. A missing dependency
+// skips the binding until the next run. A jobs Role whose rules differ from
+// IntegrationRunnerJobRules is reported in problems and is not copied.
+// User, group, and mixed bindings are not copied. Roles are not copied.
 func selectPipelineIdentities(
+	namespace string,
 	sas []corev1.ServiceAccount,
 	roles []rbacv1.Role,
 	rbs []rbacv1.RoleBinding,
-) (selectedSA []corev1.ServiceAccount, selectedRoles []rbacv1.Role, selectedRB []rbacv1.RoleBinding) {
+) (selectedSA []corev1.ServiceAccount, selectedRB []rbacv1.RoleBinding, problems []error) {
+	saNames := map[string]struct{}{}
+	for i := range sas {
+		saNames[sas[i].Name] = struct{}{}
+	}
+	roleByName := map[string]rbacv1.Role{}
+	for i := range roles {
+		roleByName[roles[i].Name] = roles[i]
+	}
+
 	subjects := map[string]struct{}{}
-	referencedRoles := map[string]struct{}{}
 	for i := range rbs {
-		if !roleBindingSelected(&rbs[i]) {
+		rb := &rbs[i]
+		if !roleRefAllowlisted(rb) ||
+			!subjectsAcceptable(namespace, rb.Subjects) ||
+			!subjectsPresent(saNames, rb.Subjects) {
 			continue
 		}
-		selectedRB = append(selectedRB, rbs[i])
-		if rbs[i].RoleRef.Kind == "Role" {
-			referencedRoles[rbs[i].RoleRef.Name] = struct{}{}
-		}
-		for _, sub := range rbs[i].Subjects {
-			if sub.Kind != "ServiceAccount" || sub.Name == "" || sub.Name == DefaultServiceAccountName {
+		if rb.RoleRef.Kind == "Role" {
+			role, ok := roleByName[rb.RoleRef.Name]
+			if !ok {
 				continue
 			}
+			if !equality.Semantic.DeepEqual(role.Rules, IntegrationRunnerJobRules()) {
+				problems = append(problems, fmt.Errorf(
+					"role %s/%s rules do not match ClusterRole %s; not copying RoleBinding %s",
+					namespace, role.Name, IntegrationRunnerJobsClusterRoleName, rb.Name))
+				continue
+			}
+			planned := rb.DeepCopy()
+			planned.RoleRef = rbacv1.RoleRef{
+				APIGroup: "rbac.authorization.k8s.io",
+				Kind:     clusterRoleKind,
+				Name:     IntegrationRunnerJobsClusterRoleName,
+			}
+			selectedRB = append(selectedRB, *planned)
+		} else {
+			selectedRB = append(selectedRB, *rb)
+		}
+		for _, sub := range rb.Subjects {
 			subjects[sub.Name] = struct{}{}
 		}
 	}
@@ -94,18 +140,12 @@ func selectPipelineIdentities(
 		}
 		selectedSA = append(selectedSA, sas[i])
 	}
-	for i := range roles {
-		if _, ok := referencedRoles[roles[i].Name]; !ok {
-			continue
-		}
-		selectedRoles = append(selectedRoles, roles[i])
-	}
-	return selectedSA, selectedRoles, selectedRB
+	return selectedSA, selectedRB, problems
 }
 
-func roleBindingSelected(rb *rbacv1.RoleBinding) bool {
+func roleRefAllowlisted(rb *rbacv1.RoleBinding) bool {
 	switch rb.RoleRef.Kind {
-	case "ClusterRole":
+	case clusterRoleKind:
 		return rb.RoleRef.Name == BuildRunnerClusterRoleName ||
 			rb.RoleRef.Name == IntegrationRunnerClusterRoleName
 	case "Role":
@@ -113,6 +153,37 @@ func roleBindingSelected(rb *rbacv1.RoleBinding) bool {
 	default:
 		return false
 	}
+}
+
+func subjectsAcceptable(namespace string, subjects []rbacv1.Subject) bool {
+	if len(subjects) == 0 {
+		return false
+	}
+	for _, sub := range subjects {
+		if sub.Kind != "ServiceAccount" || sub.APIGroup != "" {
+			return false
+		}
+		if sub.Name == "" || sub.Name == DefaultServiceAccountName {
+			return false
+		}
+		ns := sub.Namespace
+		if ns == "" {
+			ns = namespace
+		}
+		if ns != namespace {
+			return false
+		}
+	}
+	return true
+}
+
+func subjectsPresent(saNames map[string]struct{}, subjects []rbacv1.Subject) bool {
+	for _, sub := range subjects {
+		if _, ok := saNames[sub.Name]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func serviceAccountSelected(name string, subjects map[string]struct{}) bool {
@@ -133,22 +204,47 @@ func (s *Syncer) syncIdentitiesToSpoke(
 	spoke Spoke,
 	hubID, namespace string,
 	sas []corev1.ServiceAccount,
-	roles []rbacv1.Role,
 	rbs []rbacv1.RoleBinding,
 ) error {
+	var errs []error
+	failedSA := map[string]struct{}{}
 	for i := range sas {
 		if err := s.ensureSpokeServiceAccount(ctx, log, spoke, hubID, namespace, &sas[i]); err != nil {
-			return err
-		}
-	}
-	for i := range roles {
-		if err := s.ensureSpokeRole(ctx, log, spoke, hubID, namespace, &roles[i]); err != nil {
-			return err
+			failedSA[sas[i].Name] = struct{}{}
+			errs = append(errs, err)
 		}
 	}
 	for i := range rbs {
+		if bindingDependsOnFailedSA(&rbs[i], failedSA) {
+			errs = append(errs, fmt.Errorf(
+				"skip RoleBinding %s/%s on spoke %s: a subject ServiceAccount failed to reconcile",
+				namespace, rbs[i].Name, spoke.Name))
+			continue
+		}
 		if err := s.ensureSpokeRoleBinding(ctx, log, spoke, hubID, namespace, &rbs[i]); err != nil {
-			return err
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func bindingDependsOnFailedSA(rb *rbacv1.RoleBinding, failed map[string]struct{}) bool {
+	for _, sub := range rb.Subjects {
+		if _, ok := failed[sub.Name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Syncer) preflightRunnerClusterRoles(ctx context.Context, spoke Spoke) error {
+	for _, name := range []string{
+		BuildRunnerClusterRoleName,
+		IntegrationRunnerClusterRoleName,
+		IntegrationRunnerJobsClusterRoleName,
+	} {
+		if err := spoke.Client.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRole{}); err != nil {
+			return fmt.Errorf("runner ClusterRole %s on spoke %s: %w", name, spoke.Name, err)
 		}
 	}
 	return nil
@@ -186,37 +282,6 @@ func (s *Syncer) ensureSpokeServiceAccount(
 			sa := obj.(*corev1.ServiceAccount)
 			sa.Secrets = existing.Secrets
 		})
-}
-
-func (s *Syncer) ensureSpokeRole(
-	ctx context.Context,
-	log logr.Logger,
-	spoke Spoke,
-	hubID, namespace string,
-	hubRole *rbacv1.Role,
-) error {
-	desired := desiredSpokeRole(hubID, namespace, hubRole)
-	key := types.NamespacedName{Name: hubRole.Name, Namespace: namespace}
-	var existing rbacv1.Role
-	err := spoke.Client.Get(ctx, key, &existing)
-	if apierrors.IsNotFound(err) {
-		log.Info("creating spoke Role", "spoke", spoke.Name, "namespace", namespace, "role", hubRole.Name)
-		if err := spoke.Client.Create(ctx, desired); err != nil {
-			if !apierrors.IsAlreadyExists(err) {
-				return fmt.Errorf("create Role %s/%s on spoke %s: %w", namespace, hubRole.Name, spoke.Name, err)
-			}
-			if err := spoke.Client.Get(ctx, key, &existing); err != nil {
-				return fmt.Errorf("get Role %s/%s on spoke %s after AlreadyExists: %w",
-					namespace, hubRole.Name, spoke.Name, err)
-			}
-		} else {
-			return nil
-		}
-	} else if err != nil {
-		return fmt.Errorf("get Role %s/%s on spoke %s: %w", namespace, hubRole.Name, spoke.Name, err)
-	}
-	return s.reconcileSpokeIdentity(ctx, log, spoke, &existing, desired, "Role",
-		AnnotationSourceRoleUID, !equality.Semantic.DeepEqual(existing.Rules, desired.Rules), false, nil)
 }
 
 func (s *Syncer) ensureSpokeRoleBinding(
@@ -264,25 +329,11 @@ func (s *Syncer) reconcileSpokeIdentity(
 	preserve func(client.Object),
 ) error {
 	hubID := desired.GetAnnotations()[AnnotationSourceHub]
-	hubUID := types.UID(desired.GetAnnotations()[uidKey])
 	key := client.ObjectKeyFromObject(desired)
-	switch decideIdentityOwnership(existing.GetAnnotations(), hubID, uidKey, hubUID) {
+	switch decideIdentityOwnership(existing.GetAnnotations(), hubID, uidKey) {
 	case identityLeave:
-		if existing.GetAnnotations()[AnnotationSourceHub] == "" ||
-			existing.GetAnnotations()[AnnotationManagedBy] == "" {
-			log.Info("conflict: pre-existing unmanaged object; leaving alone",
-				"spoke", spoke.Name, "kind", noun, "namespace", key.Namespace, "name", key.Name)
-			return nil
-		}
-		log.Info("keeping object; ownership markers incomplete or mismatched",
-			"spoke", spoke.Name, "kind", noun, "namespace", key.Namespace, "name", key.Name,
-			"ownerHub", existing.GetAnnotations()[AnnotationSourceHub],
-			"managedBy", existing.GetAnnotations()[AnnotationManagedBy],
-			"sourceUID", existing.GetAnnotations()[uidKey],
-			"wantUID", hubUID)
-		return nil
-	case identityReplace:
-		return s.replaceSpokeIdentity(ctx, log, spoke, existing, desired, noun, uidKey)
+		return fmt.Errorf("spoke %s %s %s/%s is unmanaged or ownership does not match hub %s",
+			spoke.Name, noun, key.Namespace, key.Name, hubID)
 	case identityUpdate:
 		if roleRefChanged {
 			log.Info("replacing spoke object; roleRef is immutable and differs",
@@ -292,15 +343,15 @@ func (s *Syncer) reconcileSpokeIdentity(
 		if !drifted && ownershipAnnotationsMatch(existing.GetAnnotations(), desired.GetAnnotations(), uidKey) {
 			return nil
 		}
-		desired.SetUID(existing.GetUID())
-		desired.SetResourceVersion(existing.GetResourceVersion())
 		if preserve != nil {
 			preserve(desired)
 		}
 		log.Info("reconciling spoke object",
 			"spoke", spoke.Name, "kind", noun, "namespace", key.Namespace, "name", key.Name)
-		if err := spoke.Client.Update(ctx, desired); err != nil {
-			return fmt.Errorf("update %s %s/%s on spoke %s: %w", noun, key.Namespace, key.Name, spoke.Name, err)
+		base := existing.DeepCopyObject().(client.Object)
+		if err := spoke.Client.Patch(ctx, desired, client.MergeFromWithOptions(
+			base, client.MergeFromWithOptimisticLock{})); err != nil {
+			return fmt.Errorf("patch %s %s/%s on spoke %s: %w", noun, key.Namespace, key.Name, spoke.Name, err)
 		}
 		return nil
 	default:
@@ -370,12 +421,11 @@ func waitSpokeGone(ctx context.Context, get func(context.Context) error) error {
 		})
 }
 
-func decideIdentityOwnership(ann map[string]string, hubID, uidKey string, hubUID types.UID) identityAction {
-	if objectOwnedForUpdate(ann, hubID, uidKey, hubUID) {
+func decideIdentityOwnership(ann map[string]string, hubID, uidKey string) identityAction {
+	// Same-hub copies update in place, including a recreated hub UID.
+	// RoleBinding roleRef changes are replaced by the caller because roleRef is immutable.
+	if ownedByThisHub(ann, hubID) && ann[uidKey] != "" {
 		return identityUpdate
-	}
-	if ownedByThisHub(ann, hubID) && ann[uidKey] != "" && ann[uidKey] != string(hubUID) {
-		return identityReplace
 	}
 	return identityLeave
 }
@@ -416,18 +466,6 @@ func desiredSpokeServiceAccount(hubID, namespace string, hub *corev1.ServiceAcco
 	}
 }
 
-func desiredSpokeRole(hubID, namespace string, hub *rbacv1.Role) *rbacv1.Role {
-	src := hub.DeepCopy()
-	return &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        src.Name,
-			Namespace:   namespace,
-			Annotations: ownershipAnnotations(hubID, AnnotationSourceRoleUID, string(src.UID)),
-		},
-		Rules: src.Rules,
-	}
-}
-
 func desiredSpokeRoleBinding(hubID, namespace string, hub *rbacv1.RoleBinding) *rbacv1.RoleBinding {
 	src := hub.DeepCopy()
 	return &rbacv1.RoleBinding{
@@ -456,10 +494,11 @@ func (s *Syncer) gcIdentitiesInNamespace(
 	log logr.Logger,
 	spoke Spoke,
 	hubID, namespace string,
-	expectedSA, expectedRole, expectedRB map[string]types.UID,
+	expectedSA, expectedRB map[string]types.UID,
+	selected bool,
 ) error {
 	if err := s.gcIdentityKind(ctx, log, spoke, hubID, namespace, "ServiceAccount",
-		AnnotationSourceServiceAccountUID, expectedSA, func() ([]client.Object, error) {
+		AnnotationSourceServiceAccountUID, expectedSA, selected, func() ([]client.Object, error) {
 			var list corev1.ServiceAccountList
 			if err := spoke.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
 				return nil, err
@@ -474,24 +513,8 @@ func (s *Syncer) gcIdentitiesInNamespace(
 		}); err != nil {
 		return err
 	}
-	if err := s.gcIdentityKind(ctx, log, spoke, hubID, namespace, "Role",
-		AnnotationSourceRoleUID, expectedRole, func() ([]client.Object, error) {
-			var list rbacv1.RoleList
-			if err := spoke.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
-				return nil, err
-			}
-			out := make([]client.Object, len(list.Items))
-			for i := range list.Items {
-				out[i] = &list.Items[i]
-			}
-			return out, nil
-		}, func(ctx context.Context, name string) error {
-			return s.Hub.Get(ctx, types.NamespacedName{Name: name, Namespace: namespace}, &rbacv1.Role{})
-		}); err != nil {
-		return err
-	}
 	return s.gcIdentityKind(ctx, log, spoke, hubID, namespace, "RoleBinding",
-		AnnotationSourceRoleBindingUID, expectedRB, func() ([]client.Object, error) {
+		AnnotationSourceRoleBindingUID, expectedRB, selected, func() ([]client.Object, error) {
 			var list rbacv1.RoleBindingList
 			if err := spoke.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
 				return nil, err
@@ -512,6 +535,7 @@ func (s *Syncer) gcIdentityKind(
 	spoke Spoke,
 	hubID, namespace, noun, uidKey string,
 	expected map[string]types.UID,
+	selected bool,
 	list func() ([]client.Object, error),
 	hubGet func(context.Context, string) error,
 ) error {
@@ -521,7 +545,7 @@ func (s *Syncer) gcIdentityKind(
 	}
 	for _, obj := range items {
 		if err := s.deleteSpokeIdentityIfOrphan(
-			ctx, log, spoke, hubID, namespace, obj, noun, uidKey, expected, hubGet); err != nil {
+			ctx, log, spoke, hubID, namespace, obj, noun, uidKey, expected, selected, hubGet); err != nil {
 			return err
 		}
 	}
@@ -536,6 +560,7 @@ func (s *Syncer) deleteSpokeIdentityIfOrphan(
 	obj client.Object,
 	noun, uidKey string,
 	expected map[string]types.UID,
+	selected bool,
 	hubGet func(context.Context, string) error,
 ) error {
 	name := obj.GetName()
@@ -546,15 +571,6 @@ func (s *Syncer) deleteSpokeIdentityIfOrphan(
 	if !ownedByThisHub(ann, hubID) {
 		return nil
 	}
-	err := hubGet(ctx, name)
-	if err == nil {
-		return nil
-	}
-	if !apierrors.IsNotFound(err) {
-		log.Info("skipping spoke object delete; hub lookup failed",
-			"spoke", spoke.Name, "kind", noun, "namespace", namespace, "name", name, "error", err.Error())
-		return nil
-	}
 	if !objectOwnedForGC(ann, hubID, uidKey) {
 		log.Info("skipping spoke object delete; ownership markers incomplete or mismatched",
 			"spoke", spoke.Name, "kind", noun, "namespace", namespace, "name", name,
@@ -562,6 +578,19 @@ func (s *Syncer) deleteSpokeIdentityIfOrphan(
 			"managedBy", ann[AnnotationManagedBy],
 			"sourceUID", ann[uidKey])
 		return nil
+	}
+	// Selected tenants follow the current allowlist. Deselected tenants keep a
+	// managed copy while the same-named hub object still exists.
+	if !selected {
+		err := hubGet(ctx, name)
+		if err == nil {
+			return nil
+		}
+		if !apierrors.IsNotFound(err) {
+			log.Info("skipping spoke object delete; hub lookup failed",
+				"spoke", spoke.Name, "kind", noun, "namespace", namespace, "name", name, "error", err.Error())
+			return nil
+		}
 	}
 	log.Info("deleting orphan spoke object",
 		"spoke", spoke.Name, "kind", noun, "namespace", namespace, "name", name)

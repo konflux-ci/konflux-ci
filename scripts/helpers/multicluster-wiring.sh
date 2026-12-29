@@ -942,10 +942,11 @@ wire_multikueue() {
 # --- MultiKueue tenant sync (optional operator component, Kind bootstrap) ---
 # Independent of SKIP_SECRETS (Quay/image-controller). Uses a dedicated spoke
 # ServiceAccount (Namespace, LocalQueue, MultiKueue RoleBinding, and pipeline
-# ServiceAccount/Role/RoleBinding sync) — not Kind admin kubeconfigs — same
-# pattern as create_spoke_multikueue_identity, separate trust boundary (#10720).
-# Runner ClusterRoles are applied with the spoke admin kubeconfig;
-# tenant-sync-sa only binds those names and multikueue-sa-workload.
+# ServiceAccount/RoleBinding sync) — not Kind admin kubeconfigs — same pattern
+# as create_spoke_multikueue_identity, separate trust boundary (#10720). Runner
+# ClusterRoles, including konflux-integration-runner-jobs, are applied with the
+# spoke admin kubeconfig; tenant-sync-sa only binds those names and
+# multikueue-sa-workload.
 
 # Fixed names matching the operator (not env-overridable): Secrets must live in
 # tenant-sync, CronJob name is embedded, and the child CR name is CEL-validated.
@@ -966,6 +967,8 @@ create_spoke_tenant_sync_identity() {
         "${REPO_ROOT}/operator/upstream-kustomizations/build-service/core/appstudio-pipelines-runner.yaml" >&2
     kc "${kubeconfig}" apply -f \
         "${REPO_ROOT}/operator/upstream-kustomizations/integration/core/konflux-integration-runner.yaml" >&2
+    kc "${kubeconfig}" apply -f \
+        "${MC_DIR}/rbac/konflux-integration-runner-jobs.yaml" >&2
 
     echo "Creating tenant-sync ServiceAccount on spoke '${spoke}'..." >&2
     kc "${kubeconfig}" apply -f "${MC_DIR}/rbac/tenant-sync-sa.yaml" >&2

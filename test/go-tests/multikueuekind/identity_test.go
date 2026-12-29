@@ -112,6 +112,17 @@ var _ = Describe("pipeline identities", func() {
 			}
 		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
 
+		By("patching an already-synced ServiceAccount and RoleBinding")
+		driftHubIdentities(ctx, tenantNS)
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				assertDriftedIdentities(g, s.client, tenantNS)
+			}
+		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+		for _, s := range spokes {
+			expectTenantSyncDenied(s, tenantNS)
+		}
+
 		By("deleting a build ServiceAccount on the hub removes only that spoke copy")
 		Expect(hubClient.Delete(ctx, &corev1.ServiceAccount{
 			ObjectMeta: metav1.ObjectMeta{Name: "build-pipeline-gc", Namespace: tenantNS},
@@ -193,7 +204,11 @@ func grantSpokeMultiKueueWorkload(namespace string) {
 
 func expectRunnerClusterRoles(s spokeTarget) {
 	GinkgoHelper()
-	for _, name := range []string{tenantsync.BuildRunnerClusterRoleName, tenantsync.IntegrationRunnerClusterRoleName} {
+	for _, name := range []string{
+		tenantsync.BuildRunnerClusterRoleName,
+		tenantsync.IntegrationRunnerClusterRoleName,
+		tenantsync.IntegrationRunnerJobsClusterRoleName,
+	} {
 		err := s.client.Get(context.Background(), types.NamespacedName{Name: name}, &rbacv1.ClusterRole{})
 		Expect(err).NotTo(HaveOccurred(),
 			"spoke %s is missing ClusterRole %s; apply the upstream runner ClusterRole before dispatch", s.name, name)
@@ -210,7 +225,7 @@ func createHubPipelineIdentities(ctx context.Context, namespace string) {
 		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "release-pipeline", Namespace: namespace}},
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: tenantsync.IntegrationRunnerJobsRoleName, Namespace: namespace},
-			Rules:      integrationRunnerJobRules(),
+			Rules:      tenantsync.IntegrationRunnerJobRules(),
 		},
 		&rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "konflux-pipelines-runner-bindings", Namespace: namespace},
@@ -241,14 +256,6 @@ func createHubPipelineIdentities(ctx context.Context, namespace string) {
 	}
 	for _, obj := range objects {
 		Expect(hubClient.Create(ctx, obj)).To(Succeed(), "create %T %s", obj, obj.GetName())
-	}
-}
-
-func integrationRunnerJobRules() []rbacv1.PolicyRule {
-	return []rbacv1.PolicyRule{
-		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch", "delete"}},
-		{APIGroups: []string{""}, Resources: []string{"pods/log"}, Verbs: []string{"get", "list"}},
-		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create", "delete", "get", "list", "watch"}},
 	}
 }
 
@@ -285,11 +292,70 @@ func assertSyncedIdentities(g Gomega, c crclient.Client, namespace string) {
 	g.Expect(binding.RoleRef.Name).To(Equal(tenantsync.BuildRunnerClusterRoleName))
 	g.Expect(binding.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue))
 
-	role := &rbacv1.Role{}
-	g.Expect(c.Get(context.Background(), types.NamespacedName{Name: tenantsync.IntegrationRunnerJobsRoleName, Namespace: namespace}, role)).To(Succeed())
-	g.Expect(role.Rules).To(Equal(integrationRunnerJobRules()))
-	g.Expect(c.Get(context.Background(), types.NamespacedName{Name: tenantsync.IntegrationRunnerJobsRoleName, Namespace: namespace}, &rbacv1.RoleBinding{})).To(Succeed())
+	err = c.Get(context.Background(), types.NamespacedName{Name: tenantsync.IntegrationRunnerJobsRoleName, Namespace: namespace}, &rbacv1.Role{})
+	g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "hub Role copied: %v", err)
+	jobs := &rbacv1.RoleBinding{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{Name: tenantsync.IntegrationRunnerJobsRoleName, Namespace: namespace}, jobs)).To(Succeed())
+	g.Expect(jobs.RoleRef.Kind).To(Equal("ClusterRole"))
+	g.Expect(jobs.RoleRef.Name).To(Equal(tenantsync.IntegrationRunnerJobsClusterRoleName))
 	g.Expect(c.Get(context.Background(), types.NamespacedName{Name: tenantsync.IntegrationRunnerServiceAccountName, Namespace: namespace}, &rbacv1.RoleBinding{})).To(Succeed())
+}
+
+func driftHubIdentities(ctx context.Context, namespace string) {
+	GinkgoHelper()
+	sa := &corev1.ServiceAccount{}
+	Expect(hubClient.Get(ctx, types.NamespacedName{Name: "build-pipeline-comp", Namespace: namespace}, sa)).To(Succeed())
+	if sa.Labels == nil {
+		sa.Labels = map[string]string{}
+	}
+	sa.Labels["konflux.ci/drift"] = "yes"
+	Expect(hubClient.Update(ctx, sa)).To(Succeed())
+
+	binding := &rbacv1.RoleBinding{}
+	Expect(hubClient.Get(ctx, types.NamespacedName{
+		Name: "konflux-pipelines-runner-bindings", Namespace: namespace,
+	}, binding)).To(Succeed())
+	binding.Subjects = []rbacv1.Subject{
+		saSubject(namespace, "build-pipeline-comp"),
+		saSubject(namespace, "build-pipeline-override"),
+	}
+	Expect(hubClient.Update(ctx, binding)).To(Succeed())
+}
+
+func assertDriftedIdentities(g Gomega, c crclient.Client, namespace string) {
+	sa := &corev1.ServiceAccount{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{Name: "build-pipeline-comp", Namespace: namespace}, sa)).To(Succeed())
+	g.Expect(sa.Labels).To(HaveKeyWithValue("konflux.ci/drift", "yes"))
+	binding := &rbacv1.RoleBinding{}
+	g.Expect(c.Get(context.Background(), types.NamespacedName{
+		Name: "konflux-pipelines-runner-bindings", Namespace: namespace,
+	}, binding)).To(Succeed())
+	g.Expect(binding.Subjects).To(HaveLen(2))
+}
+
+func expectTenantSyncDenied(s spokeTarget, namespace string) {
+	GinkgoHelper()
+	for _, check := range []struct{ group, resource, verb string }{
+		{group: "batch", resource: "jobs", verb: "create"},
+		{group: "", resource: "pods", verb: "delete"},
+		{group: "", resource: "pods/log", verb: "get"},
+		{group: "rbac.authorization.k8s.io", resource: "roles", verb: "bind"},
+	} {
+		sar := &authzv1.SubjectAccessReview{
+			Spec: authzv1.SubjectAccessReviewSpec{
+				User: "system:serviceaccount:kueue-system:tenant-sync-sa",
+				ResourceAttributes: &authzv1.ResourceAttributes{
+					Namespace: namespace,
+					Verb:      check.verb,
+					Group:     check.group,
+					Resource:  check.resource,
+				},
+			},
+		}
+		Expect(s.client.Create(context.Background(), sar)).To(Succeed(), "spoke %s", s.name)
+		Expect(sar.Status.Allowed).To(BeFalse(),
+			"spoke %s tenant-sync-sa %s %s/%s: %s", s.name, check.verb, check.group, check.resource, sar.Status.Reason)
+	}
 }
 
 func newBuildIdentityPipelineRun(namespace string) *pipelinev1.PipelineRun {
