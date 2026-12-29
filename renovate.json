@@ -189,17 +189,32 @@
       "versioningTemplate": "semver"
     },
     {
-      "description": "Track GitHub release download URLs in kustomization files",
+      "description": "Track GitHub release download URLs in kustomization files (version-agnostic assets like kueue manifests.yaml). Path exclusion for dependencies/multicluster-local/syncer-service/ must stay in sync with the dedicated syncer-service manager below (versioned release-v*.yaml asset).",
       "customType": "regex",
       "matchStringsStrategy": "combination",
       "managerFilePatterns": [
-        "/(^|/)kustomization\\.(yaml|yml)$/"
+        "/^(?!dependencies\\/multicluster-local\\/syncer-service\\/).*kustomization\\.(yaml|yml)$/"
       ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
         "- https:\\/\\/github\\.com\\/[^/]+\\/[^/]+\\/releases\\/download\\/v(?<currentValue>[^/]+)\\/"
       ],
       "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    },
+    {
+      "description": "Sole tracker for syncer-service release YAML (version in download path and release-v*.yaml). Keep managerFilePatterns aligned with the path exclusion on the generic github-releases kustomization manager above.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)dependencies\\/multicluster-local\\/syncer-service\\/kustomization\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "https://github\\.com/openshift-pipelines/syncer-service/releases/download/v(?<currentValue>[^/\\s]+)/release-v[^/\\s]+\\.yaml"
+      ],
+      "autoReplaceStringTemplate": "https://github.com/openshift-pipelines/syncer-service/releases/download/v{{newValue}}/release-v{{newValue}}.yaml",
+      "depNameTemplate": "openshift-pipelines/syncer-service",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "semver",
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {

@@ -928,7 +928,8 @@ wire_multikueue() {
     restart_proxy_aae_if_present "${hub_kc}"
 
     # Full TektonConfig Ready can stay False on Kind while SyncerService never
-    # reports Ready. MultiKueue + proxy-aae are the gates we need.
+    # reports Ready (Kubernetes operator has no SyncerService controller).
+    # MultiKueue + proxy-aae are the gates we need; install syncer manually below.
     echo "Waiting for hub TektonConfig Ready (best-effort; MultiKueue already Active)..."
     kc "${hub_kc}" wait --for=condition=Ready tektonconfig/config --timeout=2m \
         || echo "WARNING: TektonConfig not Ready yet (often SyncerService on Kind); MultiKueue registration succeeded."
@@ -937,6 +938,35 @@ wire_multikueue() {
     # late Hub operand reconcile cannot leave multiKueueOverride: true for smoke/CI.
     apply_hub_tekton_kueue_config "${hub_kc}" restart
     assert_hub_tekton_kueue_override_false "${hub_kc}"
+
+    # PaC git-auth Secret sync hub→spoke (#10720). Kind-only manual deploy.
+    install_syncer_service_on_hub "${hub_kc}"
+}
+
+# Deploy openshift-pipelines/syncer-service on the Kind hub when the Tekton
+# Operator does not reconcile SyncerService (Kubernetes binary). Skips if
+# SyncerService is already Ready so we do not fight an operator-managed install.
+# Never called from single-cluster deploy-local.sh.
+install_syncer_service_on_hub() {
+    local hub_kc=$1
+    local ready=""
+
+    if kc "${hub_kc}" get syncerservice syncer-service >/dev/null 2>&1; then
+        ready=$(kc "${hub_kc}" get syncerservice syncer-service \
+            -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+        if [ "${ready}" = "True" ]; then
+            echo "SyncerService Ready=True; skipping manual syncer-service deploy (operator-managed)."
+            return 0
+        fi
+        echo "SyncerService present but not Ready (typical on Kind); deploying syncer-service manifests..."
+    else
+        echo "No SyncerService CR; deploying syncer-service manifests for Kind hub..."
+    fi
+
+    kustomize build "${MC_DIR}/syncer-service" | kc "${hub_kc}" apply -f -
+    echo "Waiting for syncer-service workload-controller..."
+    kc "${hub_kc}" -n syncer-service rollout status deploy/workload-controller --timeout=180s
+    echo "syncer-service Deployment is available on hub; SyncerService CR readiness is not asserted."
 }
 
 # --- MultiKueue tenant sync (optional operator component, Kind bootstrap) ---

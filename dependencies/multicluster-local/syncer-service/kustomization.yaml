@@ -1,0 +1,17 @@
+# Kind hub fallback for openshift-pipelines/syncer-service (not shipped).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Version bumps: dedicated Renovate manager in renovate.json (path + release-v*.yaml).
+  # Do not use the generic "# renovate: datasource=github-releases" comment here — that
+  # manager only rewrites the download-dir version and is excluded from this path.
+  - https://github.com/openshift-pipelines/syncer-service/releases/download/v0.1.1/release-v0.1.1.yaml
+  # Knative sharedmain ConfigMaps (not in the upstream release bundle).
+  - configmaps.yaml
+patches:
+  - path: rbac-tighten-patch.yaml
+    target:
+      group: rbac.authorization.k8s.io
+      version: v1
+      kind: ClusterRole
+      name: workload-controller
