@@ -426,15 +426,16 @@ and Integration Service event-type labels:
 > queue's ClusterQueue changes, the controller delete+recreates it (refusing
 > replace if the target ClusterQueue is missing). The operator can
 > also enable `multiKueueTenantSync` (a CronJob that syncs tenant
-> Namespaces, LocalQueues, pipeline ServiceAccounts, and runner RoleBindings
-> to MultiKueue spokes). Runner ClusterRoles, including
-> `konflux-integration-runner-jobs`, must already exist on each spoke. The hub
-> Role `integration-runner-jobs` is not copied; its RoleBinding is rewritten
-> to that ClusterRole. Secrets are not copied. **That feature is
-> experimental** — its API and behavior may change in non-backward-compatible
-> ways. Optional `spec.tenantSelector` and `spec.spokeClusterQueue` override
-> the CronJob defaults (`konflux-ci.dev/type=tenant`,
-> `cluster-pipeline-queue`); see
+> Namespaces, LocalQueues, pipeline ServiceAccounts, runner RoleBindings, and
+> ImageRepository-referenced registry Secrets to MultiKueue spokes). Runner
+> ClusterRoles, including `konflux-integration-runner-jobs`, must already exist
+> on each spoke. The hub Role `integration-runner-jobs` is not copied; its
+> RoleBinding is rewritten to that ClusterRole. PaC git-auth and other tenant
+> Secrets are not copied; Image Controller registry Secrets referenced by
+> ImageRepository status are. **That feature is experimental** — its API and
+> behavior may change in non-backward-compatible ways. Optional
+> `spec.tenantSelector` and `spec.spokeClusterQueue` override the CronJob
+> defaults (`konflux-ci.dev/type=tenant`, `cluster-pipeline-queue`); see
 > [Local MultiKueue (Kind)]({{< relref "../installation/install-multicluster-local" >}}).
 
 - [Kueue documentation](https://kueue.sigs.k8s.io/docs/)

@@ -19,14 +19,14 @@ package tenantsync
 // Annotation keys and defaults for MultiKueue tenant sync (#10709).
 //
 // Ownership markers vs authorization: these annotations record which hub
-// created a spoke Namespace/LocalQueue/MultiKueue RoleBinding. Sync uses them
-// to decide mutate/GC, but they are ordinary editable metadata — not proof
-// against a hostile spoke principal. Anyone who can patch annotations on a
-// spoke object can forge managed-by/source-hub (and a nonempty source UID)
+// created a spoke Namespace/LocalQueue/ServiceAccount/RoleBinding/registry Secret.
+// Sync uses them to decide mutate/GC, but they are ordinary editable metadata —
+// not proof against a hostile spoke principal. Anyone who can patch annotations
+// on a spoke object can forge managed-by/source-hub (and a nonempty source UID)
 // and, once the hub object is absent, bait orphan GC into deleting that
 // object. Spoke RBAC must not grant tenants annotation edit on managed
-// Namespaces/LocalQueues/RoleBindings; the sync ServiceAccount should be the
-// writer (see Kind tenant-sync-sa).
+// Namespaces/LocalQueues/ServiceAccounts/RoleBindings/Secrets; the sync
+// ServiceAccount should be the writer (see Kind tenant-sync-sa).
 
 const (
 	clusterRoleKind = "ClusterRole"
@@ -44,6 +44,9 @@ const (
 	AnnotationSourceServiceAccountUID = "multikueue.konflux-ci.dev/source-serviceaccount-uid"
 	// AnnotationSourceRoleBindingUID is the hub RoleBinding UID for a managed spoke copy.
 	AnnotationSourceRoleBindingUID = "multikueue.konflux-ci.dev/source-rolebinding-uid"
+	// AnnotationSourceSecretUID is the hub Secret UID for a managed spoke registry Secret.
+	// #nosec G101 -- annotation key, not a credential
+	AnnotationSourceSecretUID = "multikueue.konflux-ci.dev/source-secret-uid"
 
 	// ManagedByValue is written to AnnotationManagedBy.
 	ManagedByValue = "tenant-sync"
@@ -66,6 +69,20 @@ const (
 	// same rules. Bootstrap installs it. Tenant-sync binds it and does not copy
 	// the hub Role, so the sync account does not need Job or pod-log verbs.
 	IntegrationRunnerJobsClusterRoleName = "konflux-integration-runner-jobs"
+
+	// ImageControllerInternalSecretLabel marks Image Controller registry
+	// dockerconfig Secrets. Used as a safety check after ImageRepository
+	// status references select Secret names (#10842).
+	// #nosec G101 -- label key, not a credential
+	ImageControllerInternalSecretLabel = "konflux-ci.dev/internal"
+	// ImageControllerInternalSecretLabelLegacy is the pre-migration Image
+	// Controller label for the same Secrets.
+	ImageControllerInternalSecretLabelLegacy = "appstudio.redhat.com/internal"
+
+	// ComponentsNamespacePullSecretName is linked onto build-pipeline SAs with
+	// the push Secret; include it when any ImageRepository is present so SA
+	// refs resolve on the spoke.
+	ComponentsNamespacePullSecretName = "components-namespace-pull"
 
 	// DefaultTenantSelector matches Konflux tenant namespaces (includes default-tenant).
 	// Spoke Namespace create/replace copies only the label keys from this

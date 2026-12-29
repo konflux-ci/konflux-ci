@@ -1,6 +1,7 @@
 package multikueuekind
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sort"
@@ -20,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -246,8 +248,113 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		}
 	})
 
-	// #10720 / #10859: tenant-sync-sa bind grants (not multikueue-sa).
-	It("binds named tenant-sync ClusterRoles and denies Secret/Job/PipelineRun writes", func() {
+	It("syncs, rotates and garbage collects referenced registry Secrets on every spoke", func() {
+		ctx := context.Background()
+		ns := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, ns)
+
+		createCredential := func(name string) *corev1.Secret {
+			GinkgoHelper()
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: name, Namespace: ns,
+					Labels: map[string]string{tenantsync.ImageControllerInternalSecretLabel: "true"},
+				},
+				Type: corev1.SecretTypeDockerConfigJson,
+				Data: map[string][]byte{corev1.DockerConfigJsonKey: []byte(`{"auths":{"first.invalid":{}}}`)},
+			}
+			Expect(hubClient.Create(ctx, secret)).To(Succeed())
+			return secret
+		}
+		unused := createCredential("unreferenced")
+		unusedKey := crclient.ObjectKeyFromObject(unused)
+		var konflux konfluxv1alpha1.Konflux
+		Expect(hubClient.Get(ctx, types.NamespacedName{Name: "konflux"}, &konflux)).To(Succeed())
+		managed := konflux.Spec.IsImageControllerEnabled()
+
+		By("setting up an ImageRepository push credential")
+		repo := &unstructured.Unstructured{}
+		repo.SetGroupVersionKind(tenantsync.ImageRepositoryGroupVersion.WithKind("ImageRepository"))
+		repo.SetNamespace(ns)
+		repo.SetName("registry-smoke")
+		Expect(hubClient.Create(ctx, repo)).To(Succeed())
+		// CI installs only the CRD. On enabled hubs let the controller own status and credentials.
+		if !managed {
+			fixture := createCredential("smoke-push")
+			Expect(unstructured.SetNestedField(repo.Object, fixture.Name,
+				"status", "credentials", "push-secret")).To(Succeed())
+			Expect(hubClient.Status().Update(ctx, repo)).To(Succeed())
+		}
+
+		var push corev1.Secret
+		var pushKey types.NamespacedName
+		waitForHub := func() {
+			GinkgoHelper()
+			previous := push.Data[corev1.DockerConfigJsonKey]
+			Eventually(func(g Gomega) {
+				g.Expect(hubClient.Get(ctx, crclient.ObjectKeyFromObject(repo), repo)).To(Succeed())
+				name, _, err := unstructured.NestedString(repo.Object, "status", "credentials", "push-secret")
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(name).NotTo(BeEmpty())
+				pushKey = types.NamespacedName{Namespace: ns, Name: name}
+				var current corev1.Secret
+				g.Expect(hubClient.Get(ctx, pushKey, &current)).To(Succeed())
+				g.Expect(bytes.Equal(current.Data[corev1.DockerConfigJsonKey], previous)).To(BeFalse(),
+					"waiting for updated registry data")
+				push = current
+			}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+		}
+		waitForHub()
+		waitForCopy := func() {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				for _, s := range spokes {
+					var got corev1.Secret
+					g.Expect(s.client.Get(ctx, pushKey, &got)).To(Succeed(), "spoke %s", s.name)
+					g.Expect(got.Type).To(Equal(push.Type))
+					g.Expect(bytes.Equal(got.Data[corev1.DockerConfigJsonKey], push.Data[corev1.DockerConfigJsonKey])).
+						To(BeTrue(), "waiting for matching registry data on spoke %s", s.name)
+					g.Expect(got.Annotations[tenantsync.AnnotationSourceSecretUID]).To(Equal(string(push.UID)))
+					g.Expect(got.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue))
+				}
+			}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+			for _, s := range spokes {
+				err := s.client.Get(ctx, unusedKey, &corev1.Secret{})
+				Expect(apierrors.IsNotFound(err)).To(BeTrue(), "spoke %s must exclude unreferenced Secret: %v", s.name, err)
+			}
+		}
+		By("waiting for the installed tenant-sync CronJob to copy the push credential")
+		waitForCopy()
+
+		By("rotating the hub credential and waiting for every spoke to converge")
+		if managed {
+			patch := crclient.RawPatch(types.MergePatchType, []byte(`{"spec":{"credentials":{"regenerate-token":true}}}`))
+			Expect(hubClient.Patch(ctx, repo, patch)).To(Succeed())
+		} else {
+			rotated := push.DeepCopy()
+			rotated.Data[corev1.DockerConfigJsonKey] = []byte(`{"auths":{"rotated.invalid":{}}}`)
+			Expect(hubClient.Update(ctx, rotated)).To(Succeed())
+		}
+		waitForHub()
+		waitForCopy()
+
+		By("removing the source and waiting for cleanup inside the existing tenant")
+		if managed {
+			Expect(hubClient.Delete(ctx, repo)).To(Succeed())
+		} else {
+			Expect(hubClient.Delete(ctx, &push)).To(Succeed())
+		}
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				g.Expect(s.client.Get(ctx, types.NamespacedName{Name: ns}, &corev1.Namespace{})).To(Succeed())
+				err := s.client.Get(ctx, pushKey, &corev1.Secret{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "spoke %s still has push Secret: %v", s.name, err)
+			}
+		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+	})
+
+	// #10720 / #10859: tenant-sync-sa RoleBinding + bind grants (not multikueue-sa).
+	It("checks tenant-sync-sa RoleBinding and Secret permissions and denies Job and PipelineRun creation", func() {
 		ctx := context.Background()
 		tenantNS := uniqueTenantSyncNS()
 		createHubTenantNamespace(ctx, tenantNS)
@@ -256,7 +363,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 
 		rbName := tenantsync.MultiKueueWorkloadRoleBindingName
 		crName := tenantsync.MultiKueueWorkloadClusterRoleName
-		By("asserting tenant-sync-sa can manage RoleBindings and bind that ClusterRole")
+		By("asserting tenant-sync-sa can manage the fixed RoleBinding and bind that ClusterRole")
 		for _, s := range spokes {
 			createOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
 				"create", "rbac.authorization.k8s.io", "rolebindings", tenantNS, "")
@@ -264,12 +371,22 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 			Expect(createOK).To(BeTrue(),
 				"spoke %s tenant-sync-sa must create RoleBindings in %s", s.name, tenantNS)
 
+			// RoleBindings are not resourceNames-scoped: pipeline identity sync
+			// manages hub-selected bindings in addition to multikueue-sa-workload.
+			// Pin that intentional blast radius with an arbitrary other name.
 			for _, verb := range []string{"get", "patch", "delete"} {
 				ok, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
 					verb, "rbac.authorization.k8s.io", "rolebindings", tenantNS, rbName)
 				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s RoleBinding", s.name, verb)
 				Expect(ok).To(BeTrue(),
 					"spoke %s tenant-sync-sa must %s RoleBinding %s in %s", s.name, verb, rbName, tenantNS)
+
+				otherOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+					verb, "rbac.authorization.k8s.io", "rolebindings", tenantNS, "other-rolebinding")
+				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s other RoleBinding", s.name, verb)
+				Expect(otherOK).To(BeTrue(),
+					"spoke %s tenant-sync-sa must %s RoleBinding other-rolebinding (unscoped RoleBinding rules)",
+					s.name, verb)
 			}
 
 			crGetOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
@@ -299,20 +416,32 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 				"spoke %s tenant-sync-sa must get ServiceAccount %s/%s (deps preflight)",
 				s.name, tenantsync.MultiKueueServiceAccountNamespace, tenantsync.MultiKueueServiceAccountName)
 
-			By("asserting tenant-sync-sa cannot write Secrets/Jobs/PipelineRuns")
+			By("asserting tenant-sync-sa can sync registry Secrets in the tenant namespace")
+			for _, verb := range []string{"get", "list", "create", "patch", "delete"} {
+				allowed, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+					verb, "", "secrets", tenantNS, "")
+				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s secrets", s.name, verb)
+				Expect(allowed).To(BeTrue(),
+					"spoke %s tenant-sync-sa must %s secrets in %s", s.name, verb, tenantNS)
+			}
+
+			// The ClusterRoleBinding currently grants Secret access across namespaces.
+			// TODO(CWE-250): Test denial in an unclaimed namespace once grants are tenant-scoped.
+			By("asserting tenant-sync-sa cannot use extra Secret verbs or create Jobs or PipelineRuns")
 			for _, check := range []struct {
 				verb, group, resource string
 			}{
-				{"get", "", "secrets"},
-				{"create", "", "secrets"},
+				{"update", "", "secrets"},
+				{"deletecollection", "", "secrets"},
+				{"watch", "", "secrets"},
 				{"create", "batch", "jobs"},
 				{"create", "tekton.dev", "pipelineruns"},
 			} {
-				denied, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				allowed, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
 					check.verb, check.group, check.resource, tenantNS, "")
 				Expect(err).NotTo(HaveOccurred(),
 					"spoke %s tenant-sync-sa %s %s", s.name, check.verb, check.resource)
-				Expect(denied).To(BeFalse(),
+				Expect(allowed).To(BeFalse(),
 					"spoke %s tenant-sync-sa must not %s %s in %s",
 					s.name, check.verb, check.resource, tenantNS)
 			}

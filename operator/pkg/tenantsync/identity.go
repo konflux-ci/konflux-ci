@@ -205,11 +205,13 @@ func (s *Syncer) syncIdentitiesToSpoke(
 	hubID, namespace string,
 	sas []corev1.ServiceAccount,
 	rbs []rbacv1.RoleBinding,
+	registrySecretNames map[string]struct{},
 ) error {
 	var errs []error
 	failedSA := map[string]struct{}{}
 	for i := range sas {
-		if err := s.ensureSpokeServiceAccount(ctx, log, spoke, hubID, namespace, &sas[i]); err != nil {
+		if err := s.ensureSpokeServiceAccount(
+			ctx, log, spoke, hubID, namespace, &sas[i], registrySecretNames); err != nil {
 			failedSA[sas[i].Name] = struct{}{}
 			errs = append(errs, err)
 		}
@@ -256,8 +258,9 @@ func (s *Syncer) ensureSpokeServiceAccount(
 	spoke Spoke,
 	hubID, namespace string,
 	hubSA *corev1.ServiceAccount,
+	registrySecretNames map[string]struct{},
 ) error {
-	desired := desiredSpokeServiceAccount(hubID, namespace, hubSA)
+	desired := desiredSpokeServiceAccount(hubID, namespace, hubSA, registrySecretNames)
 	key := types.NamespacedName{Name: hubSA.Name, Namespace: namespace}
 	var existing corev1.ServiceAccount
 	err := spoke.Client.Get(ctx, key, &existing)
@@ -278,9 +281,14 @@ func (s *Syncer) ensureSpokeServiceAccount(
 		return fmt.Errorf("get ServiceAccount %s/%s on spoke %s: %w", namespace, hubSA.Name, spoke.Name, err)
 	}
 	return s.reconcileSpokeIdentity(ctx, log, spoke, &existing, desired, "ServiceAccount",
-		AnnotationSourceServiceAccountUID, serviceAccountDrifted(&existing, desired), false, func(obj client.Object) {
+		AnnotationSourceServiceAccountUID,
+		serviceAccountDrifted(&existing, desired, registrySecretNames), false,
+		func(obj client.Object) {
 			sa := obj.(*corev1.ServiceAccount)
-			sa.Secrets = existing.Secrets
+			// Keep spoke-local token Secret names while reconciling Image Controller
+			// registry Secret refs copied from the hub (#10842).
+			sa.Secrets = mergePreservedServiceAccountSecrets(
+				existing.Secrets, desired.Secrets, registrySecretNames)
 		})
 }
 
@@ -452,7 +460,11 @@ func ownershipAnnotationsMatch(existing, desired map[string]string, uidKey strin
 		existing[uidKey] == desired[uidKey]
 }
 
-func desiredSpokeServiceAccount(hubID, namespace string, hub *corev1.ServiceAccount) *corev1.ServiceAccount {
+func desiredSpokeServiceAccount(
+	hubID, namespace string,
+	hub *corev1.ServiceAccount,
+	registrySecretNames map[string]struct{},
+) *corev1.ServiceAccount {
 	src := hub.DeepCopy()
 	return &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
@@ -462,8 +474,61 @@ func desiredSpokeServiceAccount(hubID, namespace string, hub *corev1.ServiceAcco
 			Annotations: ownershipAnnotations(hubID, AnnotationSourceServiceAccountUID, string(src.UID)),
 		},
 		AutomountServiceAccountToken: src.AutomountServiceAccountToken,
-		ImagePullSecrets:             src.ImagePullSecrets,
+		// Only Image Controller registry Secret names that tenant-sync copies
+		// onto the spoke. Hub SA token Secret names stay hub-local.
+		Secrets:          filterRegistrySecretRefs(src.Secrets, registrySecretNames),
+		ImagePullSecrets: src.ImagePullSecrets,
 	}
+}
+
+// filterRegistrySecretRefs keeps ObjectReferences whose Name is a synced
+// registry Secret. Only the name is preserved; hub namespace/UID fields are
+// meaningless on the spoke.
+func filterRegistrySecretRefs(
+	refs []corev1.ObjectReference,
+	registryNames map[string]struct{},
+) []corev1.ObjectReference {
+	if len(refs) == 0 || len(registryNames) == 0 {
+		return nil
+	}
+	var out []corev1.ObjectReference
+	for _, ref := range refs {
+		if ref.Name == "" {
+			continue
+		}
+		if _, ok := registryNames[ref.Name]; ok {
+			out = append(out, corev1.ObjectReference{Name: ref.Name})
+		}
+	}
+	return out
+}
+
+// mergePreservedServiceAccountSecrets applies desired registry Secret refs and
+// keeps any existing spoke Secret names that are not registry credentials
+// (typically API-server token Secrets).
+func mergePreservedServiceAccountSecrets(
+	existing, desiredRegistry []corev1.ObjectReference,
+	registryNames map[string]struct{},
+) []corev1.ObjectReference {
+	out := append([]corev1.ObjectReference(nil), desiredRegistry...)
+	seen := make(map[string]struct{}, len(out))
+	for _, ref := range out {
+		seen[ref.Name] = struct{}{}
+	}
+	for _, ref := range existing {
+		if ref.Name == "" {
+			continue
+		}
+		if _, isRegistry := registryNames[ref.Name]; isRegistry {
+			continue
+		}
+		if _, ok := seen[ref.Name]; ok {
+			continue
+		}
+		out = append(out, corev1.ObjectReference{Name: ref.Name})
+		seen[ref.Name] = struct{}{}
+	}
+	return out
 }
 
 func desiredSpokeRoleBinding(hubID, namespace string, hub *rbacv1.RoleBinding) *rbacv1.RoleBinding {
@@ -479,11 +544,20 @@ func desiredSpokeRoleBinding(hubID, namespace string, hub *rbacv1.RoleBinding) *
 	}
 }
 
-func serviceAccountDrifted(existing, desired *corev1.ServiceAccount) bool {
+func serviceAccountDrifted(
+	existing, desired *corev1.ServiceAccount,
+	registrySecretNames map[string]struct{},
+) bool {
 	if !equality.Semantic.DeepEqual(existing.Labels, desired.Labels) {
 		return true
 	}
 	if !equality.Semantic.DeepEqual(existing.ImagePullSecrets, desired.ImagePullSecrets) {
+		return true
+	}
+	if !equality.Semantic.DeepEqual(
+		filterRegistrySecretRefs(existing.Secrets, registrySecretNames),
+		desired.Secrets,
+	) {
 		return true
 	}
 	return !equality.Semantic.DeepEqual(existing.AutomountServiceAccountToken, desired.AutomountServiceAccountToken)

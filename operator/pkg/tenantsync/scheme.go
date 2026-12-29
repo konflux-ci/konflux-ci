@@ -40,6 +40,15 @@ func addKnownTypes(scheme *runtime.Scheme) error {
 		&ClusterQueueList{},
 	)
 	metav1.AddToGroupVersion(scheme, GroupVersion)
+
+	// Current Image Controller API only as a typed object. Legacy
+	// appstudio.redhat.com ImageRepositories are listed via unstructured so
+	// the same Go type is not registered under two GroupVersions.
+	scheme.AddKnownTypes(ImageRepositoryGroupVersion,
+		&ImageRepository{},
+		&ImageRepositoryList{},
+	)
+	metav1.AddToGroupVersion(scheme, ImageRepositoryGroupVersion)
 	return nil
 }
 

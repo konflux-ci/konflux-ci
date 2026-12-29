@@ -1,8 +1,8 @@
-# MultiKueue tenant Namespace/LocalQueue sync CronJob (issue #10709).
-# Also reads pipeline ServiceAccounts, Roles, and RoleBindings. ServiceAccounts
-# and RoleBindings are copied onto spokes; Roles are read only to validate
-# integration-runner-jobs (#10717).
-# Spoke kubeconfig volume mounts are added by the controller from CR refs.
+# MultiKueue tenant Namespace/LocalQueue/registry-Secret sync CronJob
+# (issues #10709 / #10842). Also reads pipeline ServiceAccounts, Roles, and
+# RoleBindings. ServiceAccounts and RoleBindings are copied onto spokes; Roles
+# are read only to validate integration-runner-jobs (#10717). Spoke kubeconfig
+# volume mounts are added by the controller from CR refs.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -38,6 +38,19 @@ rules:
   - apiGroups: ["kueue.x-k8s.io"]
     resources: ["localqueues"]
     verbs: ["get", "list"]
+  # ImageRepository status.credentials.push-secret selects which Secrets to
+  # copy (#10842). Both API groups cover current and legacy Image Controller CRDs.
+  # list only: resolveHubRegistrySecrets Lists IRs (no Get).
+  - apiGroups: ["konflux-ci.dev", "appstudio.redhat.com"]
+    resources: ["imagerepositories"]
+    verbs: ["list"]
+  # Named Secrets from ImageRepository status (+ components-namespace-pull).
+  # get only: resolveHubRegistrySecrets looks up each name via Get (no List).
+  # resourceNames cannot scope this (names are dynamic). Spoke kubeconfigs
+  # remain volume mounts (files) — those Secrets are not read via this API.
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -54,9 +67,6 @@ subjects:
     name: tenant-sync
     namespace: tenant-sync
 ---
-# No Role for Secrets: the CronJob only reads spoke kubeconfigs from volume
-# mounts (files), never via the Secret API. resourceNames would also be a poor
-# fit — Secret names are dynamic (CR refs / copy-*).
 apiVersion: batch/v1
 kind: CronJob
 metadata:

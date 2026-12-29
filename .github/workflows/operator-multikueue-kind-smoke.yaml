@@ -131,6 +131,16 @@ jobs:
           write_merged_kind_kubeconfig "${MULTIKUEUE_KUBECONFIG}" "${clusters[@]}"
           echo "KUBECONFIG=${MULTIKUEUE_KUBECONFIG}" >>"${GITHUB_ENV}"
 
+      - name: Ensure the hub has the ImageRepository API for registry sync
+        run: |
+          set -euo pipefail
+          crd=imagerepositories.konflux-ci.dev
+          if [[ -z "$(kubectl --context kind-konflux-hub get crd "$crd" --ignore-not-found -o name)" ]]; then
+            yq 'select(.kind == "CustomResourceDefinition" and .metadata.name == "imagerepositories.konflux-ci.dev")' \
+              operator/pkg/manifests/image-controller/manifests.yaml | kubectl --context kind-konflux-hub create -f -
+          fi
+          kubectl --context kind-konflux-hub wait --for=condition=Established "crd/$crd" --timeout=60s
+
       - name: Run MultiKueue Kind smoke tests
         working-directory: test/go-tests
         env:

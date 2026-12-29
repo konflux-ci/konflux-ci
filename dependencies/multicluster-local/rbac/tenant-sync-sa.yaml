@@ -1,26 +1,28 @@
 ---
 # Tenant-sync spoke identity for Kind bootstrap (hub CronJob mounts a kubeconfig
 # built from this SA). Separate from multikueue-sa (CWE-250): MultiKueue must not
-# gain Namespace create, and tenant-sync must not gain Job, Pod, PipelineRun,
-# or Secret writes. Permissions match operator/pkg/tenantsync spoke operations only.
+# gain Namespace create, and tenant-sync must not gain Job, Pod, or PipelineRun
+# writes. Registry Secret CRUD is intentional for Image Controller credential
+# copies (#10842); PaC git-auth Secrets stay on multikueue-sa via RoleBinding
+# (#10720). Permissions match operator/pkg/tenantsync spoke operations only.
 #
 # Ownership annotations on managed Namespaces, LocalQueues, ServiceAccounts,
-# and RoleBindings are how sync decides orphan GC — they are not authz.
-# Do not grant tenants annotation edit on those objects; this SA should remain
-# the writer (see operator/pkg/tenantsync annotation constants).
+# RoleBindings, and registry Secrets are how sync decides orphan GC — they are
+# not authz. Do not grant tenants annotation edit on those objects; this SA
+# should remain the writer (see operator/pkg/tenantsync annotation constants).
 #
-# Blast radius: cluster-wide Namespace/LocalQueue/RoleBinding mutate is required
-# for sync + orphan GC. Pipeline-identity sync can create ServiceAccounts in any
-# namespace and bind only ClusterRoles multikueue-sa-workload,
+# Blast radius: cluster-wide Namespace/LocalQueue/RoleBinding/Secret mutate is
+# required for sync + orphan GC. Pipeline-identity sync can create ServiceAccounts
+# in any namespace and bind only ClusterRoles multikueue-sa-workload,
 # appstudio-pipelines-runner, konflux-integration-runner, and
 # konflux-integration-runner-jobs. It cannot create Jobs, delete Pods, read pod
 # logs, or bind arbitrary Roles. Those ClusterRoles are applied by spoke
 # bootstrap. A stolen hub Secret (tenant-sync-<spoke> kubeconfig / this token)
-# can delete arbitrary spoke Namespaces and LocalQueues, mutate arbitrary
-# RoleBindings, and perform the named identity grants via the API. Treat that
-# Secret as spoke-admin for those kinds; do not copy it into tenant namespaces.
-# There is no unscoped escalate: bind is limited to the ClusterRole names above.
-# Further hardening (admission policy / narrower grants) is optional
+# can delete arbitrary spoke Namespaces, LocalQueues, and Secrets, mutate
+# arbitrary RoleBindings, and perform the named identity grants via the API.
+# Treat that Secret as spoke-admin for those kinds; do not copy it into tenant
+# namespaces. There is no unscoped escalate: bind is limited to the ClusterRole
+# names above. Further hardening (admission policy / narrower grants) is optional
 # defense-in-depth, not provided by Kind bootstrap.
 apiVersion: v1
 kind: ServiceAccount
@@ -49,7 +51,8 @@ rules:
   # tenant namespaces so MultiKueue (and syncer-service via the same worker
   # kubeconfig) can dispatch Workloads/PipelineRuns and copy Git auth Secrets
   # (#10720). Pipeline identity sync also needs generic RoleBinding management
-  # for hub-selected bindings. No Secret/Job/PipelineRun API is granted here.
+  # for hub-selected bindings. These rules do not grant Job/PipelineRun API;
+  # registry Secret CRUD is a separate rule below (#10842).
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["rolebindings"]
     verbs: ["get", "list", "create", "patch", "delete"]
@@ -73,6 +76,10 @@ rules:
   - apiGroups: ["kueue.x-k8s.io"]
     resources: ["clusterqueues"]
     verbs: ["get"]
+  # Image Controller registry Secrets in claimed tenant namespaces (#10842).
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
