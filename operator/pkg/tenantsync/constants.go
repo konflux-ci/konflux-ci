@@ -29,6 +29,8 @@ package tenantsync
 // writer (see Kind tenant-sync-sa).
 
 const (
+	clusterRoleKind = "ClusterRole"
+
 	// AnnotationManagedBy marks spoke objects created by this sync.
 	AnnotationManagedBy = "multikueue.konflux-ci.dev/managed-by"
 	// AnnotationSourceHub identifies the hub that owns a managed spoke copy
@@ -40,8 +42,6 @@ const (
 	AnnotationSourceLocalQueueUID = "multikueue.konflux-ci.dev/source-localqueue-uid"
 	// AnnotationSourceServiceAccountUID is the hub ServiceAccount UID for a managed spoke copy.
 	AnnotationSourceServiceAccountUID = "multikueue.konflux-ci.dev/source-serviceaccount-uid"
-	// AnnotationSourceRoleUID is the hub Role UID for a managed spoke copy.
-	AnnotationSourceRoleUID = "multikueue.konflux-ci.dev/source-role-uid"
 	// AnnotationSourceRoleBindingUID is the hub RoleBinding UID for a managed spoke copy.
 	AnnotationSourceRoleBindingUID = "multikueue.konflux-ci.dev/source-rolebinding-uid"
 
@@ -58,10 +58,14 @@ const (
 	BuildRunnerClusterRoleName = "appstudio-pipelines-runner"
 	// IntegrationRunnerClusterRoleName is the ClusterRole bound to the integration runner.
 	IntegrationRunnerClusterRoleName = "konflux-integration-runner"
-	// IntegrationRunnerJobsRoleName is the namespaced Role and RoleBinding that grant
-	// the integration runner Job and pod-log access. Conformance creates both as
+	// IntegrationRunnerJobsRoleName is the hub Role and RoleBinding that grant the
+	// integration runner Job and pod-log access. Conformance creates both as
 	// integration-runner-jobs; that name is the sync allowlist key.
 	IntegrationRunnerJobsRoleName = "integration-runner-jobs"
+	// IntegrationRunnerJobsClusterRoleName is the spoke ClusterRole with those
+	// same rules. Bootstrap installs it. Tenant-sync binds it and does not copy
+	// the hub Role, so the sync account does not need Job or pod-log verbs.
+	IntegrationRunnerJobsClusterRoleName = "konflux-integration-runner-jobs"
 
 	// DefaultTenantSelector matches Konflux tenant namespaces (includes default-tenant).
 	// Spoke Namespace create/replace copies only the label keys from this

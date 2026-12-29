@@ -173,7 +173,7 @@ func desiredSpokeMultiKueueRoleBinding(hubID, namespace string, hubNSUID types.U
 		},
 		RoleRef: rbacv1.RoleRef{
 			APIGroup: rbacv1.GroupName,
-			Kind:     "ClusterRole",
+			Kind:     clusterRoleKind,
 			Name:     MultiKueueWorkloadClusterRoleName,
 		},
 		Subjects: []rbacv1.Subject{{

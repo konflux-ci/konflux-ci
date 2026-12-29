@@ -19,6 +19,7 @@ package tenantsync
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -87,12 +88,26 @@ func jobsRole(uid string) *rbacv1.Role {
 			Namespace: identityTestNS,
 			UID:       types.UID(uid),
 		},
-		Rules: []rbacv1.PolicyRule{{
-			APIGroups: []string{"batch"},
-			Resources: []string{"jobs"},
-			Verbs:     []string{"create", "get"},
-		}},
+		Rules: IntegrationRunnerJobRules(),
 	}
+}
+
+func runnerClusterRoles() []client.Object {
+	names := []string{
+		BuildRunnerClusterRoleName,
+		IntegrationRunnerClusterRoleName,
+		IntegrationRunnerJobsClusterRoleName,
+	}
+	out := make([]client.Object, 0, len(names))
+	for _, name := range names {
+		out = append(out, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}})
+	}
+	return out
+}
+
+func newSpokeClient(t *testing.T, objs ...client.Object) client.Client {
+	t.Helper()
+	return newClient(t, append(runnerClusterRoles(), objs...)...)
 }
 
 func TestSelectPipelineIdentitiesSkipsUsersAndDefault(t *testing.T) {
@@ -125,14 +140,21 @@ func TestSelectPipelineIdentitiesSkipsUsersAndDefault(t *testing.T) {
 			rbacv1.Subject{Kind: "Group", Name: "system:authenticated", APIGroup: "rbac.authorization.k8s.io"}),
 	}
 
-	gotSAs, gotRoles, gotRBs := selectPipelineIdentities(sas, roles, rbs)
+	gotSAs, gotRBs, problems := selectPipelineIdentities(ns, sas, roles, rbs)
+	g.Expect(problems).To(gomega.BeEmpty())
 	g.Expect(namesOfSA(gotSAs)).To(gomega.ConsistOf(
 		"build-pipeline-comp", "custom-task-sa", IntegrationRunnerServiceAccountName))
-	g.Expect(namesOfRole(gotRoles)).To(gomega.ConsistOf(IntegrationRunnerJobsRoleName))
 	g.Expect(namesOfRB(gotRBs)).To(gomega.ConsistOf(
 		"konflux-pipelines-runner-bindings",
 		IntegrationRunnerServiceAccountName,
 		IntegrationRunnerJobsRoleName))
+	for i := range gotRBs {
+		if gotRBs[i].Name != IntegrationRunnerJobsRoleName {
+			continue
+		}
+		g.Expect(gotRBs[i].RoleRef.Kind).To(gomega.Equal("ClusterRole"))
+		g.Expect(gotRBs[i].RoleRef.Name).To(gomega.Equal(IntegrationRunnerJobsClusterRoleName))
+	}
 }
 
 func TestSyncCopiesPipelineIdentitiesAndSkipsSecrets(t *testing.T) {
@@ -165,7 +187,7 @@ func TestSyncCopiesPipelineIdentitiesAndSkipsSecrets(t *testing.T) {
 			rbacv1.Subject{Kind: "Group", Name: "system:authenticated"}),
 		secret,
 	)
-	spoke := newClient(t)
+	spoke := newSpokeClient(t)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
@@ -200,10 +222,11 @@ func TestSyncCopiesPipelineIdentitiesAndSkipsSecrets(t *testing.T) {
 	))
 	g.Expect(binding.Annotations[AnnotationSourceRoleBindingUID]).To(gomega.Equal("rb-build"))
 
-	var role rbacv1.Role
-	g.Expect(spoke.Get(ctx, nn(IntegrationRunnerJobsRoleName), &role)).To(gomega.Succeed())
-	g.Expect(role.Rules).To(gomega.Equal(jobsRole("role-jobs").Rules))
-	g.Expect(role.Annotations[AnnotationSourceRoleUID]).To(gomega.Equal("role-jobs"))
+	err = spoke.Get(ctx, nn(IntegrationRunnerJobsRoleName), &rbacv1.Role{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "hub Role must not be copied: %v", err)
+	var jobsRB rbacv1.RoleBinding
+	g.Expect(spoke.Get(ctx, nn(IntegrationRunnerJobsRoleName), &jobsRB)).To(gomega.Succeed())
+	g.Expect(jobsRB.RoleRef).To(gomega.Equal(clusterRoleRef(IntegrationRunnerJobsClusterRoleName)))
 
 	err = spoke.Get(ctx, nn("authenticated-konflux-maintainer"), &rbacv1.RoleBinding{})
 	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "user RoleBinding must not be copied: %v", err)
@@ -226,7 +249,7 @@ func TestSyncUpdatesSubjectsAndReplacesRoleRef(t *testing.T) {
 		hubServiceAccount("build-pipeline-override", "sa-over"),
 		binding,
 	)
-	spoke := newClient(t)
+	spoke := newSpokeClient(t)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
@@ -243,6 +266,9 @@ func TestSyncUpdatesSubjectsAndReplacesRoleRef(t *testing.T) {
 	var spokeRB rbacv1.RoleBinding
 	g.Expect(spoke.Get(ctx, types.NamespacedName{Name: binding.Name, Namespace: ns}, &spokeRB)).To(gomega.Succeed())
 	g.Expect(spokeRB.Subjects).To(gomega.HaveLen(2))
+	// Fake client leaves UIDs empty. Stamp one so a delete/recreate is visible.
+	spokeRB.UID = "spoke-before-roleref"
+	g.Expect(spoke.Update(ctx, &spokeRB)).To(gomega.Succeed())
 
 	g.Expect(hub.Get(ctx, types.NamespacedName{Name: binding.Name, Namespace: ns}, got)).To(gomega.Succeed())
 	got.RoleRef = clusterRoleRef(IntegrationRunnerClusterRoleName)
@@ -251,6 +277,7 @@ func TestSyncUpdatesSubjectsAndReplacesRoleRef(t *testing.T) {
 	g.Expect(spoke.Get(ctx, types.NamespacedName{Name: binding.Name, Namespace: ns}, &spokeRB)).To(gomega.Succeed())
 	g.Expect(spokeRB.RoleRef.Name).To(gomega.Equal(IntegrationRunnerClusterRoleName))
 	g.Expect(spokeRB.Annotations[AnnotationSourceRoleBindingUID]).To(gomega.Equal("rb-build"))
+	g.Expect(spokeRB.UID).NotTo(gomega.Equal(types.UID("spoke-before-roleref")))
 }
 
 func TestSyncReplacesServiceAccountWhenHubUIDChanges(t *testing.T) {
@@ -263,13 +290,17 @@ func TestSyncReplacesServiceAccountWhenHubUIDChanges(t *testing.T) {
 		tenantNS(ns, "ns-uid"),
 		hubServiceAccount("build-pipeline-comp", "sa-old"),
 	)
-	spoke := newClient(t)
+	spoke := newSpokeClient(t)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
 		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
 	}
 	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	var before corev1.ServiceAccount
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &before)).To(gomega.Succeed())
+	before.Secrets = []corev1.ObjectReference{{Name: "spoke-token"}}
+	g.Expect(spoke.Update(ctx, &before)).To(gomega.Succeed())
 
 	g.Expect(hub.Delete(ctx, &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{Name: "build-pipeline-comp", Namespace: ns},
@@ -286,6 +317,7 @@ func TestSyncReplacesServiceAccountWhenHubUIDChanges(t *testing.T) {
 	var got corev1.ServiceAccount
 	g.Expect(spoke.Get(ctx, types.NamespacedName{Name: "build-pipeline-comp", Namespace: ns}, &got)).To(gomega.Succeed())
 	g.Expect(got.Annotations[AnnotationSourceServiceAccountUID]).To(gomega.Equal("sa-new"))
+	g.Expect(got.Secrets).To(gomega.Equal([]corev1.ObjectReference{{Name: "spoke-token"}}))
 }
 
 func TestSyncLeavesUnmanagedServiceAccountAlone(t *testing.T) {
@@ -296,6 +328,7 @@ func TestSyncLeavesUnmanagedServiceAccountAlone(t *testing.T) {
 		kubeSystem("hub-1"),
 		tenantNS(ns, "ns-uid"),
 		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+		hubServiceAccount("build-pipeline-ok", "sa-ok"),
 	)
 	unmanaged := &corev1.ServiceAccount{
 		ObjectMeta: metav1.ObjectMeta{
@@ -304,18 +337,21 @@ func TestSyncLeavesUnmanagedServiceAccountAlone(t *testing.T) {
 			Labels:    map[string]string{"keep": "yes"},
 		},
 	}
-	spoke := newClient(t, unmanaged)
+	spoke := newSpokeClient(t, unmanaged)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
 		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
 	}
-	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	err := s.Sync(ctx)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("build-pipeline-comp"))
 
 	var got corev1.ServiceAccount
 	g.Expect(spoke.Get(ctx, types.NamespacedName{Name: "build-pipeline-comp", Namespace: ns}, &got)).To(gomega.Succeed())
 	g.Expect(got.Annotations[AnnotationManagedBy]).To(gomega.BeEmpty())
 	g.Expect(got.Labels).To(gomega.HaveKeyWithValue("keep", "yes"))
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-ok"), &corev1.ServiceAccount{})).To(gomega.Succeed())
 }
 
 func TestGCDeletesManagedServiceAccountAndKeepsUnmanaged(t *testing.T) {
@@ -328,7 +364,7 @@ func TestGCDeletesManagedServiceAccountAndKeepsUnmanaged(t *testing.T) {
 		hubServiceAccount("build-pipeline-keep", "sa-keep"),
 		hubServiceAccount("build-pipeline-gone", "sa-gone"),
 	)
-	spoke := newClient(t)
+	spoke := newSpokeClient(t)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
@@ -361,7 +397,7 @@ func TestHubIdentityListFailureDoesNotDeleteSpokeCopies(t *testing.T) {
 		hubServiceAccount("build-pipeline-comp", "sa-comp"),
 	}
 	hub := newClient(t, objects...)
-	spoke := newClient(t)
+	spoke := newSpokeClient(t)
 	s := &Syncer{
 		Hub:    hub,
 		Spokes: []Spoke{{Name: "s1", Client: spoke}},
@@ -384,15 +420,252 @@ func TestHubIdentityListFailureDoesNotDeleteSpokeCopies(t *testing.T) {
 	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})).To(gomega.Succeed())
 }
 
-func namesOfSA(items []corev1.ServiceAccount) []string {
-	out := make([]string, 0, len(items))
-	for i := range items {
-		out = append(out, items[i].Name)
+func TestSelectRejectsNonPipelineSubjects(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ns := identityTestNS
+	sas := []corev1.ServiceAccount{
+		*hubServiceAccount("build-pipeline-comp", "sa-comp"),
+		*hubServiceAccount("custom-task-sa", "sa-custom"),
 	}
-	return out
+	rbs := []rbacv1.RoleBinding{
+		*runnerBinding("user-on-runner", "rb-user",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			rbacv1.Subject{Kind: "User", Name: "alice", APIGroup: "rbac.authorization.k8s.io"}),
+		*runnerBinding("cross-ns", "rb-cross",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			rbacv1.Subject{Kind: "ServiceAccount", Name: "custom-task-sa", Namespace: "other"}),
+		*runnerBinding("mixed", "rb-mixed",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject("build-pipeline-comp"),
+			rbacv1.Subject{Kind: "Group", Name: "system:authenticated", APIGroup: "rbac.authorization.k8s.io"}),
+	}
+	gotSAs, gotRBs, problems := selectPipelineIdentities(ns, sas, nil, rbs)
+	g.Expect(problems).To(gomega.BeEmpty())
+	g.Expect(namesOfSA(gotSAs)).To(gomega.ConsistOf("build-pipeline-comp"))
+	g.Expect(gotRBs).To(gomega.BeEmpty())
 }
 
-func namesOfRole(items []rbacv1.Role) []string {
+func TestSyncSkipsBindingUntilServiceAccountExists(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		runnerBinding("custom-binding", "rb-custom",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject("custom-task-sa")),
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	err := spoke.Get(ctx, nn("custom-binding"), &rbacv1.RoleBinding{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "binding copied before its ServiceAccount: %v", err)
+
+	g.Expect(hub.Create(ctx, hubServiceAccount("custom-task-sa", "sa-custom"))).To(gomega.Succeed())
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn("custom-task-sa"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn("custom-binding"), &rbacv1.RoleBinding{})).To(gomega.Succeed())
+}
+
+func TestSyncRoleRuleMismatchSkipsJobsBindingAndLocalQueue(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	bad := jobsRole("role-bad")
+	bad.Rules = append(bad.Rules, rbacv1.PolicyRule{
+		APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"},
+	})
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubLQ(ns, "pipelines-queue", "lq-1", DefaultSpokeClusterQueue, ""),
+		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+		bad,
+		runnerBinding("konflux-pipelines-runner-bindings", "rb-build",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject("build-pipeline-comp")),
+		runnerBinding(IntegrationRunnerJobsRoleName, "rb-jobs",
+			roleRef(IntegrationRunnerJobsRoleName),
+			saSubject("build-pipeline-comp")),
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	err := s.Sync(ctx)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("rules do not match"))
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn("konflux-pipelines-runner-bindings"), &rbacv1.RoleBinding{})).To(gomega.Succeed())
+	err = spoke.Get(ctx, nn(IntegrationRunnerJobsRoleName), &rbacv1.RoleBinding{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "jobs binding copied despite rule mismatch: %v", err)
+	err = spoke.Get(ctx, types.NamespacedName{Name: "pipelines-queue", Namespace: ns}, &LocalQueue{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "LocalQueue exposed after identity failure: %v", err)
+}
+
+func TestSyncContinuesAfterOneServiceAccountCreateFails(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubServiceAccount("build-pipeline-ok", "sa-ok"),
+		hubServiceAccount("build-pipeline-bad", "sa-bad"),
+		runnerBinding("bad-binding", "rb-bad",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject("build-pipeline-bad")),
+	)
+	spoke := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(runnerClusterRoles()...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if sa, ok := obj.(*corev1.ServiceAccount); ok && sa.Name == "build-pipeline-bad" {
+					return fmt.Errorf("create refused")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	err := s.Sync(ctx)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring("build-pipeline-bad"))
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-ok"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+	err = spoke.Get(ctx, nn("bad-binding"), &rbacv1.RoleBinding{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "binding copied after subject failure: %v", err)
+}
+
+func TestMissingRunnerClusterRoleDoesNotExposeLocalQueue(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubLQ(ns, "pipelines-queue", "lq-1", DefaultSpokeClusterQueue, ""),
+		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+	)
+	spoke := newClient(t,
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: BuildRunnerClusterRoleName}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: IntegrationRunnerClusterRoleName}},
+	)
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	err := s.Sync(ctx)
+	g.Expect(err).To(gomega.HaveOccurred())
+	g.Expect(err.Error()).To(gomega.ContainSubstring(IntegrationRunnerJobsClusterRoleName))
+	err = spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "identity copied without ClusterRole: %v", err)
+	err = spoke.Get(ctx, types.NamespacedName{Name: "pipelines-queue", Namespace: ns}, &LocalQueue{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "LocalQueue exposed without ClusterRole: %v", err)
+}
+
+func TestLocalQueueCreatedAfterIdentities(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubLQ(ns, "pipelines-queue", "lq-1", DefaultSpokeClusterQueue, ""),
+		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+	)
+	rec := &recordingClient{Client: newSpokeClient(t)}
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: rec}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	saAt, lqAt := -1, -1
+	for i, item := range rec.created {
+		if strings.Contains(item, "ServiceAccount") && strings.Contains(item, "build-pipeline-comp") {
+			saAt = i
+		}
+		if strings.Contains(item, "LocalQueue") {
+			lqAt = i
+		}
+	}
+	g.Expect(saAt).To(gomega.BeNumerically(">=", 0))
+	g.Expect(lqAt).To(gomega.BeNumerically(">", saAt))
+}
+
+func TestGCDeletesIneligibleIdentityWhileHubObjectRemains(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	binding := runnerBinding("custom-binding", "rb-custom",
+		clusterRoleRef(BuildRunnerClusterRoleName),
+		saSubject("custom-task-sa"))
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubServiceAccount("custom-task-sa", "sa-custom"),
+		binding,
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	got := &rbacv1.RoleBinding{}
+	g.Expect(hub.Get(ctx, nn("custom-binding"), got)).To(gomega.Succeed())
+	got.RoleRef = clusterRoleRef("konflux-maintainer-user-actions")
+	g.Expect(hub.Update(ctx, got)).To(gomega.Succeed())
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	err := spoke.Get(ctx, nn("custom-task-sa"), &corev1.ServiceAccount{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "ineligible ServiceAccount kept: %v", err)
+	err = spoke.Get(ctx, nn("custom-binding"), &rbacv1.RoleBinding{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "ineligible RoleBinding kept: %v", err)
+	g.Expect(hub.Get(ctx, nn("custom-task-sa"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+}
+
+func TestGCKeepsIdentityWhenTenantLabelRemoved(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	stored := &corev1.Namespace{}
+	g.Expect(hub.Get(ctx, types.NamespacedName{Name: ns}, stored)).To(gomega.Succeed())
+	delete(stored.Labels, "konflux-ci.dev/type")
+	g.Expect(hub.Update(ctx, stored)).To(gomega.Succeed())
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+}
+
+type recordingClient struct {
+	client.Client
+	created []string
+}
+
+func (r *recordingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	r.created = append(r.created, fmt.Sprintf("%T/%s", obj, obj.GetName()))
+	return r.Client.Create(ctx, obj, opts...)
+}
+
+func namesOfSA(items []corev1.ServiceAccount) []string {
 	out := make([]string, 0, len(items))
 	for i := range items {
 		out = append(out, items[i].Name)
