@@ -31,6 +31,34 @@ import (
 
 // EmbeddedClusterRoles returns ClusterRole names from a component's embedded manifest.
 func EmbeddedClusterRoles(component manifests.Component) ([]string, error) {
+	roles, err := embeddedClusterRoles(component)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(roles))
+	for _, role := range roles {
+		names = append(names, role.Name)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// EmbeddedClusterRole returns the named ClusterRole from a component's embedded
+// manifest, or an error if it is missing.
+func EmbeddedClusterRole(component manifests.Component, name string) (*rbacv1.ClusterRole, error) {
+	roles, err := embeddedClusterRoles(component)
+	if err != nil {
+		return nil, err
+	}
+	for i := range roles {
+		if roles[i].Name == name {
+			return &roles[i], nil
+		}
+	}
+	return nil, fmt.Errorf("ClusterRole %q not found in %s manifest", name, component)
+}
+
+func embeddedClusterRoles(component manifests.Component) ([]rbacv1.ClusterRole, error) {
 	content, err := manifests.GetManifest(component)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read manifest for %s: %w", component, err)
@@ -41,19 +69,18 @@ func EmbeddedClusterRoles(component manifests.Component) ([]string, error) {
 		return nil, fmt.Errorf("failed to split %s manifest: %w", component, err)
 	}
 
-	var names []string
+	var roles []rbacv1.ClusterRole
 	for _, doc := range docs {
-		role := &rbacv1.ClusterRole{}
-		if err := yaml.Unmarshal(doc, role); err != nil {
+		role := rbacv1.ClusterRole{}
+		if err := yaml.Unmarshal(doc, &role); err != nil {
 			return nil, fmt.Errorf("failed to unmarshal ClusterRole from %s manifest: %w", component, err)
 		}
 		if role.Kind != "ClusterRole" || role.Name == "" {
 			continue
 		}
-		names = append(names, role.Name)
+		roles = append(roles, role)
 	}
-	sort.Strings(names)
-	return names, nil
+	return roles, nil
 }
 
 // AllEmbeddedClusterRoles returns ClusterRole names grouped by component manifest.

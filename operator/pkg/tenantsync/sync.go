@@ -95,6 +95,7 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			return err
 		}
 	}
+
 	log.Info("starting tenant sync",
 		"hubID", hubID,
 		"tenantSelector", cfg.TenantSelector,
@@ -116,10 +117,12 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	expectedLQ := map[string]types.UID{} // key: namespace/name
 	expectedSA := map[string]types.UID{}
 	expectedRB := map[string]types.UID{}
+	expectedSecret := map[string]types.UID{} // key: namespace/name
 
 	// Hub-side listing failures abort the run (shared inputs). Per-spoke work is
 	// aggregated so one unhealthy spoke does not block others or GC.
 	var spokeErrs []error
+	failedNamespaces := make([]map[string]bool, len(s.Spokes))
 
 	for i := range tenants.Items {
 		ns := &tenants.Items[i]
@@ -147,21 +150,60 @@ func (s *Syncer) Sync(ctx context.Context) error {
 			expectedRB[ns.Name+"/"+selRBs[i].Name] = selRBs[i].UID
 		}
 
-		for _, spoke := range s.Spokes {
+		hubSecrets, err := s.resolveHubRegistrySecrets(ctx, log, ns.Name)
+		if err != nil {
+			// Per-tenant continue (do not abort later tenants). Soft-collect for
+			// GC when possible: missing push Secrets are omitted so spoke copies
+			// of deleted hub Secrets can still GC. If keep-set resolve also
+			// fails, mark failedNamespaces so Secret GC is deferred — same as
+			// spoke sync failures — and still-needed spoke Secrets are not
+			// treated as orphans (#10853 review).
+			if gcSecrets, gcErr := s.resolveHubRegistrySecretsForGC(ctx, log, ns.Name); gcErr != nil {
+				log.Error(gcErr, "registry Secret GC keep-set resolve failed; deferring Secret GC",
+					"namespace", ns.Name)
+				for i := range s.Spokes {
+					if failedNamespaces[i] == nil {
+						failedNamespaces[i] = make(map[string]bool)
+					}
+					failedNamespaces[i][ns.Name] = true
+				}
+			} else {
+				for j := range gcSecrets {
+					sec := &gcSecrets[j]
+					expectedSecret[ns.Name+"/"+sec.Name] = sec.UID
+				}
+			}
+			log.Error(err, "resolve registry Secrets failed; deferring spoke sync for this namespace",
+				"namespace", ns.Name)
+			spokeErrs = append(spokeErrs,
+				fmt.Errorf("namespace %s: resolve registry Secrets: %w", ns.Name, err))
+			continue
+		}
+		for j := range hubSecrets {
+			secret := &hubSecrets[j]
+			expectedSecret[ns.Name+"/"+secret.Name] = secret.UID
+		}
+
+		for i, spoke := range s.Spokes {
 			err := s.syncTenantToSpoke(
 				ctx, log, spoke, hubID, cfg.SpokeClusterQueue, selector, ns, hubLQs.Items,
-				selSAs, selRBs, problems)
+				selSAs, selRBs, problems, hubSecrets)
 			if err != nil {
-				log.Error(err, "spoke tenant sync failed; continuing other spokes",
+				if failedNamespaces[i] == nil {
+					failedNamespaces[i] = make(map[string]bool)
+				}
+				failedNamespaces[i][ns.Name] = true
+				log.Error(err, "spoke tenant sync failed; deferring registry Secret cleanup for this namespace",
 					"spoke", spoke.Name, "namespace", ns.Name)
 				spokeErrs = append(spokeErrs, fmt.Errorf("spoke %s namespace %s: %w", spoke.Name, ns.Name, err))
 			}
 		}
 	}
 
-	for _, spoke := range s.Spokes {
+	for i, spoke := range s.Spokes {
 		if err := s.garbageCollect(
-			ctx, log, spoke, hubID, expectedNS, expectedLQ, expectedSA, expectedRB); err != nil {
+			ctx, log, spoke, hubID, expectedNS, expectedLQ, expectedSA, expectedRB,
+			expectedSecret, failedNamespaces[i]); err != nil {
 			log.Error(err, "spoke garbage collect failed; continuing other spokes",
 				"spoke", spoke.Name)
 			spokeErrs = append(spokeErrs, fmt.Errorf("spoke %s garbage collect: %w", spoke.Name, err))
@@ -175,11 +217,13 @@ func (s *Syncer) Sync(ctx context.Context) error {
 	return nil
 }
 
-// syncTenantToSpoke ensures one hub tenant Namespace, its pipeline identities,
-// MultiKueue worker RoleBinding, and then its LocalQueues on one spoke.
-// LocalQueues are created only after identities and dispatch permissions
-// reconcile, so a new tenant cannot be dispatched before its ServiceAccounts,
-// runner bindings, and workload RoleBinding exist.
+// syncTenantToSpoke ensures one hub tenant Namespace, Image Controller registry
+// Secrets, pipeline identities, MultiKueue worker RoleBinding, and then its
+// LocalQueues on one spoke. Registry credentials and identities reconcile
+// before LocalQueues/RoleBinding so a new tenant cannot be dispatched before
+// those prerequisites exist. A registry copy failure still reconciles pipeline
+// identities (unrelated SA/RoleBinding updates must not wait on Secret sync)
+// but withholds MultiKueue RoleBinding and LocalQueues and returns the error.
 func (s *Syncer) syncTenantToSpoke(
 	ctx context.Context,
 	log logr.Logger,
@@ -191,27 +235,41 @@ func (s *Syncer) syncTenantToSpoke(
 	hubSAs []corev1.ServiceAccount,
 	hubRBs []rbacv1.RoleBinding,
 	problems []error,
+	hubSecrets []corev1.Secret,
 ) error {
 	claimed, err := s.ensureSpokeNamespace(ctx, log, spoke, hubID, tenantSelector, hubNS)
 	if err != nil {
 		return err
 	}
-	// Do not create/update LocalQueues, MultiKueue RoleBindings, or pipeline
-	// identities in namespaces we do not manage (pre-existing unmanaged, other
-	// hub, or source-UID mismatch).
+	// Do not create/update LocalQueues, MultiKueue RoleBindings, pipeline
+	// identities, or Secrets in namespaces we do not manage (pre-existing
+	// unmanaged, other hub, or source-UID mismatch).
 	if !claimed {
 		return nil
 	}
+
+	var errs []error
+	// Prefer installing registry credentials before enabling dispatch, including
+	// on retries. Failure does not block identity reconciliation below.
+	if err := s.syncRegistrySecretsToSpoke(ctx, log, spoke, hubID, hubNS.Name, hubSecrets); err != nil {
+		errs = append(errs, err)
+	}
 	if len(hubSAs) > 0 || len(hubRBs) > 0 || len(problems) > 0 {
 		if err := s.preflightRunnerClusterRoles(ctx, spoke); err != nil {
-			return err
+			return errors.Join(append(errs, err)...)
 		}
-		if err := s.syncIdentitiesToSpoke(ctx, log, spoke, hubID, hubNS.Name, hubSAs, hubRBs); err != nil {
-			return errors.Join(append(problems, err)...)
+		if err := s.syncIdentitiesToSpoke(
+			ctx, log, spoke, hubID, hubNS.Name, hubSAs, hubRBs, registrySecretNames(hubSecrets),
+		); err != nil {
+			return errors.Join(append(append(errs, problems...), err)...)
 		}
 	}
 	if len(problems) > 0 {
-		return errors.Join(problems...)
+		return errors.Join(append(errs, problems...)...)
+	}
+	if len(errs) > 0 {
+		// Required registry credentials were not installed; defer dispatch.
+		return errors.Join(errs...)
 	}
 	// Dispatch + Git Secret sync permissions for the MultiKueue worker SA (#10720).
 	if err := s.ensureSpokeMultiKueueRoleBinding(ctx, log, spoke, hubID, hubNS); err != nil {
@@ -679,13 +737,13 @@ func namespaceOwnedForGC(ann map[string]string, hubID string) bool {
 	return ownedByThisHub(ann, hubID) && ann[AnnotationSourceNamespaceUID] != ""
 }
 
-// garbageCollect deletes spoke Namespaces/LocalQueues/MultiKueue RoleBindings
-// that carry this hub's ownership markers when the corresponding hub object is
-// gone. Child GC (LocalQueue, RoleBinding) runs only inside Namespaces that
-// still look hub-owned: clearing NS markers to preserve a Namespace also
-// leaves managed children alone. Marker checks reduce accidents; they are not
-// a substitute for locking down annotation edit rights on the spoke (see
-// annotation constants).
+// garbageCollect deletes spoke Namespaces/LocalQueues/MultiKueue RoleBindings/
+// registry Secrets/pipeline identities that carry this hub's ownership markers
+// when the corresponding hub object is gone. Child GC runs only inside
+// Namespaces that still look hub-owned: clearing NS markers to preserve a
+// Namespace also leaves managed children alone. Marker checks reduce accidents;
+// they are not a substitute for locking down annotation edit rights on the spoke
+// (see annotation constants).
 func (s *Syncer) garbageCollect(
 	ctx context.Context,
 	log logr.Logger,
@@ -695,12 +753,15 @@ func (s *Syncer) garbageCollect(
 	expectedLQ map[string]types.UID,
 	expectedSA map[string]types.UID,
 	expectedRB map[string]types.UID,
+	expectedSecret map[string]types.UID,
+	failedNamespaces map[string]bool,
 ) error {
 	var allNS corev1.NamespaceList
 	if err := spoke.Client.List(ctx, &allNS); err != nil {
 		return fmt.Errorf("list namespaces on spoke %s: %w", spoke.Name, err)
 	}
 
+	var gcErr error
 	for i := range allNS.Items {
 		ns := &allNS.Items[i]
 		if !ownedByThisHub(ns.Annotations, hubID) {
@@ -709,10 +770,10 @@ func (s *Syncer) garbageCollect(
 		if wantUID, ok := expectedNS[ns.Name]; ok {
 			// Name is selected on the hub, but a recreate can leave the spoke
 			// Namespace pointing at a previous hub UID. Mutate already skips
-			// that NS; do not GC its LocalQueues either (would strip queues
-			// from a Namespace we refuse to manage).
+			// that NS; do not GC its LocalQueues/Secrets either (would strip
+			// objects from a Namespace we refuse to manage).
 			if ns.Annotations[AnnotationSourceNamespaceUID] != string(wantUID) {
-				log.Info("skipping LocalQueue GC in spoke namespace with UID mismatch",
+				log.Info("skipping LocalQueue/Secret GC in spoke namespace with UID mismatch",
 					"spoke", spoke.Name, "namespace", ns.Name,
 					"want", wantUID, "have", ns.Annotations[AnnotationSourceNamespaceUID])
 				continue
@@ -721,11 +782,18 @@ func (s *Syncer) garbageCollect(
 			// The MultiKueue RoleBinding is reconciled on the ensure path; the
 			// hub Namespace still exists so its orphan GC is a no-op here.
 			if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
-				return err
+				return errors.Join(gcErr, err)
 			}
 			if err := s.gcIdentitiesInNamespace(
 				ctx, log, spoke, hubID, ns.Name, expectedSA, expectedRB, true); err != nil {
-				return err
+				return errors.Join(gcErr, err)
+			}
+			// A renamed credential may still be needed if its replacement failed to sync.
+			if failedNamespaces[ns.Name] {
+				continue
+			}
+			if err := s.gcRegistrySecretsInNamespace(ctx, log, spoke, hubID, ns.Name, expectedSecret); err != nil {
+				return errors.Join(gcErr, err)
 			}
 			continue
 		}
@@ -734,23 +802,43 @@ func (s *Syncer) garbageCollect(
 		// direct hub Get (no selector): removing the tenant label must not
 		// leave spoke objects orphaned after the hub object is deleted. The
 		// MultiKueue RoleBinding follows the same hub-Namespace presence rule.
-		// Then
-		// delete the spoke NS only if the hub NS is gone.
+		// For registry Secrets, rebuild a keep set by resolving hub
+		// ImageRepository references in this namespace so removing the tenant
+		// label does not strip credentials while their hub sources remain
+		// (unlike expectedSecret, which only covers currently selected
+		// tenants). Then delete the spoke NS only if the hub NS is gone.
 		if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
-			return err
+			return errors.Join(gcErr, err)
 		}
 		if err := s.gcIdentitiesInNamespace(
 			ctx, log, spoke, hubID, ns.Name, expectedSA, expectedRB, false); err != nil {
-			return err
+			return errors.Join(gcErr, err)
 		}
 		if err := s.gcMultiKueueRoleBindingsInNamespace(ctx, log, spoke, hubID, ns.Name); err != nil {
-			return err
+			return errors.Join(gcErr, err)
+		}
+		secretKeep := map[string]types.UID{}
+		hubSecrets, err := s.resolveHubRegistrySecretsForGC(ctx, log, ns.Name)
+		if err != nil {
+			log.Error(err, "skipping registry Secret GC in deselected namespace",
+				"spoke", spoke.Name, "namespace", ns.Name)
+			gcErr = errors.Join(gcErr, fmt.Errorf(
+				"resolve registry Secrets in deselected namespace %s: %w", ns.Name, err))
+		} else {
+			for i := range hubSecrets {
+				sec := &hubSecrets[i]
+				secretKeep[ns.Name+"/"+sec.Name] = sec.UID
+			}
+			if err := s.gcRegistrySecretsInNamespace(
+				ctx, log, spoke, hubID, ns.Name, secretKeep); err != nil {
+				return errors.Join(gcErr, err)
+			}
 		}
 		if err := s.deleteSpokeNamespaceIfOrphan(ctx, log, spoke, hubID, ns); err != nil {
-			return err
+			return errors.Join(gcErr, err)
 		}
 	}
-	return nil
+	return gcErr
 }
 
 func (s *Syncer) gcLocalQueuesInNamespace(

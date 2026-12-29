@@ -349,6 +349,103 @@ func TestSyncUpdatesServiceAccountImagePullSecrets(t *testing.T) {
 	g.Expect(spokeSA.Secrets).To(gomega.BeEmpty())
 }
 
+func TestSyncCopiesRegistrySecretRefsOntoSpokeServiceAccount(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	push := registryDockerSecret("comp-img-push", "sec-a", map[string][]byte{
+		corev1.DockerConfigJsonKey: []byte(`{"auths":{"quay.io":{"auth":"one"}}}`),
+	})
+	nsPull := registryDockerSecret(ComponentsNamespacePullSecretName, "sec-pull", map[string][]byte{
+		corev1.DockerConfigJsonKey: []byte(`{"auths":{"quay.io":{"auth":"pull"}}}`),
+	})
+	sa := hubServiceAccount("build-pipeline-comp", "sa-comp")
+	sa.Secrets = []corev1.ObjectReference{
+		{Name: push.Name, Namespace: ns, UID: push.UID},
+		{Name: "hub-token"},
+		{Name: nsPull.Name},
+	}
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubImageRepository(push.Name),
+		push, nsPull, sa,
+		runnerBinding("konflux-pipelines-runner-bindings", "rb-build",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject(sa.Name)),
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub:    hub,
+		Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	g.Expect(spoke.Get(ctx, nn(push.Name), &corev1.Secret{})).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn(nsPull.Name), &corev1.Secret{})).To(gomega.Succeed())
+
+	var spokeSA corev1.ServiceAccount
+	g.Expect(spoke.Get(ctx, nn(sa.Name), &spokeSA)).To(gomega.Succeed())
+	g.Expect(spokeSA.Secrets).To(gomega.ConsistOf(
+		corev1.ObjectReference{Name: push.Name},
+		corev1.ObjectReference{Name: nsPull.Name},
+	))
+}
+
+func TestSyncUpdatesServiceAccountRegistrySecretsAndPreservesSpokeToken(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	push := registryDockerSecret("comp-img-push", "sec-a", map[string][]byte{
+		corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+	})
+	sa := hubServiceAccount("build-pipeline-comp", "sa-comp")
+	sa.Secrets = []corev1.ObjectReference{{Name: push.Name}}
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubImageRepository(push.Name),
+		push, sa,
+		runnerBinding("konflux-pipelines-runner-bindings", "rb-build",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject(sa.Name)),
+	)
+	spoke := newSpokeClient(t)
+	s := &Syncer{
+		Hub:    hub,
+		Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	var spokeSA corev1.ServiceAccount
+	g.Expect(spoke.Get(ctx, nn(sa.Name), &spokeSA)).To(gomega.Succeed())
+	spokeSA.Secrets = append(spokeSA.Secrets, corev1.ObjectReference{Name: "spoke-token"})
+	g.Expect(spoke.Update(ctx, &spokeSA)).To(gomega.Succeed())
+
+	nsPull := registryDockerSecret(ComponentsNamespacePullSecretName, "sec-pull", map[string][]byte{
+		corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+	})
+	g.Expect(hub.Create(ctx, nsPull)).To(gomega.Succeed())
+	got := &corev1.ServiceAccount{}
+	g.Expect(hub.Get(ctx, nn(sa.Name), got)).To(gomega.Succeed())
+	got.Secrets = []corev1.ObjectReference{
+		{Name: push.Name},
+		{Name: nsPull.Name},
+		{Name: "hub-token"},
+	}
+	g.Expect(hub.Update(ctx, got)).To(gomega.Succeed())
+	g.Expect(s.Sync(ctx)).To(gomega.Succeed())
+
+	g.Expect(spoke.Get(ctx, nn(sa.Name), &spokeSA)).To(gomega.Succeed())
+	g.Expect(spokeSA.Secrets).To(gomega.ConsistOf(
+		corev1.ObjectReference{Name: push.Name},
+		corev1.ObjectReference{Name: nsPull.Name},
+		corev1.ObjectReference{Name: "spoke-token"},
+	))
+}
+
 func TestSyncLeavesUnmanagedServiceAccountAlone(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := context.Background()
@@ -589,6 +686,55 @@ func TestSyncRoleRuleMismatchSkipsJobsBindingAndLocalQueue(t *testing.T) {
 	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "jobs binding copied despite rule mismatch: %v", err)
 	err = spoke.Get(ctx, types.NamespacedName{Name: "pipelines-queue", Namespace: ns}, &LocalQueue{})
 	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "LocalQueue exposed after identity failure: %v", err)
+}
+
+func TestSyncReconcilesIdentitiesWhenRegistrySecretCopyFails(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	ns := identityTestNS
+	push := registryDockerSecret("comp-img-push", "sec-a", map[string][]byte{
+		corev1.DockerConfigJsonKey: []byte(`{"auths":{}}`),
+	})
+	hub := newClient(t,
+		kubeSystem("hub-1"),
+		tenantNS(ns, "ns-uid"),
+		hubLQ(ns, "pipelines-queue", "lq-1", DefaultSpokeClusterQueue, ""),
+		hubImageRepository("comp-img-push"),
+		push,
+		hubServiceAccount("build-pipeline-comp", "sa-comp"),
+		runnerBinding("konflux-pipelines-runner-bindings", "rb-build",
+			clusterRoleRef(BuildRunnerClusterRoleName),
+			saSubject("build-pipeline-comp")),
+	)
+	spoke := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(runnerClusterRoles()...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Secret); ok {
+					return fmt.Errorf("create secret refused")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		}).Build()
+	s := &Syncer{
+		Hub: hub, Spokes: []Spoke{{Name: "s1", Client: spoke}},
+		Config: Config{HubID: "hub-1", Logger: logr.Discard()},
+	}
+	err := s.Sync(ctx)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("create secret refused")))
+
+	g.Expect(spoke.Get(ctx, nn("build-pipeline-comp"), &corev1.ServiceAccount{})).To(gomega.Succeed())
+	g.Expect(spoke.Get(ctx, nn("konflux-pipelines-runner-bindings"), &rbacv1.RoleBinding{})).To(gomega.Succeed())
+
+	err = spoke.Get(ctx, nn("comp-img-push"), &corev1.Secret{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(), "registry Secret must not be copied: %v", err)
+
+	err = spoke.Get(ctx, nn(MultiKueueWorkloadRoleBindingName), &rbacv1.RoleBinding{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(),
+		"MultiKueue RoleBinding must be deferred when registry copy fails: %v", err)
+
+	err = spoke.Get(ctx, types.NamespacedName{Name: "pipelines-queue", Namespace: ns}, &LocalQueue{})
+	g.Expect(apierrors.IsNotFound(err)).To(gomega.BeTrue(),
+		"LocalQueue must be deferred when registry copy fails: %v", err)
 }
 
 func TestSyncContinuesAfterOneServiceAccountCreateFails(t *testing.T) {
@@ -891,7 +1037,7 @@ func TestSyncServiceAccountCreateToleratesAlreadyExistsRace(t *testing.T) {
 		Config: Config{HubID: hubID, Logger: logr.Discard()},
 	}
 	spokeTarget := s.Spokes[0]
-	g.Expect(s.ensureSpokeServiceAccount(ctx, logr.Discard(), spokeTarget, hubID, ns, desired)).
+	g.Expect(s.ensureSpokeServiceAccount(ctx, logr.Discard(), spokeTarget, hubID, ns, desired, nil)).
 		To(gomega.Succeed())
 	g.Expect(getCalls).To(gomega.Equal(2))
 }
