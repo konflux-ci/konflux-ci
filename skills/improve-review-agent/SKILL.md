@@ -76,16 +76,23 @@ was edited, use GraphQL `userContentEdits` on the comment to recover revision
 timestamps, historical bodies, and hidden head markers. Do not treat the
 current sticky body as the original review.
 
-Do not compare reviews until both are assigned to revisions. Prefer, in order:
+Do not compare reviews until both are assigned to revisions. A revision is the
+historical base and head pair, not the head SHA alone. Record both values for
+each review before comparison. Prefer, in order:
 
 1. `review.commit_id` or an inline comment's `original_commit_id`;
 2. the Fullsend hidden `Head SHA` marker;
 3. an unambiguous PR timeline showing the head when the comment was posted.
 
-Timestamps alone are insufficient when history was rewritten or the sticky
-comment was updated. If the maintainer and Fullsend reviews cannot be matched
-to the same effective implementation, describe the ambiguity and stop before
-editing.
+Recover the historical base from an unambiguous PR timeline or commit evidence.
+Do not substitute the PR's current base for a review made against an earlier
+base. If either review's base cannot be recovered, describe the ambiguity and
+stop before comparison.
+
+Timestamps alone are insufficient when history was rewritten, the base was
+retargeted, or the sticky comment was updated. Compare reviews only when their
+recorded base and head pairs match. If they cannot be matched, describe the
+ambiguity and stop before editing.
 
 Do not read later fixes as if they were present at the reviewed SHA. Inspect
 historical files with existing git objects (`git show <sha>:<path>` and
@@ -233,10 +240,11 @@ suite.
 Forward-testing is required before accepting the change. Use fresh subagents;
 do not ask the editing agent to grade its own output.
 
-For every baseline, reproduction, corrected-head, and transfer run, have the
-test harness prepare a clean, isolated, read-only checkout at the assigned
-head SHA before starting the reviewer. Supply the skill under test separately.
-Give the reviewer and its subagents these instructions for historical runs:
+For every baseline, reproduction, corrected-head, boundary, and transfer run,
+have the test harness prepare a clean, isolated, read-only checkout at the
+assigned head SHA before starting the reviewer. Supply the skill under test
+separately. Give the reviewer and its subagents these instructions for
+historical runs:
 
 - Treat the supplied revision metadata and diff for the assigned base and
   head as authoritative in place of the live GitHub metadata and diff in
@@ -285,9 +293,11 @@ Prefer to run the candidate skill blindly on a different historical PR that
 exercises the same reasoning method without sharing the originating identifiers
 or patch structure and has an independently verified finding authored by an
 allowlisted reviewer. Before the blind run, record the transferable invariant,
-the code evidence that establishes it in the second instance, and the analogous
-effect; keep that record from the reviewing subagent. Give the reviewer no
-prior comments or expected result.
+the historical base and head pair for the transfer finding, the code evidence
+that establishes it in the second instance, and the analogous effect. Verify
+the transfer finding against that recorded base and head pair using the same
+revision-verification rules as the original comparison; keep that record from
+the reviewing subagent. Give the reviewer no prior comments or expected result.
 
 The transfer passes only when the candidate independently reports the
 predeclared mechanism and effect, or produces the predeclared evidence and

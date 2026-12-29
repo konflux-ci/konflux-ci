@@ -47,6 +47,7 @@ unless the human comment explicitly says to file issues:
 - Put findings only in `summary`
 
 When a `/fs-retro` comment explicitly says to file issues, add proposal
-objects only for what that comment asks to file.
+objects only for what that comment asks to file, plus any qualifying
+review-agent learning proposal described above.
 
 An empty `proposals` array is a valid retro result.
