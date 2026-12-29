@@ -691,12 +691,22 @@ func buildProxyOverlay(spec *konfluxv1alpha1.ProxyDeploymentSpec, runtimeConfig 
 }
 
 // proxyBackendHostnamePattern matches a DNS name with an optional trailing
-// dot and an optional numeric port. Empty is valid so Tekton Results can
-// clear an override and use DNS discovery. Keep this aligned with the
-// kubebuilder Pattern on the proxy hostname fields and with
-// proxy_hostname_pattern in generate-proxy-config.sh.
+// dot and an optional numeric port (for templates that do not append a port,
+// such as Kite and Watson). Empty is valid. Keep aligned with the kubebuilder
+// Pattern on the proxy hostname fields and proxy_hostname_pattern in
+// generate-proxy-config.sh.
 var proxyBackendHostnamePattern = regexp.MustCompile(
 	`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`,
+)
+
+// proxyBackendHostOnlyPattern matches a DNS name with an optional trailing dot
+// and no port (for templates that append a fixed port, such as Tekton Results
+// and KubeArchive). Empty is valid so Tekton Results can clear an override and
+// use DNS discovery. Keep aligned with the kubebuilder validation on
+// TektonResultsSpec/KubeArchiveEndpointSpec and proxy_host_only_pattern in
+// generate-proxy-config.sh.
+var proxyBackendHostOnlyPattern = regexp.MustCompile(
+	`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?$`,
 )
 
 func validateProxyHostname(hostname string) error {
@@ -704,6 +714,13 @@ func validateProxyHostname(hostname string) error {
 		return nil
 	}
 	return fmt.Errorf("invalid proxy hostname: must be a DNS name with an optional numeric port")
+}
+
+func validateProxyHostOnly(hostname string) error {
+	if proxyBackendHostOnlyPattern.MatchString(hostname) {
+		return nil
+	}
+	return fmt.Errorf("invalid proxy hostname: must be a DNS name without a port")
 }
 
 // appendEndpointOverlays adds init container env vars and pod volumes for each
@@ -728,7 +745,7 @@ func appendEndpointOverlays(
 	}
 
 	if endpoints.KubeArchive != nil && endpoints.KubeArchive.Enabled {
-		if err := validateProxyHostname(endpoints.KubeArchive.Hostname); err != nil {
+		if err := validateProxyHostOnly(endpoints.KubeArchive.Hostname); err != nil {
 			return nil, nil, err
 		}
 		initOpts = append(initOpts,
@@ -764,7 +781,7 @@ func appendTektonResultsOverlays(
 	if tektonResults == nil {
 		return initOpts, nil
 	}
-	if err := validateProxyHostname(tektonResults.Hostname); err != nil {
+	if err := validateProxyHostOnly(tektonResults.Hostname); err != nil {
 		return nil, err
 	}
 	// WithEnvOverride (not WithOptionalEnvOverride) so an empty hostname clears the

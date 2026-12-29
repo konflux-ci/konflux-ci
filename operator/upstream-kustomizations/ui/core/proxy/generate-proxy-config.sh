@@ -10,11 +10,17 @@ KUBEARCHIVE_CA_PATH=${KUBEARCHIVE_CA_PATH:-}
 TEKTON_RESULTS_CA_PATH=${TEKTON_RESULTS_CA_PATH:-}
 KITE_CA_PATH=${KITE_CA_PATH:-}
 
-# A DNS name with an optional trailing dot and an optional numeric port.
-# Empty is valid: Tekton Results uses it to clear an override. Keep this
-# aligned with the kubebuilder Pattern on the proxy hostname fields and with
-# proxyBackendHostnamePattern in the UI reconciler.
+# A DNS name with an optional trailing dot and an optional numeric port (for
+# routes whose templates do not append a port, such as Kite and Watson).
+# Keep aligned with proxyBackendHostnamePattern in the UI reconciler and the
+# kubebuilder Pattern on the proxy hostname fields.
 proxy_hostname_pattern='^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$'
+# A DNS name with an optional trailing dot and no port (for routes whose
+# templates append a fixed port, such as Tekton Results and KubeArchive).
+# Empty is valid: Tekton Results uses it to clear an override. Keep aligned
+# with proxyBackendHostOnlyPattern in the UI reconciler and the kubebuilder
+# validation on TektonResultsSpec/KubeArchiveEndpointSpec.
+proxy_host_only_pattern='^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?$'
 
 for cmd in sed getent printf; do
   command -v "${cmd}" >/dev/null 2>&1 || { echo "required command not found: ${cmd}"; exit 1; }
@@ -27,7 +33,8 @@ log() { echo "$(date -Iseconds) generate-proxy-config: $*"; }
 require_proxy_hostname() {
   local name=$1
   local value=$2
-  if [[ ! ${value} =~ ${proxy_hostname_pattern} ]]; then
+  local pattern=${3:-${proxy_hostname_pattern}}
+  if [[ ! ${value} =~ ${pattern} ]]; then
     log "invalid ${name}"
     exit 1
   fi
@@ -71,7 +78,7 @@ resolve_tekton_results() {
 # Process tekton-results template
 if [ -f "${TEMPLATES_DIR}/tekton-results.caddy" ]; then
   if hostname=$(resolve_tekton_results); then
-    require_proxy_hostname TEKTON_RESULTS_HOSTNAME "${hostname}"
+    require_proxy_hostname TEKTON_RESULTS_HOSTNAME "${hostname}" "${proxy_host_only_pattern}"
     log "tekton-results resolved to ${hostname}"
     render_template __TEKTON_RESULTS_HOSTNAME__ "${hostname}" \
       "${TEMPLATES_DIR}/tekton-results.caddy" "${SNIPPETS_DIR}/tekton-results.caddy"
@@ -140,7 +147,7 @@ fi
 # Process kubearchive template
 if [ "${KUBEARCHIVE_ENABLED:-}" = "true" ] && [ -f "${TEMPLATES_DIR}/kubearchive.caddy" ]; then
   kubearchive_hostname="${KUBEARCHIVE_HOSTNAME:-kubearchive-api-server.product-kubearchive.svc.cluster.local}"
-  require_proxy_hostname KUBEARCHIVE_HOSTNAME "${kubearchive_hostname}"
+  require_proxy_hostname KUBEARCHIVE_HOSTNAME "${kubearchive_hostname}" "${proxy_host_only_pattern}"
   render_template __KUBEARCHIVE_HOSTNAME__ "${kubearchive_hostname}" \
     "${TEMPLATES_DIR}/kubearchive.caddy" "${SNIPPETS_DIR}/kubearchive.caddy"
 

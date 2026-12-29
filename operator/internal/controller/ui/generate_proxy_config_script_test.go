@@ -391,6 +391,9 @@ var _ = Describe("generate-proxy-config.sh", func() {
 		Entry("Tekton Results with a newline", map[string]string{
 			"TEKTON_RESULTS_HOSTNAME": "results.example\nbad",
 		}, "TEKTON_RESULTS_HOSTNAME", "results.example\nbad", []string{"tekton-results.caddy"}),
+		Entry("Tekton Results with a port", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "results.example.com:8443",
+		}, "TEKTON_RESULTS_HOSTNAME", "results.example.com:8443", []string{"tekton-results.caddy"}),
 		Entry("Kite", map[string]string{
 			"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
 			"KITE_ENABLED":            "true",
@@ -401,6 +404,11 @@ var _ = Describe("generate-proxy-config.sh", func() {
 			"KUBEARCHIVE_ENABLED":     "true",
 			"KUBEARCHIVE_HOSTNAME":    "archive.example/extra",
 		}, "KUBEARCHIVE_HOSTNAME", "archive.example/extra", []string{"kubearchive.caddy"}),
+		Entry("KubeArchive with a port", map[string]string{
+			"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
+			"KUBEARCHIVE_ENABLED":     "true",
+			"KUBEARCHIVE_HOSTNAME":    "archive.example.com:9443",
+		}, "KUBEARCHIVE_HOSTNAME", "archive.example.com:9443", []string{"kubearchive.caddy"}),
 		Entry("Watson", map[string]string{
 			"TEKTON_RESULTS_HOSTNAME": "tekton-results.example.svc",
 			"WATSON_ENABLED":          "true",

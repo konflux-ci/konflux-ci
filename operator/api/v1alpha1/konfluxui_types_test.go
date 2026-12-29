@@ -160,6 +160,7 @@ var (
 	ingressFQDNPattern          = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?(:[0-9]{1,5})?$`)
 	ingressHostnamePattern      = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 	proxyBackendHostnamePattern = regexp.MustCompile(`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`)
+	proxyBackendHostOnlyPattern = regexp.MustCompile(`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?$`)
 )
 
 func TestIngressSpecValidationPatterns(t *testing.T) {
@@ -206,13 +207,36 @@ func TestIngressSpecValidationPatterns(t *testing.T) {
 			"",
 			"results.example.com",
 			"results.example.svc.cluster.local.",
-			"results.example.svc.cluster.local.:8080",
 			"kite.custom-namespace.svc.cluster.local",
-			"kubearchive.custom-namespace.svc.cluster.local:8081",
+			"kite.custom-namespace.svc.cluster.local:8443",
 			"api.us-east.assistant.watson.cloud.ibm.com",
 			"localhost",
 		} {
 			g.Expect(proxyBackendHostnamePattern.MatchString(value)).To(gomega.BeTrue(), "hostname %q", value)
+		}
+	})
+
+	t.Run("host-only proxy backend hostname accepts a DNS name, trailing dot, and empty, and rejects ports", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		for _, value := range []string{
+			"",
+			"results.example.com",
+			"results.example.svc.cluster.local.",
+			"archive.custom-namespace.svc.cluster.local",
+			"localhost",
+		} {
+			g.Expect(proxyBackendHostOnlyPattern.MatchString(value)).To(gomega.BeTrue(), "host-only %q", value)
+		}
+		for _, value := range []string{
+			"results.example.svc.cluster.local.:8080",
+			"kubearchive.custom-namespace.svc.cluster.local:8081",
+			"example.com:",
+			"results.example/extra",
+			"results.example com",
+			"-leading.example.com",
+			"results.example.com..",
+		} {
+			g.Expect(proxyBackendHostOnlyPattern.MatchString(value)).To(gomega.BeFalse(), "host-only %q", value)
 		}
 	})
 

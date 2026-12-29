@@ -137,7 +137,7 @@ type TektonResultsSpec struct {
 	// When tektonResults is present with an empty hostname, the override is
 	// cleared so DNS discovery is used again.
 	// +optional
-	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?(:[0-9]{1,5})?$`
+	// +kubebuilder:validation:Pattern=`^$|^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?\.?$`
 	Hostname string `json:"hostname,omitempty"`
 	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
 	// The operator synchronizes changes and rolls out the proxy when the CA changes.
@@ -197,6 +197,7 @@ type KiteEndpointSpec struct {
 }
 
 // KubeArchiveEndpointSpec configures the KubeArchive proxy endpoint and its CA trust.
+// +kubebuilder:validation:XValidation:rule="!has(self.hostname) || !self.hostname.contains(':')",message="hostname must not include a port because :8081 is appended by the proxy template"
 type KubeArchiveEndpointSpec struct {
 	EndpointSpec `json:",inline"`
 	// CABundleSecretRef identifies public CA certificates to copy into the UI namespace.
