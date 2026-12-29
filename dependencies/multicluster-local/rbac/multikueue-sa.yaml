@@ -1,8 +1,10 @@
 ---
 # MultiKueue worker identity on each spoke (local Kind bootstrap).
 # Least privilege (CWE-250): cluster-wide binding is discovery/cluster-scoped
-# reads only; Job/PipelineRun/Workload writes are RoleBound to multikueue-smoke
-# (the dispatch namespace created by queues/namespace.yaml before this apply).
+# reads only; Job/PipelineRun/Workload/Secret writes are RoleBound to dispatch
+# namespaces. Bootstrap binds multikueue-smoke (queues/namespace.yaml before
+# this apply). Tenant-sync RoleBinds the same ClusterRole in each onboarded
+# spoke tenant namespace (#10720).
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -11,8 +13,8 @@ metadata:
 ---
 # Cluster-scoped discovery reads only (CWE-250). MultiKueue opens a cluster-wide
 # watch per enabled adapter (Workload, batch/Job, Tekton PipelineRun) before
-# marking MultiKueueCluster Active; create/update/delete stay RoleBound to
-# multikueue-smoke via multikueue-sa-workload below.
+# marking MultiKueueCluster Active; create/update/delete stay RoleBound via
+# multikueue-sa-workload below (smoke + synced tenants).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -44,9 +46,17 @@ subjects:
     name: multikueue-sa
     namespace: kueue-system
 ---
-# Namespaced workload permissions. Bound only in multikueue-smoke via RoleBinding.
+# Namespaced workload permissions. Bootstrap RoleBinding in multikueue-smoke;
+# tenant-sync adds the same RoleBinding in each managed spoke tenant (#10720).
 # batch/job: hub Kueue integrations.frameworks includes batch/job; MultiKueue
 # may touch Jobs when adapting / probing the worker client.
+# secrets: MultiKueue worker kubeconfig is also used by syncer-service to copy
+# PaC git-auth Secrets into the executing tenant namespace (PR2 / AC2). Syncer
+# only Get/Create/Update; ownerRef GC deletes when the spoke PipelineRun goes
+# away (no list/watch/patch/delete for this SA). Grants are RoleBound (tenant
+# namespace scoped) but not resourceNames-pinned: PaC git-auth Secret names are
+# dynamic, so a stolen worker kubeconfig can get/create/update any Secret in
+# every RoleBound tenant. Dedicated syncer SA is a follow-up, not this Role.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -70,6 +80,9 @@ rules:
   - apiGroups: ["tekton.dev"]
     resources: ["pipelineruns/status"]
     verbs: ["get", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

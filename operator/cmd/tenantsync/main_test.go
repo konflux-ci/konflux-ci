@@ -25,6 +25,7 @@ import (
 
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
@@ -34,6 +35,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	gomega.NewWithT(t).Expect(corev1.AddToScheme(scheme)).To(gomega.Succeed())
+	gomega.NewWithT(t).Expect(rbacv1.AddToScheme(scheme)).To(gomega.Succeed())
 	gomega.NewWithT(t).Expect(tenantsync.AddToScheme(scheme)).To(gomega.Succeed())
 	return scheme
 }

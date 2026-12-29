@@ -19,13 +19,14 @@ package tenantsync
 // Annotation keys and defaults for MultiKueue tenant sync (#10709).
 //
 // Ownership markers vs authorization: these annotations record which hub
-// created a spoke Namespace/LocalQueue. Sync uses them to decide mutate/GC,
-// but they are ordinary editable metadata — not proof against a hostile
-// spoke principal. Anyone who can patch annotations on a spoke object can
-// forge managed-by/source-hub (and a nonempty source UID) and, once the hub
-// object is absent, bait orphan GC into deleting that object. Spoke RBAC
-// must not grant tenants annotation edit on managed Namespaces/LocalQueues;
-// the sync ServiceAccount should be the writer (see Kind tenant-sync-sa).
+// created a spoke Namespace/LocalQueue/MultiKueue RoleBinding. Sync uses them
+// to decide mutate/GC, but they are ordinary editable metadata — not proof
+// against a hostile spoke principal. Anyone who can patch annotations on a
+// spoke object can forge managed-by/source-hub (and a nonempty source UID)
+// and, once the hub object is absent, bait orphan GC into deleting that
+// object. Spoke RBAC must not grant tenants annotation edit on managed
+// Namespaces/LocalQueues/RoleBindings; the sync ServiceAccount should be the
+// writer (see Kind tenant-sync-sa).
 
 const (
 	// AnnotationManagedBy marks spoke objects created by this sync.
@@ -51,4 +52,16 @@ const (
 
 	// KubeSystemNamespace is used to derive the default hub identity.
 	KubeSystemNamespace = "kube-system"
+
+	// MultiKueueWorkloadRoleBindingName is the fixed RoleBinding name that grants
+	// multikueue-sa-workload in a spoke tenant namespace (matches Kind bootstrap
+	// in dependencies/multicluster-local/rbac/multikueue-sa.yaml).
+	MultiKueueWorkloadRoleBindingName = "multikueue-sa-workload"
+	// MultiKueueWorkloadClusterRoleName is the ClusterRole RoleBound for dispatch
+	// and Git Secret sync via the MultiKueue worker kubeconfig (#10720).
+	MultiKueueWorkloadClusterRoleName = "multikueue-sa-workload"
+	// MultiKueueServiceAccountName is the MultiKueue worker ServiceAccount.
+	MultiKueueServiceAccountName = "multikueue-sa"
+	// MultiKueueServiceAccountNamespace hosts the MultiKueue worker ServiceAccount.
+	MultiKueueServiceAccountNamespace = "kueue-system"
 )

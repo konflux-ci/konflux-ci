@@ -13,12 +13,17 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 )
@@ -124,7 +129,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		GinkgoWriter.Printf("  tenant-sync CronJob image=%s (matches operator)\n", cjImage)
 	})
 
-	It("syncs a labeled tenant Namespace and LocalQueue to every spoke", func() {
+	It("syncs a labeled tenant Namespace, LocalQueue, and MultiKueue RoleBinding to every spoke", func() {
 		ctx := context.Background()
 		tenantNS := uniqueTenantSyncNS()
 		createHubTenantNamespace(ctx, tenantNS)
@@ -132,12 +137,199 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 
 		// Wait for the scheduled CronJob (* * * * *) rather than creating a
 		// manual Job (Forbid does not cover those and can race the schedule).
-		waitManagedNamespaceAndLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceLocalQueueAndRoleBinding(ctx, tenantNS, tenantSyncTestLocalQueue)
 
 		for _, s := range spokes {
-			GinkgoWriter.Printf("  spoke %s has managed NS/%s + LocalQueue/%s\n",
-				s.name, tenantNS, tenantSyncTestLocalQueue)
+			GinkgoWriter.Printf("  spoke %s has managed NS/%s + LocalQueue/%s + RoleBinding/%s\n",
+				s.name, tenantNS, tenantSyncTestLocalQueue, tenantsync.MultiKueueWorkloadRoleBindingName)
 		}
+	})
+
+	// #10720 AC1/AC3: onboarded tenant outside multikueue-smoke can dispatch via
+	// the worker SA; Secret/Workload writes are denied outside RoleBound namespaces.
+	It("RoleBinds MultiKueue worker SA in synced tenants and scopes Secret writes", func() {
+		ctx := context.Background()
+		tenantNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, tenantNS)
+		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceLocalQueueAndRoleBinding(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		By("asserting multikueue-sa can create Secrets in the synced tenant and not in a foreign namespace")
+		foreignNS := uniqueTenantSyncNS()
+		for _, s := range spokes {
+			Expect(s.client.Create(ctx, &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: foreignNS},
+			})).To(Succeed(), "spoke %s foreign NS", s.name)
+			DeferCleanup(func() {
+				_ = crclient.IgnoreNotFound(s.client.Delete(context.Background(), &corev1.Namespace{
+					ObjectMeta: metav1.ObjectMeta{Name: foreignNS},
+				}))
+			})
+
+			for _, verb := range []string{"get", "create", "update"} {
+				allowed, err := spokeSACan(ctx, s, verb, "", "secrets", tenantNS)
+				Expect(err).NotTo(HaveOccurred(), "spoke %s auth %s secrets tenant", s.name, verb)
+				Expect(allowed).To(BeTrue(),
+					"spoke %s multikueue-sa must %s secrets in synced tenant %s", s.name, verb, tenantNS)
+			}
+			for _, verb := range []string{"list", "patch", "delete"} {
+				denied, err := spokeSACan(ctx, s, verb, "", "secrets", tenantNS)
+				Expect(err).NotTo(HaveOccurred(), "spoke %s auth %s secrets tenant deny", s.name, verb)
+				Expect(denied).To(BeFalse(),
+					"spoke %s multikueue-sa must not %s secrets in synced tenant %s", s.name, verb, tenantNS)
+			}
+
+			denied, err := spokeSACan(ctx, s, "create", "", "secrets", foreignNS)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s auth for foreign", s.name)
+			Expect(denied).To(BeFalse(),
+				"spoke %s multikueue-sa must not create secrets in %s", s.name, foreignNS)
+
+			wlAllowed, err := spokeSACan(ctx, s, "create", "kueue.x-k8s.io", "workloads", tenantNS)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s workload auth for tenant", s.name)
+			Expect(wlAllowed).To(BeTrue(),
+				"spoke %s multikueue-sa must create workloads in synced tenant %s", s.name, tenantNS)
+
+			wlDenied, err := spokeSACan(ctx, s, "create", "kueue.x-k8s.io", "workloads", foreignNS)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s workload auth for foreign", s.name)
+			Expect(wlDenied).To(BeFalse(),
+				"spoke %s multikueue-sa must not create workloads in %s", s.name, foreignNS)
+		}
+	})
+
+	// #10720 / #10859: tenant-sync-sa RoleBinding + bind grants (not multikueue-sa).
+	It("scopes tenant-sync-sa RoleBinding mutate and denies Secret/Job/PipelineRun writes", func() {
+		ctx := context.Background()
+		tenantNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, tenantNS)
+		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceLocalQueueAndRoleBinding(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		rbName := tenantsync.MultiKueueWorkloadRoleBindingName
+		crName := tenantsync.MultiKueueWorkloadClusterRoleName
+		By("asserting tenant-sync-sa can manage the fixed RoleBinding and bind that ClusterRole")
+		for _, s := range spokes {
+			createOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				"create", "rbac.authorization.k8s.io", "rolebindings", tenantNS, "")
+			Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa create RoleBinding", s.name)
+			Expect(createOK).To(BeTrue(),
+				"spoke %s tenant-sync-sa must create RoleBindings in %s", s.name, tenantNS)
+
+			for _, verb := range []string{"get", "patch", "delete"} {
+				ok, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+					verb, "rbac.authorization.k8s.io", "rolebindings", tenantNS, rbName)
+				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s RoleBinding", s.name, verb)
+				Expect(ok).To(BeTrue(),
+					"spoke %s tenant-sync-sa must %s RoleBinding %s in %s", s.name, verb, rbName, tenantNS)
+
+				otherOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+					verb, "rbac.authorization.k8s.io", "rolebindings", tenantNS, "other-rolebinding")
+				Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa %s other RoleBinding", s.name, verb)
+				Expect(otherOK).To(BeFalse(),
+					"spoke %s tenant-sync-sa must not %s RoleBinding other-rolebinding", s.name, verb)
+			}
+
+			crGetOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				"get", "rbac.authorization.k8s.io", "clusterroles", "", crName)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa get ClusterRole", s.name)
+			Expect(crGetOK).To(BeTrue(),
+				"spoke %s tenant-sync-sa must get ClusterRole %s (RoleBinding deps preflight)", s.name, crName)
+
+			bindOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				"bind", "rbac.authorization.k8s.io", "clusterroles", "", crName)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa bind ClusterRole", s.name)
+			Expect(bindOK).To(BeTrue(),
+				"spoke %s tenant-sync-sa must bind ClusterRole %s", s.name, crName)
+
+			otherBind, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				"bind", "rbac.authorization.k8s.io", "clusterroles", "", "cluster-admin")
+			Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa bind other ClusterRole", s.name)
+			Expect(otherBind).To(BeFalse(),
+				"spoke %s tenant-sync-sa must not bind ClusterRole cluster-admin", s.name)
+
+			saGetOK, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+				"get", "", "serviceaccounts",
+				tenantsync.MultiKueueServiceAccountNamespace,
+				tenantsync.MultiKueueServiceAccountName)
+			Expect(err).NotTo(HaveOccurred(), "spoke %s tenant-sync-sa get worker SA", s.name)
+			Expect(saGetOK).To(BeTrue(),
+				"spoke %s tenant-sync-sa must get ServiceAccount %s/%s (deps preflight)",
+				s.name, tenantsync.MultiKueueServiceAccountNamespace, tenantsync.MultiKueueServiceAccountName)
+
+			By("asserting tenant-sync-sa cannot write Secrets/Jobs/PipelineRuns")
+			for _, check := range []struct {
+				verb, group, resource string
+			}{
+				{"get", "", "secrets"},
+				{"create", "", "secrets"},
+				{"create", "batch", "jobs"},
+				{"create", "tekton.dev", "pipelineruns"},
+			} {
+				denied, err := spokeServiceAccountCan(ctx, s, tenantSyncSpokeSAName,
+					check.verb, check.group, check.resource, tenantNS, "")
+				Expect(err).NotTo(HaveOccurred(),
+					"spoke %s tenant-sync-sa %s %s", s.name, check.verb, check.resource)
+				Expect(denied).To(BeFalse(),
+					"spoke %s tenant-sync-sa must not %s %s in %s",
+					s.name, check.verb, check.resource, tenantNS)
+			}
+		}
+	})
+
+	// #10720 AC1: PipelineRun in a synced tenant (not multikueue-smoke) dispatches to a spoke.
+	It("schedules a PipelineRun from a synced tenant onto a spoke", func() {
+		ctx := context.Background()
+		tenantNS := uniqueTenantSyncNS()
+		createHubTenantNamespace(ctx, tenantNS)
+		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceLocalQueueAndRoleBinding(ctx, tenantNS, tenantSyncTestLocalQueue)
+
+		pr, err := loadSmokePipelineRun()
+		Expect(err).NotTo(HaveOccurred())
+		pr.Namespace = tenantNS
+		Expect(hubClient.Create(ctx, pr)).To(Succeed())
+		prName := pr.Name
+		Expect(prName).NotTo(BeEmpty())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(deletePipelineRunIn(ctx, tenantNS, prName)).To(Succeed())
+		})
+
+		Eventually(func(g Gomega) {
+			got := &pipelinev1.PipelineRun{}
+			g.Expect(hubClient.Get(ctx, types.NamespacedName{
+				Namespace: tenantNS, Name: prName,
+			}, got)).To(Succeed())
+			g.Expect(got.Spec.ManagedBy).NotTo(BeNil())
+			g.Expect(*got.Spec.ManagedBy).To(Equal(multiKueueManagedBy))
+		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			var list kueuev1beta2.WorkloadList
+			g.Expect(hubClient.List(ctx, &list, crclient.InNamespace(tenantNS))).To(Succeed())
+			wl := workloadForPipelineRun(&list, prName)
+			g.Expect(wl).NotTo(BeNil())
+			g.Expect(conditionIsTrue(wl.Status.Conditions, kueuev1beta2.WorkloadAdmitted)).To(BeTrue())
+		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			bySpoke, hub := pipelineRunPodCountsIn(g, tenantNS, prName)
+			spokesWithPods := 0
+			for _, n := range bySpoke {
+				if n > 0 {
+					spokesWithPods++
+				}
+			}
+			g.Expect(spokesWithPods).To(Equal(1), "pod counts=%v", bySpoke)
+			g.Expect(hub).To(BeNumerically("==", 0))
+		}).WithTimeout(7*time.Minute + 30*time.Second).WithPolling(5 * time.Second).Should(Succeed())
+
+		Eventually(func(g Gomega) {
+			got := &pipelinev1.PipelineRun{}
+			g.Expect(hubClient.Get(ctx, types.NamespacedName{
+				Namespace: tenantNS, Name: prName,
+			}, got)).To(Succeed())
+			g.Expect(pipelineRunFailed(got)).NotTo(BeTrue())
+			g.Expect(pipelineRunSucceeded(got)).To(BeTrue())
+		}).WithTimeout(5 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
 	})
 
 	// #10709 ACs 3–4: LQ delete GCs managed spoke copies (unmanaged left alone);
@@ -148,7 +340,7 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		tenantNS := uniqueTenantSyncNS()
 		createHubTenantNamespace(ctx, tenantNS)
 		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
-		waitManagedNamespaceAndLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
+		waitManagedNamespaceLocalQueueAndRoleBinding(ctx, tenantNS, tenantSyncTestLocalQueue)
 
 		By("creating an unmanaged LocalQueue on every spoke in the synced namespace")
 		for _, s := range spokes {
@@ -559,6 +751,11 @@ func createHubLocalQueue(ctx context.Context, namespace, name string) {
 
 func waitManagedNamespaceAndLocalQueue(ctx context.Context, namespace, localQueue string) {
 	GinkgoHelper()
+	waitManagedNamespaceLocalQueueAndRoleBinding(ctx, namespace, localQueue)
+}
+
+func waitManagedNamespaceLocalQueueAndRoleBinding(ctx context.Context, namespace, localQueue string) {
+	GinkgoHelper()
 	Eventually(func(g Gomega) {
 		for _, s := range spokes {
 			gotNS := &corev1.Namespace{}
@@ -574,8 +771,68 @@ func waitManagedNamespaceAndLocalQueue(ctx context.Context, namespace, localQueu
 			g.Expect(gotLQ.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
 				"spoke %s LocalQueue managed-by", s.name)
 			g.Expect(string(gotLQ.Spec.ClusterQueue)).To(Equal(tenantsync.DefaultSpokeClusterQueue))
+
+			gotRB := &rbacv1.RoleBinding{}
+			g.Expect(s.client.Get(ctx, types.NamespacedName{
+				Name: tenantsync.MultiKueueWorkloadRoleBindingName, Namespace: namespace,
+			}, gotRB)).To(Succeed(), "spoke %s missing MultiKueue RoleBinding", s.name)
+			g.Expect(gotRB.Annotations[tenantsync.AnnotationManagedBy]).To(Equal(tenantsync.ManagedByValue),
+				"spoke %s RoleBinding managed-by", s.name)
+			g.Expect(gotRB.RoleRef.Name).To(Equal(tenantsync.MultiKueueWorkloadClusterRoleName))
+			g.Expect(gotRB.Subjects).To(Equal([]rbacv1.Subject{{
+				Kind:      rbacv1.ServiceAccountKind,
+				Name:      tenantsync.MultiKueueServiceAccountName,
+				Namespace: tenantsync.MultiKueueServiceAccountNamespace,
+			}}))
 		}
 	}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
+}
+
+// tenantSyncSpokeSAName is the Kind bootstrap sync identity
+// (dependencies/multicluster-local/rbac/tenant-sync-sa.yaml).
+const tenantSyncSpokeSAName = "tenant-sync-sa"
+
+// spokeSACan runs a SelfSubjectAccessReview as kueue-system/multikueue-sa on a spoke.
+func spokeSACan(ctx context.Context, s spokeTarget, verb, group, resource, namespace string) (bool, error) {
+	return spokeServiceAccountCan(ctx, s, tenantsync.MultiKueueServiceAccountName,
+		verb, group, resource, namespace, "")
+}
+
+// spokeServiceAccountCan runs a SelfSubjectAccessReview as kueue-system/<saName>.
+// name is optional (empty for create / un-named checks; set for resourceNames rules).
+func spokeServiceAccountCan(
+	ctx context.Context, s spokeTarget, saName, verb, group, resource, namespace, name string,
+) (bool, error) {
+	restCfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+		clientcmd.NewDefaultClientConfigLoadingRules(),
+		&clientcmd.ConfigOverrides{CurrentContext: s.context},
+	).ClientConfig()
+	if err != nil {
+		return false, fmt.Errorf("spoke %s rest config: %w", s.name, err)
+	}
+	impCfg := rest.CopyConfig(restCfg)
+	impCfg.Impersonate.UserName = "system:serviceaccount:" +
+		tenantsync.MultiKueueServiceAccountNamespace + ":" + saName
+	impKube, err := kubernetes.NewForConfig(impCfg)
+	if err != nil {
+		return false, fmt.Errorf("spoke %s impersonating %s: %w", s.name, saName, err)
+	}
+	sar := &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Namespace: namespace,
+				Verb:      verb,
+				Group:     group,
+				Resource:  resource,
+				Name:      name,
+			},
+		},
+	}
+	out, err := impKube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
+	if err != nil {
+		return false, fmt.Errorf("spoke %s SelfSubjectAccessReview as %s: %w", s.name, saName, err)
+	}
+	return out.Status.Allowed, nil
 }
 
 func removeHubTenantLabel(ctx context.Context, name string) {
@@ -626,8 +883,12 @@ func sortedKeys(m map[string]int) []string {
 }
 
 func pipelineRunPodCounts(g Gomega, pipelineRunName string) (bySpoke map[string]int, hubPods int) {
+	return pipelineRunPodCountsIn(g, smokeNamespace, pipelineRunName)
+}
+
+func pipelineRunPodCountsIn(g Gomega, namespace, pipelineRunName string) (bySpoke map[string]int, hubPods int) {
 	listOpts := []crclient.ListOption{
-		crclient.InNamespace(smokeNamespace),
+		crclient.InNamespace(namespace),
 		crclient.MatchingLabels{"tekton.dev/pipelineRun": pipelineRunName},
 	}
 	bySpoke = make(map[string]int, len(spokes))

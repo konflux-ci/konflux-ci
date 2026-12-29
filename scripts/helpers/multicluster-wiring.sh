@@ -941,8 +941,9 @@ wire_multikueue() {
 
 # --- MultiKueue tenant sync (optional operator component, Kind bootstrap) ---
 # Independent of SKIP_SECRETS (Quay/image-controller). Uses a dedicated spoke
-# ServiceAccount (Namespace + LocalQueue only) — not Kind admin kubeconfigs —
-# same pattern as create_spoke_multikueue_identity, separate trust boundary.
+# ServiceAccount (Namespace + LocalQueue + MultiKueue RoleBinding only) — not
+# Kind admin kubeconfigs — same pattern as create_spoke_multikueue_identity,
+# separate trust boundary (#10720).
 
 # Fixed names matching the operator (not env-overridable): Secrets must live in
 # tenant-sync, CronJob name is embedded, and the child CR name is CEL-validated.
