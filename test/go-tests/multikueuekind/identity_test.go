@@ -92,17 +92,21 @@ if "runner-job-ok" not in text:
 PY
 `
 
-var _ = Describe("pipeline identities", func() {
-	It("syncs runner identities and a dispatched build and integration PipelineRun use them", func() {
-		ctx := context.Background()
+var _ = Describe("pipeline identities", Ordered, func() {
+	var tenantNS string
+
+	BeforeAll(func(ctx context.Context) {
 		for _, s := range spokes {
 			expectRunnerClusterRoles(s)
 		}
 
-		tenantNS := uniqueTenantSyncNS()
+		tenantNS = uniqueTenantSyncNS()
 		createHubTenantNamespace(ctx, tenantNS)
 		createHubLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
 		createHubPipelineIdentities(ctx, tenantNS)
+	})
+
+	It("copies runner identities to claimed spoke namespaces", func(ctx context.Context) {
 
 		By("waiting for the CronJob to copy pipeline identities")
 		waitManagedNamespaceAndLocalQueue(ctx, tenantNS, tenantSyncTestLocalQueue)
@@ -112,6 +116,9 @@ var _ = Describe("pipeline identities", func() {
 			}
 		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
 
+	})
+
+	It("updates already-synced identities after hub drift", func(ctx context.Context) {
 		By("patching an already-synced ServiceAccount and RoleBinding")
 		driftHubIdentities(ctx, tenantNS)
 		Eventually(func(g Gomega) {
@@ -123,6 +130,9 @@ var _ = Describe("pipeline identities", func() {
 			expectTenantSyncDenied(s, tenantNS)
 		}
 
+	})
+
+	It("removes hub-deleted ServiceAccounts while preserving other managed identities", func(ctx context.Context) {
 		By("deleting a build ServiceAccount on the hub removes only that spoke copy")
 		Expect(hubClient.Delete(ctx, &corev1.ServiceAccount{
 			ObjectMeta: metav1.ObjectMeta{Name: "build-pipeline-gc", Namespace: tenantNS},
@@ -137,6 +147,9 @@ var _ = Describe("pipeline identities", func() {
 			}
 		}).WithTimeout(tenantSyncScheduleWait).WithPolling(5 * time.Second).Should(Succeed())
 
+	})
+
+	It("dispatches build and integration PipelineRuns using the copied identities", func(ctx context.Context) {
 		// Kind binds ClusterRole multikueue-sa-workload only in multikueue-smoke.
 		// This tenant namespace needs the same binding or MultiKueue cannot
 		// create the remote Workload. Tenant-sync does not copy it.
