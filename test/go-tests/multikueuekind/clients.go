@@ -9,6 +9,7 @@ import (
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -31,13 +32,13 @@ const (
 	appstudioServiceRelease  = "release"
 
 	// Mirror operator constants (cannot import operator/internal from this module).
-	tenantSyncChildCRName      = "konflux-multikueue-tenant-sync"
-	tenantSyncNamespace        = "tenant-sync"
-	tenantSyncCronJobName      = "tenant-sync"
-	operatorNamespace          = "konflux-operator"
-	operatorDeploymentName     = "konflux-operator-controller-manager"
-	operatorManagerContainer   = "manager"
-	tenantSyncContainerName    = "tenantsync"
+	tenantSyncChildCRName    = "konflux-multikueue-tenant-sync"
+	tenantSyncNamespace      = "tenant-sync"
+	tenantSyncCronJobName    = "tenant-sync"
+	operatorNamespace        = "konflux-operator"
+	operatorDeploymentName   = "konflux-operator-controller-manager"
+	operatorManagerContainer = "manager"
+	tenantSyncContainerName  = "tenantsync"
 	// tenantSyncTestNSPrefix + unique suffix per It (avoids rerun races with
 	// terminating hub/spoke objects from a prior run).
 	tenantSyncTestNSPrefix   = "tenant-sync-smoke-"
@@ -69,6 +70,7 @@ var (
 
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(rbacv1.AddToScheme(scheme))
 	utilruntime.Must(pipelinev1.AddToScheme(scheme))
 	utilruntime.Must(konfluxv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(kueuev1beta2.AddToScheme(scheme))

@@ -64,7 +64,8 @@ type Spoke struct {
 	Client client.Client
 }
 
-// Syncer copies selected hub tenant namespaces and LocalQueues to spokes.
+// Syncer copies selected hub tenant namespaces and LocalQueues to spokes, and
+// RoleBinds multikueue-sa-workload in each managed spoke tenant namespace (#10720).
 type Syncer struct {
 	Hub    client.Client
 	Spokes []Spoke
@@ -169,8 +170,8 @@ func (s *Syncer) syncTenantToSpoke(
 	if err != nil {
 		return err
 	}
-	// Do not create/update LocalQueues in namespaces we do not manage
-	// (pre-existing unmanaged, other hub, or source-UID mismatch).
+	// Do not create/update LocalQueues or MultiKueue RoleBindings in namespaces
+	// we do not manage (pre-existing unmanaged, other hub, or source-UID mismatch).
 	if !claimed {
 		return nil
 	}
@@ -179,6 +180,10 @@ func (s *Syncer) syncTenantToSpoke(
 			ctx, log, spoke, hubID, spokeCQ, hubNS.Name, &hubLQs[j]); err != nil {
 			return err
 		}
+	}
+	// Dispatch + Git Secret sync permissions for the MultiKueue worker SA (#10720).
+	if err := s.ensureSpokeMultiKueueRoleBinding(ctx, log, spoke, hubID, hubNS); err != nil {
+		return err
 	}
 	return nil
 }
@@ -636,10 +641,13 @@ func namespaceOwnedForGC(ann map[string]string, hubID string) bool {
 	return ownedByThisHub(ann, hubID) && ann[AnnotationSourceNamespaceUID] != ""
 }
 
-// garbageCollect deletes spoke Namespaces/LocalQueues that carry this hub's
-// ownership markers when the corresponding hub object is gone. Marker checks
-// reduce accidents; they are not a substitute for locking down annotation
-// edit rights on the spoke (see annotation constants).
+// garbageCollect deletes spoke Namespaces/LocalQueues/MultiKueue RoleBindings
+// that carry this hub's ownership markers when the corresponding hub object is
+// gone. Child GC (LocalQueue, RoleBinding) runs only inside Namespaces that
+// still look hub-owned: clearing NS markers to preserve a Namespace also
+// leaves managed children alone. Marker checks reduce accidents; they are not
+// a substitute for locking down annotation edit rights on the spoke (see
+// annotation constants).
 func (s *Syncer) garbageCollect(
 	ctx context.Context,
 	log logr.Logger,
@@ -670,6 +678,8 @@ func (s *Syncer) garbageCollect(
 				continue
 			}
 			// Still a selected tenant for this hub UID: GC orphan LocalQueues inside.
+			// RoleBinding is reconciled on the ensure path; hub Namespace still
+			// exists so RoleBinding orphan GC is a no-op here.
 			if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
 				return err
 			}
@@ -678,9 +688,13 @@ func (s *Syncer) garbageCollect(
 
 		// Not in current tenant selection. Still GC managed LocalQueues via
 		// direct hub Get (no selector): removing the tenant label must not
-		// leave spoke queues orphaned after the hub LQ is deleted. Then
+		// leave spoke queues orphaned after the hub LQ is deleted. MultiKueue
+		// RoleBinding follows the same hub-Namespace presence rule. Then
 		// delete the spoke NS only if the hub NS is gone.
 		if err := s.gcLocalQueuesInNamespace(ctx, log, spoke, hubID, ns.Name, expectedLQ); err != nil {
+			return err
+		}
+		if err := s.gcMultiKueueRoleBindingsInNamespace(ctx, log, spoke, hubID, ns.Name); err != nil {
 			return err
 		}
 		if err := s.deleteSpokeNamespaceIfOrphan(ctx, log, spoke, hubID, ns); err != nil {

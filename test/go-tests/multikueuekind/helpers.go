@@ -209,8 +209,13 @@ func pipelineRunFailed(pr *pipelinev1.PipelineRun) bool {
 // deletePipelineRun removes the named PipelineRun in multikueue-smoke (IgnoreNotFound).
 // Does not tear down Kind clusters or the multikueue-smoke namespace (KFLUXVNGD-1596).
 func deletePipelineRun(ctx context.Context, name string) error {
+	return deletePipelineRunIn(ctx, smokeNamespace, name)
+}
+
+// deletePipelineRunIn removes the named PipelineRun in namespace (IgnoreNotFound).
+func deletePipelineRunIn(ctx context.Context, namespace, name string) error {
 	pr := &pipelinev1.PipelineRun{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: smokeNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 	}
 	return crclient.IgnoreNotFound(hubClient.Delete(ctx, pr))
 }

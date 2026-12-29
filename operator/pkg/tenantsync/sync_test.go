@@ -26,6 +26,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -54,15 +55,37 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("add corev1: %v", err)
 	}
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add rbacv1: %v", err)
+	}
 	if err := AddToScheme(scheme); err != nil {
 		t.Fatalf("add tenantsync: %v", err)
 	}
 	return scheme
 }
 
+// multiKueueSpokeWorkloadDeps are ClusterRole + worker SA required before
+// tenant-sync creates a MultiKueue RoleBinding (see requireSpokeMultiKueueWorkloadDeps).
+func multiKueueSpokeWorkloadDeps() []client.Object {
+	return []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: MultiKueueWorkloadClusterRoleName}},
+		&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{
+			Name: MultiKueueServiceAccountName, Namespace: MultiKueueServiceAccountNamespace,
+		}},
+	}
+}
+
+// spokeObjects prepends MultiKueue workload deps for fake spoke clients that
+// bypass newClient (interceptor builders).
+func spokeObjects(objs ...client.Object) []client.Object {
+	return append(multiKueueSpokeWorkloadDeps(), objs...)
+}
+
 func newClient(t *testing.T, objs ...client.Object) client.Client {
 	t.Helper()
-	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objs...).Build()
+	// Include MultiKueue workload deps so spoke Sync create/replace paths work;
+	// harmless on hub-only clients. Tests that assert missing deps build a bare fake client.
+	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(spokeObjects(objs...)...).Build()
 }
 
 func kubeSystem(uid string) *corev1.Namespace {
@@ -160,6 +183,24 @@ func TestSyncCreatesNamespaceAndLocalQueueOnSpokes(t *testing.T) {
 		g.Expect(lq.Spec.ClusterQueue).To(gomega.Equal(DefaultSpokeClusterQueue))
 		g.Expect(lq.Spec.StopPolicy).To(gomega.HaveValue(gomega.Equal("None")))
 		g.Expect(lq.Annotations[AnnotationSourceLocalQueueUID]).To(gomega.Equal("lq-a"))
+
+		var rb rbacv1.RoleBinding
+		g.Expect(c.Get(ctx, types.NamespacedName{
+			Name: MultiKueueWorkloadRoleBindingName, Namespace: "tenant-a",
+		}, &rb)).To(gomega.Succeed())
+		g.Expect(rb.Annotations[AnnotationManagedBy]).To(gomega.Equal(ManagedByValue))
+		g.Expect(rb.Annotations[AnnotationSourceHub]).To(gomega.Equal("hub-1"))
+		g.Expect(rb.Annotations[AnnotationSourceNamespaceUID]).To(gomega.Equal("ns-a"))
+		g.Expect(rb.RoleRef).To(gomega.Equal(rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     MultiKueueWorkloadClusterRoleName,
+		}))
+		g.Expect(rb.Subjects).To(gomega.Equal([]rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      MultiKueueServiceAccountName,
+			Namespace: MultiKueueServiceAccountNamespace,
+		}}))
 	}
 }
 
@@ -336,6 +377,7 @@ func TestSyncReconcilesManagedLocalQueueViaMergePatch(t *testing.T) {
 	scheme := testScheme(t)
 	var lqUpdates, lqPatches int
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(spokeObjects()...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Update: func(
 				ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption,
@@ -456,7 +498,7 @@ func TestSyncReplacesLocalQueueWhenClusterQueueDiffers(t *testing.T) {
 	}
 	var deletedUIDs []types.UID
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedNS, managedLQ, defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedNS, managedLQ, defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if lq, ok := obj.(*LocalQueue); ok {
@@ -542,7 +584,7 @@ func TestSyncLocalQueuePatchConflictSurfaces(t *testing.T) {
 		Spec: LocalQueueSpec{ClusterQueue: DefaultSpokeClusterQueue, StopPolicy: stopPolicy("Hold")},
 	}
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedNS, managedLQ).
+		WithObjects(spokeObjects(managedNS, managedLQ)...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(
 				ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption,
@@ -1305,6 +1347,7 @@ func TestSyncToleratesNamespaceAlreadyExists(t *testing.T) {
 	scheme := testScheme(t)
 
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(spokeObjects()...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(
 				ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption,
@@ -1350,7 +1393,7 @@ func TestSyncToleratesLocalQueueAlreadyExists(t *testing.T) {
 		},
 	}
 
-	spoke := fake.NewClientBuilder().WithScheme(scheme).WithObjects(managedNS).
+	spoke := fake.NewClientBuilder().WithScheme(scheme).WithObjects(spokeObjects(managedNS)...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(
 				ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption,
@@ -1399,7 +1442,7 @@ func TestSyncLocalQueueAlreadyExistsGetError(t *testing.T) {
 		},
 	}
 	var lqGets int
-	spoke := fake.NewClientBuilder().WithScheme(scheme).WithObjects(managedNS).
+	spoke := fake.NewClientBuilder().WithScheme(scheme).WithObjects(spokeObjects(managedNS)...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*LocalQueue); ok {
@@ -1544,11 +1587,14 @@ func TestSyncPropagatesHubListAndSpokeErrors(t *testing.T) {
 	}).Sync(ctx)
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("list LocalQueues")))
 
-	spokeCreateFail := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
-		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
-			return fmt.Errorf("create failed")
-		},
-	}).Build()
+	spokeCreateFail := fake.NewClientBuilder().WithScheme(scheme).WithObjects(spokeObjects()...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(
+				ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption,
+			) error {
+				return fmt.Errorf("create failed")
+			},
+		}).Build()
 	err = (&Syncer{
 		Hub:    newClient(t, kubeSystem("hub-1"), tenantNS("tenant-a", "ns-a")),
 		Spokes: []Spoke{{Name: "s1", Client: spokeCreateFail}},
@@ -1646,7 +1692,7 @@ func TestSyncReplaceNamespaceAlreadyExistsReclaims(t *testing.T) {
 	// After delete+create race: Create reports AlreadyExists; Get returns a
 	// Namespace already annotated for the new hub UID (another sync won).
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(staleManagedNamespace()).
+		WithObjects(spokeObjects(staleManagedNamespace())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				ns, ok := obj.(*corev1.Namespace)
@@ -1688,7 +1734,7 @@ func TestSyncReplaceNamespaceAlreadyExistsGetError(t *testing.T) {
 	scheme := testScheme(t)
 	var createSeen atomic.Bool
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(staleManagedNamespace()).
+		WithObjects(spokeObjects(staleManagedNamespace())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*corev1.Namespace); ok {
@@ -1729,7 +1775,7 @@ func TestSyncReplaceNamespaceWaitsOutTerminatingThenRecreates(t *testing.T) {
 	var gone atomic.Bool
 	var waitGets atomic.Int32
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(staleManagedNamespace()).
+		WithObjects(spokeObjects(staleManagedNamespace())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*corev1.Namespace); ok && !gone.Load() {
@@ -1783,7 +1829,7 @@ func TestSyncReplaceNamespaceStuckTerminatingErrors(t *testing.T) {
 	hub := newClient(t, kubeSystem("hub-1"), tenantNS("tenant-a", "ns-a-new"))
 	scheme := testScheme(t)
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(staleManagedNamespace()).
+		WithObjects(spokeObjects(staleManagedNamespace())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*corev1.Namespace); ok {
@@ -1816,7 +1862,7 @@ func TestSyncReplaceNamespaceAlreadyExistsOldUIDErrors(t *testing.T) {
 	// while the object still has the old source UID. Must error, not
 	// claimed=false + exit 0.
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(staleManagedNamespace()).
+		WithObjects(spokeObjects(staleManagedNamespace())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*corev1.Namespace); ok {
@@ -1911,7 +1957,7 @@ func TestSyncReplaceLocalQueueAlreadyExistsOwnershipMismatch(t *testing.T) {
 		},
 	}
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				lq, ok := obj.(*LocalQueue)
@@ -1961,7 +2007,7 @@ func TestSyncReplaceLocalQueueAlreadyExistsReclaims(t *testing.T) {
 		},
 	}
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				lq, ok := obj.(*LocalQueue)
@@ -2013,7 +2059,7 @@ func TestSyncReplaceLocalQueueAlreadyExistsGetError(t *testing.T) {
 	}
 	var createSeen atomic.Bool
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				if _, ok := obj.(*LocalQueue); ok {
@@ -2093,7 +2139,7 @@ func TestSyncReplaceLocalQueueWaitsOutTerminatingThenRecreates(t *testing.T) {
 	var gone atomic.Bool
 	var waitGets atomic.Int32
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*LocalQueue); ok && !gone.Load() {
@@ -2148,7 +2194,7 @@ func TestSyncReplaceLocalQueueStuckTerminatingErrors(t *testing.T) {
 	)
 	scheme := testScheme(t)
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*LocalQueue); ok {
@@ -2191,7 +2237,7 @@ func TestSyncReplaceLocalQueueAlreadyExistsTerminatingSameOwnershipErrors(t *tes
 	var deleted atomic.Bool
 	var waited atomic.Bool
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedSpokeTenantNS(), terminating.DeepCopy(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedSpokeTenantNS(), terminating.DeepCopy(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*LocalQueue); ok {
@@ -2250,7 +2296,7 @@ func TestSyncReplaceLocalQueueAlreadyExistsStaleClusterQueueErrors(t *testing.T)
 	var deleted atomic.Bool
 	var waited atomic.Bool
 	spoke := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedSpokeTenantNS(), managedLocalQueueWrongCQ(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 				if _, ok := obj.(*LocalQueue); ok {
