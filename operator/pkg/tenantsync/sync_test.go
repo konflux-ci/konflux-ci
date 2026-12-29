@@ -1925,7 +1925,7 @@ func testSyncReplaceLocalQueueOpError(t *testing.T, funcs interceptor.Funcs, wan
 		},
 	}
 	spoke := fake.NewClientBuilder().WithScheme(testScheme(t)).
-		WithObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue()).
+		WithObjects(spokeObjects(managedNS, staleManagedLocalQueue(), defaultSpokeClusterQueue())...).
 		WithInterceptorFuncs(funcs).Build()
 
 	err := (&Syncer{

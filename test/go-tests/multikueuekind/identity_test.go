@@ -150,12 +150,6 @@ var _ = Describe("pipeline identities", Ordered, func() {
 	})
 
 	It("dispatches build and integration PipelineRuns using the copied identities", func(ctx context.Context) {
-		// Kind binds ClusterRole multikueue-sa-workload only in multikueue-smoke.
-		// This tenant namespace needs the same binding or MultiKueue cannot
-		// create the remote Workload. Tenant-sync does not copy it.
-		By("binding the MultiKueue worker into the spoke tenant namespace")
-		grantSpokeMultiKueueWorkload(tenantNS)
-
 		By("dispatching a build PipelineRun with a per-task ServiceAccount override")
 		buildPR := newBuildIdentityPipelineRun(tenantNS)
 		Expect(hubClient.Create(ctx, buildPR)).To(Succeed())
@@ -188,32 +182,6 @@ var _ = Describe("pipeline identities", Ordered, func() {
 		})
 	})
 })
-
-const (
-	multiKueueWorkerSANamespace = "kueue-system"
-	multiKueueWorkerSAName      = "multikueue-sa"
-	multiKueueWorkerClusterRole = "multikueue-sa-workload"
-	multiKueueWorkerBindingName = "multikueue-sa-workload"
-)
-
-func grantSpokeMultiKueueWorkload(namespace string) {
-	GinkgoHelper()
-	for _, s := range spokes {
-		binding := &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      multiKueueWorkerBindingName,
-				Namespace: namespace,
-			},
-			RoleRef: clusterRoleRef(multiKueueWorkerClusterRole),
-			Subjects: []rbacv1.Subject{{
-				Kind:      "ServiceAccount",
-				Name:      multiKueueWorkerSAName,
-				Namespace: multiKueueWorkerSANamespace,
-			}},
-		}
-		Expect(s.client.Create(context.Background(), binding)).To(Succeed(), "spoke %s", s.name)
-	}
-}
 
 func expectRunnerClusterRoles(s spokeTarget) {
 	GinkgoHelper()
