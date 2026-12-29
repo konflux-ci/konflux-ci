@@ -75,13 +75,13 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	return scheme
 }
 
-func newCR(spec konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec) *konfluxv1alpha1.KonfluxMultiKueueTenantSync {
+func newCR() *konfluxv1alpha1.KonfluxMultiKueueTenantSync {
 	return &konfluxv1alpha1.KonfluxMultiKueueTenantSync{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: CRName,
 			UID:  types.UID("multikueue-tenant-sync-uid"),
 		},
-		Spec: spec,
+		Spec: konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{},
 	}
 }
 
@@ -107,6 +107,20 @@ func trackingClient(cl client.Client, cr *konfluxv1alpha1.KonfluxMultiKueueTenan
 	})
 }
 
+// spokeSecret creates a labeled Secret in tenant-sync namespace for testing.
+func spokeSecret(name, spokeName string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: tenantSyncNamespace,
+			Labels: map[string]string{
+				SpokeLabel: spokeName,
+			},
+		},
+		Data: map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+	}
+}
+
 func TestReconcileNotFound(t *testing.T) {
 	g := gomega.NewWithT(t)
 	scheme := testScheme(t)
@@ -121,17 +135,10 @@ func TestReconcileNotFound(t *testing.T) {
 func TestReconcileSuccess(t *testing.T) {
 	g := gomega.NewWithT(t)
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "spoke-a", SpokeName: "spoke-a"},
-		},
-	})
-	spokeSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "spoke-a", Namespace: tenantSyncNamespace},
-		Data:       map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
-	}
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
 	cl := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(cr, spokeSecret).
+		WithObjects(cr, ss).
 		WithStatusSubresource(cr).
 		Build()
 
@@ -151,10 +158,10 @@ func TestReconcileSuccess(t *testing.T) {
 	g.Expect(updated.Status.Conditions).NotTo(gomega.BeEmpty())
 }
 
-func TestReconcileRejectsEmptySpokeRefs(t *testing.T) {
+func TestReconcileNoUsableSpokes(t *testing.T) {
 	g := gomega.NewWithT(t)
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	cr := newCR()
 	cl := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(cr).
 		WithStatusSubresource(cr).
@@ -168,53 +175,257 @@ func TestReconcileRejectsEmptySpokeRefs(t *testing.T) {
 	_, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: CRName},
 	})
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("spokeKubeconfigSecretRefs must contain at least one")))
-}
-
-func TestReconcileSecretMissing(t *testing.T) {
-	g := gomega.NewWithT(t)
-	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "missing-secret"},
-		},
-	})
-	cl := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(cr).
-		WithStatusSubresource(cr).
-		Build()
-	r := &KonfluxMultiKueueTenantSyncReconciler{
-		Client: cl, Scheme: scheme,
-		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
-		operatorImage: "img:test",
-	}
-	_, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: CRName},
-	})
 	g.Expect(err).To(gomega.HaveOccurred())
-	g.Expect(err.Error()).To(gomega.ContainSubstring("not found"))
+	g.Expect(err.Error()).To(gomega.ContainSubstring("no usable spoke"))
+	assertCronJobFailClosed(t, cl)
 }
 
-func TestReconcileCleanInstallVerifiesSpokeSecretAfterNamespace(t *testing.T) {
+func cronJobNN() types.NamespacedName {
+	return types.NamespacedName{Name: cronJobName, Namespace: tenantSyncNamespace}
+}
+
+func assertCronJobHasSpokeMount(t *testing.T, cl client.Client) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	cj := &batchv1.CronJob{}
+	g.Expect(cl.Get(context.Background(), cronJobNN(), cj)).To(gomega.Succeed())
+	g.Expect(cj.Spec.Suspend).NotTo(gomega.BeNil())
+	g.Expect(*cj.Spec.Suspend).To(gomega.BeFalse())
+	found := false
+	for _, v := range cj.Spec.JobTemplate.Spec.Template.Spec.Volumes {
+		if v.Secret != nil && v.Secret.SecretName == "spoke-a" {
+			found = true
+			break
+		}
+	}
+	g.Expect(found).To(gomega.BeTrue(), "expected Secret volume for spoke-a")
+}
+
+func assertCronJobFailClosed(t *testing.T, cl client.Client) {
+	t.Helper()
+	g := gomega.NewWithT(t)
+	cj := &batchv1.CronJob{}
+	g.Expect(cl.Get(context.Background(), cronJobNN(), cj)).To(gomega.Succeed())
+	g.Expect(cj.Spec.Suspend).NotTo(gomega.BeNil())
+	g.Expect(*cj.Spec.Suspend).To(gomega.BeTrue())
+	for _, v := range cj.Spec.JobTemplate.Spec.Template.Spec.Volumes {
+		g.Expect(v.Secret).To(gomega.BeNil(), "fail-closed CronJob must not retain Secret volume %q", v.Name)
+	}
+	c := cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0]
+	for _, m := range c.VolumeMounts {
+		g.Expect(m.Name).To(gomega.Equal(tmpVolumeName))
+	}
+}
+
+func TestReconcileFailClosedAfterSpokeDeselection(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := context.Background()
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "spoke-a", SpokeName: "spoke-a"},
-		},
-	})
-	src := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "spoke-a", Namespace: tenantSyncNamespace},
-		Data:       map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	// Remove the spoke label so discovery finds zero usable Secrets.
+	updated := &corev1.Secret{}
+	g.Expect(cl.Get(ctx, types.NamespacedName{Name: ss.Name, Namespace: ss.Namespace}, updated)).To(gomega.Succeed())
+	updated.Labels = map[string]string{}
+	g.Expect(cl.Update(ctx, updated)).To(gomega.Succeed())
+
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("no usable spoke")))
+	assertCronJobFailClosed(t, cl)
+
+	// Relabeling resumes scheduling and restores the mount.
+	g.Expect(cl.Get(ctx, types.NamespacedName{Name: ss.Name, Namespace: ss.Namespace}, updated)).To(gomega.Succeed())
+	updated.Labels = map[string]string{SpokeLabel: "spoke-a"}
+	g.Expect(cl.Update(ctx, updated)).To(gomega.Succeed())
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+}
+
+func TestReconcileFailClosedAfterSelectorEmptiesSet(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	g.Expect(cl.Get(ctx, types.NamespacedName{Name: CRName}, cr)).To(gomega.Succeed())
+	cr.Spec.SpokeKubeconfigSelector = "multikueue.konflux-ci.dev/spoke,environment=production"
+	g.Expect(cl.Update(ctx, cr)).To(gomega.Succeed())
+
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("no usable spoke")))
+	assertCronJobFailClosed(t, cl)
+}
+
+func TestReconcileFailClosedAfterDuplicateSpokeNames(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	dup := spokeSecret("spoke-a-dup", "spoke-a")
+	g.Expect(cl.Create(ctx, dup)).To(gomega.Succeed())
+
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("duplicate spoke name")))
+	assertCronJobFailClosed(t, cl)
+}
+
+func TestReconcileFailClosedAfterCapOverflow(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	for i := 0; i < maxSpokeSecrets; i++ {
+		extra := spokeSecret(fmt.Sprintf("extra-%d", i), fmt.Sprintf("extra-%d", i))
+		g.Expect(cl.Create(ctx, extra)).To(gomega.Succeed())
 	}
 
-	var sawTenantSyncNS bool
-	var gotSecretBeforeNS bool
-	// Regression: Secret verify runs after applyManifests creates tenant-sync NS.
-	// Pre-create the Secret in the client store; Get must not run before NS apply.
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("exceeds cap")))
+	assertCronJobFailClosed(t, cl)
+}
+
+func TestReconcileFailClosedAfterInvalidTenantSelector(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
 	cl := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(cr, src).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	g.Expect(cl.Get(ctx, types.NamespacedName{Name: CRName}, cr)).To(gomega.Succeed())
+	cr.Spec.TenantSelector = "!!!not-a-selector!!!"
+	g.Expect(cl.Update(ctx, cr)).To(gomega.Succeed())
+
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to customize CronJob")))
+	assertCronJobFailClosed(t, cl)
+}
+
+func TestReconcileFailClosedAfterImageResolveFailure(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
+		WithStatusSubresource(cr).
+		Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{
+		Client:        cl,
+		Scheme:        scheme,
+		ObjectStore:   &fakeManifestSource{objects: baseManifests()},
+		operatorImage: "quay.io/konflux-ci/konflux-operator:test",
+	}
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}}
+
+	_, err := r.Reconcile(ctx, req)
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	assertCronJobHasSpokeMount(t, cl)
+
+	prevRetry := operatorimage.DefaultRetry
+	operatorimage.DefaultRetry = wait.Backoff{Steps: 1}
+	t.Cleanup(func() { operatorimage.DefaultRetry = prevRetry })
+	r.operatorImage = ""
+	r.APIReader = cl
+
+	_, err = r.Reconcile(ctx, req)
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to resolve operator image")))
+	assertCronJobFailClosed(t, cl)
+}
+
+func TestReconcileCleanInstallDiscoversSpokesAfterNamespace(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
+
+	var sawTenantSyncNS bool
+	var gotSecretListBeforeNS bool
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(cr, ss).
 		WithStatusSubresource(cr).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Patch: func(
@@ -229,19 +440,21 @@ func TestReconcileCleanInstallVerifiesSpokeSecretAfterNamespace(t *testing.T) {
 				}
 				return c.Patch(ctx, obj, patch, opts...)
 			},
-			Get: func(
+			List: func(
 				ctx context.Context,
 				c client.WithWatch,
-				key client.ObjectKey,
-				obj client.Object,
-				opts ...client.GetOption,
+				list client.ObjectList,
+				opts ...client.ListOption,
 			) error {
-				if _, ok := obj.(*corev1.Secret); ok &&
-					key.Namespace == tenantSyncNamespace && key.Name == "spoke-a" &&
-					!sawTenantSyncNS {
-					gotSecretBeforeNS = true
+				if _, ok := list.(*corev1.SecretList); ok && !sawTenantSyncNS {
+					// Check if this is a list in the tenant-sync namespace
+					for _, opt := range opts {
+						if ns, ok := opt.(client.InNamespace); ok && string(ns) == tenantSyncNamespace {
+							gotSecretListBeforeNS = true
+						}
+					}
 				}
-				return c.Get(ctx, key, obj, opts...)
+				return c.List(ctx, list, opts...)
 			},
 		}).
 		Build()
@@ -254,25 +467,18 @@ func TestReconcileCleanInstallVerifiesSpokeSecretAfterNamespace(t *testing.T) {
 	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}})
 	g.Expect(err).NotTo(gomega.HaveOccurred())
 	g.Expect(sawTenantSyncNS).To(gomega.BeTrue())
-	g.Expect(gotSecretBeforeNS).To(gomega.BeFalse(),
-		"must not verify spoke Secret before tenant-sync Namespace is applied")
+	g.Expect(gotSecretListBeforeNS).To(gomega.BeFalse(),
+		"must not discover spoke Secrets before tenant-sync Namespace is applied")
 }
 
 func TestReconcileRemovesOrphanedLegacySecretCopies(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := context.Background()
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "spoke-a", SpokeName: "spoke-a"},
-		},
-	})
-	spokeSecret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "spoke-a", Namespace: tenantSyncNamespace},
-		Data:       map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc-a")},
-	}
+	cr := newCR()
+	ss := spokeSecret("spoke-a", "spoke-a")
 	cl := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(cr, spokeSecret).
+		WithObjects(cr, ss).
 		WithStatusSubresource(cr).
 		Build()
 	r := &KonfluxMultiKueueTenantSyncReconciler{
@@ -335,56 +541,138 @@ func TestReconcileRemovesOrphanedLegacySecretCopies(t *testing.T) {
 		"legacy tenant-sync-secrets RoleBinding must be orphan-cleaned")
 }
 
-func TestEnsureSpokeKubeconfigSecrets(t *testing.T) {
+func TestDiscoverSpokeSecrets(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := context.Background()
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
-	dstNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
-	sameNS := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "local-spoke", Namespace: tenantSyncNamespace},
-		Data:       map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
+
+	// Valid spoke Secret.
+	goodSecret := spokeSecret("spoke-a-secret", "spoke-a")
+
+	// Secret missing kubeconfig key → skipped.
+	missingKey := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "spoke-b-secret",
+			Namespace: tenantSyncNamespace,
+			Labels:    map[string]string{SpokeLabel: "spoke-b"},
+		},
+		Data: map[string][]byte{"wrong-key": []byte("x")},
 	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr, dstNS, sameNS).Build()
+
+	// Secret with invalid spoke name → skipped.
+	badName := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "spoke-c-secret",
+			Namespace: tenantSyncNamespace,
+			Labels:    map[string]string{SpokeLabel: "../etc"},
+		},
+		Data: map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ns, goodSecret, missingKey, badName).Build()
 	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
 
-	g.Expect(r.ensureSpokeKubeconfigSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "local-spoke"},
-		},
-	})).To(gomega.Succeed())
-
-	g.Expect(r.ensureSpokeKubeconfigSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "missing-spoke"},
-		},
-	})).To(gomega.MatchError(gomega.ContainSubstring("not found")))
+	spokes, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(spokes).To(gomega.HaveLen(1))
+	g.Expect(spokes[0].SpokeName).To(gomega.Equal("spoke-a"))
+	g.Expect(spokes[0].SecretName).To(gomega.Equal("spoke-a-secret"))
 }
 
-func TestEnsureSpokeKubeconfigSecretsErrors(t *testing.T) {
+func TestDiscoverSpokeSecretsEmptyMatch(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := context.Background()
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
-	src := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "spoke-a", Namespace: tenantSyncNamespace},
-		Data:       map[string][]byte{"wrong-key": []byte("kc")},
-	}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr, src).Build()
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns).Build()
 	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
 
-	err := r.ensureSpokeKubeconfigSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "spoke-a"},
+	_, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("no usable spoke")))
+}
+
+func TestDiscoverSpokeSecretsDuplicateSpokeName(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
+	dup1 := spokeSecret("secret-1", "same-spoke")
+	dup2 := spokeSecret("secret-2", "same-spoke")
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, dup1, dup2).Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
+
+	_, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("duplicate spoke name")))
+}
+
+func TestDiscoverSpokeSecretsCap(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
+	objs := []client.Object{ns}
+	for i := 0; i <= maxSpokeSecrets; i++ {
+		name := fmt.Sprintf("spoke-%d", i)
+		objs = append(objs, spokeSecret(name+"-secret", name))
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
+
+	_, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("exceeds cap")))
+}
+
+func TestDiscoverSpokeSecretsCustomSelector(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
+
+	// Secret matching custom selector.
+	matched := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "custom-spoke",
+			Namespace: tenantSyncNamespace,
+			Labels: map[string]string{
+				SpokeLabel:                    "spoke-a",
+				"app.kubernetes.io/component": "spoke-kubeconfig",
+			},
 		},
+		Data: map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+	}
+	// Secret not matching custom selector.
+	unmatched := spokeSecret("other-spoke", "spoke-b")
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, matched, unmatched).Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
+
+	spokes, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		SpokeKubeconfigSelector: "app.kubernetes.io/component=spoke-kubeconfig",
 	})
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("missing key")))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
+	g.Expect(spokes).To(gomega.HaveLen(1))
+	g.Expect(spokes[0].SpokeName).To(gomega.Equal("spoke-a"))
+}
+
+func TestDiscoverSpokeSecretsInvalidSelector(t *testing.T) {
+	g := gomega.NewWithT(t)
+	ctx := context.Background()
+	scheme := testScheme(t)
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
+
+	_, err := r.discoverSpokeSecrets(ctx, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		SpokeKubeconfigSelector: "!!!invalid!!!",
+	})
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("invalid spokeKubeconfigSelector")))
 }
 
 func TestApplyManifestsFailures(t *testing.T) {
 	g := gomega.NewWithT(t)
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	cr := newCR()
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr).Build()
 	tc := trackingClient(cl, cr)
 
@@ -398,23 +686,31 @@ func TestApplyManifestsFailures(t *testing.T) {
 
 	badCJ := baseCronJob()
 	badCJ.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Name = "wrong"
-	r.ObjectStore = &fakeManifestSource{objects: []client.Object{badCJ}}
+	r.ObjectStore = &fakeManifestSource{objects: []client.Object{
+		tenantSyncNamespaceManifest(),
+		badCJ,
+	}}
+	// Add a spoke Secret so discovery succeeds.
+	ss := spokeSecret("spoke-a", "spoke-a")
+	g.Expect(cl.Create(context.Background(), ss)).To(gomega.Succeed())
 	err = r.applyManifests(context.Background(), tc, &cr.Spec)
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to customize CronJob")))
+	assertCronJobFailClosed(t, cl)
 
 	prevRetry := operatorimage.DefaultRetry
 	operatorimage.DefaultRetry = wait.Backoff{Steps: 1}
 	t.Cleanup(func() { operatorimage.DefaultRetry = prevRetry })
 	r.operatorImage = ""
-	r.ObjectStore = &fakeManifestSource{objects: []client.Object{baseCronJob()}}
+	r.ObjectStore = &fakeManifestSource{objects: baseManifests()}
 	err = r.applyManifests(context.Background(), tc, &cr.Spec)
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("failed to resolve operator image")))
+	assertCronJobFailClosed(t, cl)
 }
 
 func TestApplyManifestsApplyOwnedFailure(t *testing.T) {
 	g := gomega.NewWithT(t)
 	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})
+	cr := newCR()
 	ns := &corev1.Namespace{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
 		ObjectMeta: metav1.ObjectMeta{Name: "apply-fail-ns"},
@@ -473,31 +769,22 @@ func TestCachedOperatorImage(t *testing.T) {
 
 func TestMapSpokeSecret(t *testing.T) {
 	g := gomega.NewWithT(t)
-	scheme := testScheme(t)
-	cr := newCR(konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "local-secret"},
-		},
-	})
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cr).Build()
-	r := &KonfluxMultiKueueTenantSyncReconciler{Client: cl, Scheme: scheme}
+	r := &KonfluxMultiKueueTenantSyncReconciler{}
 
 	g.Expect(r.mapSpokeSecret(context.Background(), &corev1.ConfigMap{})).To(gomega.BeNil())
 
-	// Foreign namespaces are ignored (no cross-namespace copy / watch mapping).
+	// Foreign namespaces are ignored.
 	g.Expect(r.mapSpokeSecret(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "local-secret", Namespace: "other-ns"},
+		ObjectMeta: metav1.ObjectMeta{Name: "some-secret", Namespace: "other-ns"},
 	})).To(gomega.BeEmpty())
 
+	// Any Secret in tenant-sync enqueues the singleton CR.
 	reqs := r.mapSpokeSecret(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "local-secret", Namespace: tenantSyncNamespace},
+		ObjectMeta: metav1.ObjectMeta{Name: "some-secret", Namespace: tenantSyncNamespace},
 	})
-	g.Expect(reqs).To(gomega.HaveLen(1))
-	g.Expect(reqs[0].Name).To(gomega.Equal(CRName))
-
-	g.Expect(r.mapSpokeSecret(context.Background(), &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "unrelated", Namespace: tenantSyncNamespace},
-	})).To(gomega.BeEmpty())
+	g.Expect(reqs).To(gomega.Equal([]ctrl.Request{{
+		NamespacedName: types.NamespacedName{Name: CRName},
+	}}))
 }
 
 func TestCleanupGVKsAreNamespacedWhileAllowListNil(t *testing.T) {
@@ -531,38 +818,6 @@ func TestSpokeNameValidationAndHelpers(t *testing.T) {
 	g.Expect(validateSpokeName(strings.Repeat("a", maxSpokeNameLen))).To(gomega.Succeed())
 	g.Expect(volumeNameForSpoke("spoke-1")).To(gomega.Equal("spoke-spoke-1"))
 	g.Expect(volumeNameForSpoke(strings.Repeat("a", maxSpokeNameLen))).To(gomega.HaveLen(63))
-	g.Expect(containerIndex([]corev1.Container{{Name: "x"}}, "tenantsync")).To(gomega.Equal(-1))
-	g.Expect(containerIndex([]corev1.Container{{Name: cronJobContainerName}}, cronJobContainerName)).To(gomega.Equal(0))
-}
-
-func TestCustomizeCronJobDefaultsAndMissingContainer(t *testing.T) {
-	g := gomega.NewWithT(t)
-	oneSpoke := &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "spoke-a", SpokeName: "spoke-a"},
-		},
-	}
-	cj := baseCronJob()
-	cj.Spec.Schedule = ""
-	g.Expect(customizeCronJob(cj, oneSpoke, "img:1")).To(gomega.Succeed())
-	g.Expect(cj.Spec.Schedule).To(gomega.Equal(defaultSchedule))
-	g.Expect(cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).NotTo(gomega.BeNil())
-	g.Expect(*cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).To(gomega.Equal(defaultActiveDeadlineSeconds))
-
-	custom := int64(120)
-	cj2 := baseCronJob()
-	g.Expect(customizeCronJob(cj2, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: oneSpoke.SpokeKubeconfigSecretRefs,
-		CronJob: &konfluxv1alpha1.MultiKueueTenantSyncCronJobSpec{
-			ActiveDeadlineSeconds: &custom,
-		},
-	}, "img:1")).To(gomega.Succeed())
-	g.Expect(*cj2.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).To(gomega.Equal(int64(120)))
-
-	g.Expect(customizeCronJob(baseCronJob(), nil, "img:1")).To(gomega.MatchError(
-		gomega.ContainSubstring("spokeKubeconfigSecretRefs must contain at least one")))
-
-	bad := baseCronJob()
-	bad.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Name = "other"
-	g.Expect(customizeCronJob(bad, oneSpoke, "img:1")).To(gomega.HaveOccurred())
+	g.Expect(containerIndex([]corev1.Container{{Name: "x"}})).To(gomega.Equal(-1))
+	g.Expect(containerIndex([]corev1.Container{{Name: cronJobContainerName}})).To(gomega.Equal(0))
 }

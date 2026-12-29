@@ -67,23 +67,17 @@ var _ = AfterSuite(func() {
 })
 
 var _ = Describe("KonfluxMultiKueueTenantSync Controller", func() {
-	It("rejects a CR with no spokeKubeconfigSecretRefs", func() {
-		cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{
-			ObjectMeta: metav1.ObjectMeta{Name: CRName},
-			Spec:       konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{},
-		}
-		err := k8sClient.Create(ctx, cr)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("spokeKubeconfigSecretRefs"))
-	})
-
-	It("registers SetupWithManager and reconciles a CR with a spoke ref", func() {
+	It("registers SetupWithManager and reconciles a CR with a labeled spoke Secret", func() {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: tenantSyncNamespace}}
 		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, ns))).To(Succeed())
 
 		spokeSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: "spoke-a", Namespace: tenantSyncNamespace},
-			Data:       map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "spoke-a",
+				Namespace: tenantSyncNamespace,
+				Labels:    map[string]string{SpokeLabel: "spoke-a"},
+			},
+			Data: map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
 		}
 		Expect(k8sClient.Create(ctx, spokeSecret)).To(Succeed())
 		DeferCleanup(func() {
@@ -92,11 +86,7 @@ var _ = Describe("KonfluxMultiKueueTenantSync Controller", func() {
 
 		cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{
 			ObjectMeta: metav1.ObjectMeta{Name: CRName},
-			Spec: konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-				SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-					{Name: "spoke-a", SpokeName: "spoke-a"},
-				},
-			},
+			Spec:       konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{},
 		}
 		Expect(k8sClient.Create(ctx, cr)).To(Succeed())
 		// Envtest has no GC: delete parent first, then owned cluster-scoped RBAC.

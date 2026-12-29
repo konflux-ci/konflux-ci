@@ -712,9 +712,6 @@ var _ = Describe("Konflux Controller", func() {
 						Enabled: &enabled,
 						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
 							Schedule: "*/5 * * * *",
-							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
-							},
 						},
 					},
 				},
@@ -726,12 +723,10 @@ var _ = Describe("Konflux Controller", func() {
 				ts := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: multikueuetenantsync.CRName}, ts)).To(Succeed())
 				g.Expect(ts.Spec.Schedule).To(Equal("*/5 * * * *"))
-				g.Expect(ts.Spec.SpokeKubeconfigSecretRefs).To(HaveLen(1))
-				g.Expect(ts.Spec.SpokeKubeconfigSecretRefs[0].SpokeName).To(Equal("konflux-spoke-1"))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("should reject enabled MultiKueueTenantSync without spokeKubeconfigSecretRefs (CEL)", func(ctx context.Context) {
+		It("should accept enabled MultiKueueTenantSync with empty spec (defaults apply)", func(ctx context.Context) {
 			enabled := true
 			cr := &konfluxv1alpha1.Konflux{
 				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
@@ -742,8 +737,8 @@ var _ = Describe("Konflux Controller", func() {
 				},
 			}
 			err := k8sClient.Create(ctx, cr)
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("spokeKubeconfigSecretRefs"))
+			Expect(err).NotTo(HaveOccurred())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
 		})
 
 		It("should delete MultiKueueTenantSync CR when enabled changes to false", func(ctx context.Context) {
@@ -755,11 +750,6 @@ var _ = Describe("Konflux Controller", func() {
 				Spec: konfluxv1alpha1.KonfluxSpec{
 					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
 						Enabled: &enabled,
-						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
-							},
-						},
 					},
 				},
 			}
@@ -1502,11 +1492,6 @@ var _ = Describe("Konflux Controller", func() {
 					Telemetry:        &konfluxv1alpha1.TelemetryConfig{Enabled: boolPtr(true)},
 					MultiKueueTenantSync: &konfluxv1alpha1.MultiKueueTenantSyncConfig{
 						Enabled: boolPtr(true),
-						Spec: &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-							SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-								{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
-							},
-						},
 					},
 				},
 			}

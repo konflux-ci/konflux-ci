@@ -56,6 +56,15 @@ Export anything you need first, or tear down Multicluster later and re-run
    skip.
    This feature and its API are experimental; spec shape and behavior may change
    in non-backward-compatible ways.
+   Secrets in `tenant-sync` are spoke credentials: only platform administrators
+   may create, update, delete, or relabel them (with label discovery, Secret
+   write is equivalent to spoke selection). Constrain that with cluster RBAC or
+   admission policy where required (see
+   [#10860](https://github.com/konflux-ci/konflux-ci/issues/10860)).
+   Label removal or CronJob suspend is not immediate credential revocation for
+   Jobs already running: they keep prior mounts until they finish or hit
+   `activeDeadlineSeconds` (default 5 minutes). Delete those Jobs and/or rotate
+   the Secret if you need a faster cutover.
    Disabling `multiKueueTenantSync` later deletes the owned `tenant-sync`
    Namespace (and those Secrets) with the child CR — same pattern as other
    optional components that own their Namespace (e.g. telemetry /

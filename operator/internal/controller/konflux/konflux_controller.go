@@ -18,7 +18,6 @@ package konflux
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -985,13 +984,10 @@ func (r *KonfluxReconciler) applyKonfluxSegmentBridge(ctx context.Context, tc *t
 func (r *KonfluxReconciler) applyKonfluxMultiKueueTenantSync(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
-	cfg := owner.Spec.MultiKueueTenantSync
-	if cfg == nil || cfg.Spec == nil || len(cfg.Spec.SpokeKubeconfigSecretRefs) == 0 {
-		// Parent CEL should reject this at admit time; keep a defensive check so a
-		// bypassed/outdated CRD cannot apply an empty child Spec and stall reconcile.
-		return fmt.Errorf("multiKueueTenantSync.spec.spokeKubeconfigSecretRefs must contain at least one entry when enabled")
+	var spec konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec
+	if cfg := owner.Spec.MultiKueueTenantSync; cfg != nil && cfg.Spec != nil {
+		spec = *cfg.Spec
 	}
-	spec := *cfg.Spec
 
 	cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{
 		TypeMeta: metav1.TypeMeta{

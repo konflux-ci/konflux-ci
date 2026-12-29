@@ -21,41 +21,26 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// SpokeKubeconfigSecretRef points at a hub Secret holding a spoke kubeconfig.
-// The CronJob mounts each ref under /var/run/spoke-kubeconfigs/<spokeName>/kubeconfig.
-// Secrets must already live in the tenant-sync namespace (pods cannot mount
-// cross-namespace Secrets; this controller does not copy them).
-// Duplicate / resolved-name checks run in the controller (CEL uniqueness is too costly).
-type SpokeKubeconfigSecretRef struct {
-	// Name of the Secret in the tenant-sync namespace.
-	// +kubebuilder:validation:MinLength=1
-	// +kubebuilder:validation:MaxLength=253
-	Name string `json:"name"`
-
-	// Key within the Secret. Defaults to "kubeconfig".
-	// +optional
-	// +kubebuilder:validation:MaxLength=253
-	Key string `json:"key,omitempty"`
-
-	// SpokeName is the mount subdirectory under /var/run/spoke-kubeconfigs and
-	// the basis for the CronJob volume name (spoke-<spokeName>). Must be a DNS
-	// label of at most 57 characters when set (63 minus the "spoke-" prefix).
-	// Defaults to Name when empty; the resolved value must satisfy the same rules
-	// (enforced by the controller when SpokeName is omitted).
-	// +optional
-	// +kubebuilder:validation:MaxLength=57
-	// +kubebuilder:validation:Pattern=`^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-	SpokeName string `json:"spokeName,omitempty"`
-}
-
 // KonfluxMultiKueueTenantSyncSpec defines the desired state of KonfluxMultiKueueTenantSync.
 type KonfluxMultiKueueTenantSyncSpec struct {
-	// SpokeKubeconfigSecretRefs lists hub Secrets the CronJob mounts to reach spokes.
-	// At least one spoke is required; an empty list would only deploy a CronJob that
-	// fails every run. Leave multiKueueTenantSync disabled until spokes are ready.
-	// +kubebuilder:validation:MinItems=1
-	// +kubebuilder:validation:MaxItems=64
-	SpokeKubeconfigSecretRefs []SpokeKubeconfigSecretRef `json:"spokeKubeconfigSecretRefs"`
+	// SpokeKubeconfigSelector is a Kubernetes label selector for Secrets in the
+	// tenant-sync namespace that hold spoke kubeconfigs. Each matched Secret must
+	// carry the multikueue.konflux-ci.dev/spoke label whose value is the spoke
+	// name (a DNS label of at most 57 characters) and a "kubeconfig" data key.
+	// Secrets missing either requirement are skipped and reported; reconcile fails
+	// only when zero usable Secrets remain.
+	// When empty, the controller selects all Secrets in tenant-sync that have the
+	// multikueue.konflux-ci.dev/spoke label. At most 64 Secrets may match the
+	// selector (counted before usability filtering — Secrets missing the spoke
+	// label value or kubeconfig key still count toward the cap).
+	//
+	// Trust boundary: Secrets in the tenant-sync namespace are spoke credentials.
+	// Creating, updating, deleting, or relabeling them selects which spokes the
+	// CronJob can reach. Only platform administrators may mutate those Secrets;
+	// constrain this with cluster RBAC or admission policy where required.
+	// +optional
+	// +kubebuilder:validation:MaxLength=2048
+	SpokeKubeconfigSelector string `json:"spokeKubeconfigSelector,omitempty"`
 
 	// TenantSelector is a Kubernetes label selector for hub Namespaces to sync.
 	// When empty, the CronJob uses the binary default (konflux-ci.dev/type=tenant).
@@ -125,13 +110,25 @@ type KonfluxMultiKueueTenantSyncStatus struct {
 // EXPERIMENTAL: this component and its API are experimental. Fields, defaults,
 // and behavior may change in non-backward-compatible ways without a stability
 // guarantee. Prefer opting in only for MultiKueue Kind / early hub trials.
+//
+// Trust boundary: Secrets in the tenant-sync namespace are spoke credentials.
+// Only platform administrators may create, update, delete, or relabel them
+// (label discovery makes Secret write equivalent to spoke selection). Enforce
+// that with cluster RBAC or admission policy in environments that need it.
+//
+// Credential revocation is not immediate for in-flight Jobs: updating or
+// suspending the CronJob does not change Jobs already created from the prior
+// template. Those Jobs keep their mounted spoke kubeconfigs until they finish
+// or hit activeDeadlineSeconds (default 5 minutes). For faster revocation,
+// delete active tenant-sync Jobs and/or rotate or remove the Secret data.
 type KonfluxMultiKueueTenantSync struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
 
-	// Spec is required and must list at least one spoke kubeconfig Secret ref
-	// (no empty default — that would conflict with MinItems=1).
-	Spec   KonfluxMultiKueueTenantSyncSpec   `json:"spec"`
+	// Spec configures the tenant-sync CronJob. All fields are optional with
+	// sensible defaults; an empty spec discovers spoke kubeconfig Secrets by
+	// the multikueue.konflux-ci.dev/spoke label in the tenant-sync namespace.
+	Spec   KonfluxMultiKueueTenantSyncSpec   `json:"spec,omitempty"`
 	Status KonfluxMultiKueueTenantSyncStatus `json:"status,omitempty"`
 }
 

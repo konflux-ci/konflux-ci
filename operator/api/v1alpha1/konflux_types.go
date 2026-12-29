@@ -119,8 +119,9 @@ type KonfluxSpec struct {
 	Telemetry *TelemetryConfig `json:"telemetry,omitempty"`
 
 	// MultiKueueTenantSync configures hub→spoke tenant Namespace and LocalQueue sync
-	// for MultiKueue. When enabled, the operator deploys a CronJob that
-	// mounts spoke kubeconfig Secrets referenced in the spec.
+	// for MultiKueue. When enabled, the operator deploys a CronJob that mounts
+	// spoke kubeconfig Secrets discovered by label selector in the tenant-sync
+	// namespace (multikueue.konflux-ci.dev/spoke=<spoke-name>, kubeconfig key).
 	// The runtime configuration is copied to the KonfluxMultiKueueTenantSync CR.
 	// Independently toggleable; intended for hub/standard installs.
 	// Disabling deletes the owned tenant-sync Namespace (and any Secrets in it);
@@ -312,7 +313,6 @@ type TelemetryConfig struct {
 // EXPERIMENTAL: this feature and its API are experimental. Spec shape and
 // behavior may change in non-backward-compatible ways without a stability
 // guarantee.
-// +kubebuilder:validation:XValidation:rule="!has(self.enabled) || !self.enabled || (has(self.spec) && has(self.spec.spokeKubeconfigSecretRefs) && size(self.spec.spokeKubeconfigSecretRefs) > 0)",message="spec.spokeKubeconfigSecretRefs must contain at least one entry when multiKueueTenantSync is enabled"
 type MultiKueueTenantSyncConfig struct {
 	// Enabled controls whether the tenant-sync CronJob is deployed.
 	// Defaults to false if not specified.
@@ -320,7 +320,10 @@ type MultiKueueTenantSyncConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
 
 	// Spec configures the MultiKueue tenant sync component.
-	// Required (with at least one spokeKubeconfigSecretRefs entry) when enabled is true.
+	// All fields are optional; when omitted, spoke Secrets are discovered by the
+	// multikueue.konflux-ci.dev/spoke label in the tenant-sync namespace.
+	// Secrets in that namespace are spoke credentials: only platform administrators
+	// may create, update, delete, or relabel them.
 	// +optional
 	Spec *KonfluxMultiKueueTenantSyncSpec `json:"spec,omitempty"`
 }

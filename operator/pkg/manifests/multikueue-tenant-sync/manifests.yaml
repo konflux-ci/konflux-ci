@@ -1,8 +1,12 @@
 # MultiKueue tenant Namespace/LocalQueue/registry-Secret sync CronJob
 # (issues #10709 / #10842). Also reads pipeline ServiceAccounts, Roles, and
 # RoleBindings. ServiceAccounts and RoleBindings are copied onto spokes; Roles
-# are read only to validate integration-runner-jobs (#10717). Spoke kubeconfig
-# volume mounts are added by the controller from CR refs.
+# are read only to validate integration-runner-jobs (#10717).
+# Spoke kubeconfig volume mounts are added by the controller from Secrets in
+# this namespace matching the CR spokeKubeconfigSelector (default: label
+# multikueue.konflux-ci.dev/spoke=<spoke-name> with a kubeconfig data key).
+# Trust boundary: these Secrets are spoke credentials. Only platform
+# administrators may create, update, delete, or relabel them.
 apiVersion: v1
 kind: Namespace
 metadata:
