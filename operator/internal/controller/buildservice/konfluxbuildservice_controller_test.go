@@ -371,12 +371,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
@@ -396,12 +396,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: common.TrustedCAConfigMapName,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: common.TrustedCAConfigMapName,
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
@@ -431,12 +431,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			By("waiting for the leftover platform-injected ConfigMap to be removed")
 			Eventually(trustedCAIsGone).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -463,12 +463,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, userCM)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, userCM)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			By("mounting the user ConfigMap and replacing the platform checksum")
 			userHash := contenthash.String(userPEM)
@@ -488,12 +488,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			platformHash := contenthash.String(platformPEM)
 			expectTrustedCAMount(common.TrustedCAConfigMapName, common.TrustedCADefaultFileVolumePath, true, &platformHash)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: common.TrustedCAConfigMapName,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: common.TrustedCAConfigMapName,
+					Key:  "tls.pem",
+				}
+			})
 
 			By("waiting for the leftover operator-owned ConfigMap to be removed so the name can be reused")
 			Eventually(trustedCAIsGone).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -531,21 +531,21 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 
 			expectVolumeConfigMapName("custom-ca-bundle")
 			Expect(trustedCAExists()).To(BeFalse())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = nil
+			})
 
 			By("verifying the platform-injected trusted-ca ConfigMap is created and mounted after trustedCA is cleared")
 			Eventually(trustedCAHasInjectionLabel).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
@@ -567,19 +567,19 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			startManagerWithClusterInfo(detectOpenShiftClusterInfo())
 			expectVolumeConfigMapName("custom-ca-bundle")
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = nil
+			})
 
 			By("verifying the restored mount has no hash until ca-bundle.crt is written")
 			Eventually(func(g Gomega) {
@@ -710,12 +710,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -749,12 +749,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -764,9 +764,9 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 				g.Expect(vol.ConfigMap.Name).To(Equal("custom-ca-bundle"))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = nil
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = nil
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -800,12 +800,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -825,12 +825,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 		})
 
 		It("should still reconcile when the trustedCA ConfigMap is missing", func() {
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -857,12 +857,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(k8sClient.Create(ctx, cm)).To(Succeed())
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cm)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: "custom-ca-bundle",
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: "custom-ca-bundle",
+					Key:  "tls.pem",
+				}
+			})
 
 			wantHash := contenthash.String(pem)
 			Eventually(func(g Gomega) {
@@ -902,12 +902,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cmA)
 			DeferCleanup(testutil.DeleteAndWait, k8sClient, cmB)
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: cmA.Name,
-				Key:  "tls.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: cmA.Name,
+					Key:  "tls.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -921,12 +921,12 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 				}))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
-				Name: cmB.Name,
-				Key:  "ca.pem",
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.TrustedCA = &konfluxv1alpha1.TrustedCAConfigMap{
+					Name: cmB.Name,
+					Key:  "ca.pem",
+				}
+			})
 
 			Eventually(func(g Gomega) {
 				dep := getDeployment(g)
@@ -1095,13 +1095,13 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("updating the CR with a pipeline override")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
-				Pipelines: []konfluxv1alpha1.PipelineSpec{
-					{Name: "docker-build-oci-ta-min", Bundle: "quay.io/custom/pipeline@sha256:abcd1234"},
-				},
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
+					Pipelines: []konfluxv1alpha1.PipelineSpec{
+						{Name: "docker-build-oci-ta-min", Bundle: "quay.io/custom/pipeline@sha256:abcd1234"},
+					},
+				}
+			})
 
 			By("verifying the bundle was overridden and other defaults remain")
 			Eventually(func(g Gomega) {
@@ -1128,13 +1128,13 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("updating the CR to remove fbc-builder")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
-				Pipelines: []konfluxv1alpha1.PipelineSpec{
-					{Name: "fbc-builder", Removed: true},
-				},
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
+					Pipelines: []konfluxv1alpha1.PipelineSpec{
+						{Name: "fbc-builder", Removed: true},
+					},
+				}
+			})
 
 			By("verifying fbc-builder was removed and other defaults remain")
 			Eventually(func(g Gomega) {
@@ -1157,13 +1157,13 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("updating the CR with a custom pipeline")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
-				Pipelines: []konfluxv1alpha1.PipelineSpec{
-					{Name: "custom-pipeline", Bundle: "quay.io/custom/my-pipeline@sha256:xyz789"},
-				},
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
+					Pipelines: []konfluxv1alpha1.PipelineSpec{
+						{Name: "custom-pipeline", Bundle: "quay.io/custom/my-pipeline@sha256:xyz789"},
+					},
+				}
+			})
 
 			By("verifying the custom pipeline exists alongside defaults")
 			Eventually(func(g Gomega) {
@@ -1193,13 +1193,13 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("updating the CR with a bundle override")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
-				Pipelines: []konfluxv1alpha1.PipelineSpec{
-					{Name: "docker-build-oci-ta-min", Bundle: "quay.io/custom/pipeline@sha256:override123"},
-				},
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
+					Pipelines: []konfluxv1alpha1.PipelineSpec{
+						{Name: "docker-build-oci-ta-min", Bundle: "quay.io/custom/pipeline@sha256:override123"},
+					},
+				}
+			})
 
 			By("verifying the bundle was overridden but description is preserved")
 			Eventually(func(g Gomega) {
@@ -1368,13 +1368,13 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 			By("removing the current default pipeline without specifying a replacement")
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, buildService)).To(Succeed())
-			buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
-				Pipelines: []konfluxv1alpha1.PipelineSpec{
-					{Name: "docker-build-oci-ta-min", Removed: true},
-				},
-			}
-			Expect(k8sClient.Update(ctx, buildService)).To(Succeed())
+			testutil.UpdateWithRetry(ctx, k8sClient, buildService, func() {
+				buildService.Spec.PipelineConfig = &konfluxv1alpha1.PipelineConfigSpec{
+					Pipelines: []konfluxv1alpha1.PipelineSpec{
+						{Name: "docker-build-oci-ta-min", Removed: true},
+					},
+				}
+			})
 
 			By("verifying the controller auto-selected a new default pipeline")
 			Eventually(func(g Gomega) {
