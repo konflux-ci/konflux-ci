@@ -205,8 +205,8 @@ install_tekton_on_spoke() {
 
     echo "Installing Tekton Operator on spoke..."
     apply_tekton_operator_with_webhook_retry "${kubeconfig}"
-    kc "${kubeconfig}" wait --for=condition=Ready \
-        -l app=tekton-operator -n tekton-operator pod --timeout=10m
+    wait_deployments_available "${kubeconfig}" tekton-operator \
+        tekton-operator tekton-operator-webhook
 
     local waited=0
     until kc "${kubeconfig}" get tektonconfig config >/dev/null 2>&1; do
