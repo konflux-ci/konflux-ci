@@ -215,7 +215,10 @@ Required. Paste the security subagent result defined in step 2. Do not rewrite i
 Actionable suggestions with code examples. For each:
 
 - Explain the issue clearly
-- Show current code vs suggested
+- Always show both a concrete current-code snippet and a concrete suggested-code
+  snippet. Keep each snippet minimal, but make it directly copyable and tied to
+  the PR-head tree. When the exact fix is not a Go/code replacement, show the
+  current and suggested configuration, command, or test snippet instead.
 - Rate severity (minor nit, suggestion, concern)
 
 ### Regression Risks
