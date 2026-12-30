@@ -381,9 +381,9 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 		By("waiting for a source Secret created after the reference")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ui), ui)).To(Succeed())
-		ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = ref
-		Expect(k8sClient.Update(ctx, ui)).To(Succeed())
+		testutil.UpdateWithRetry(ctx, k8sClient, ui, func() {
+			ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = ref
+		})
 		Expect(k8sClient.Create(ctx, source)).To(Succeed())
 		DeferCleanup(testutil.DeleteAndWait, k8sClient, source)
 		expectBundle := func(g Gomega, bundle []byte) {
@@ -412,9 +412,9 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		Eventually(func(g Gomega) { expectBundle(g, secondCA) }).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
 		By("deselecting the dedicated CA and removing the owned bundle after the reference is cleared")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ui), ui)).To(Succeed())
-		ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = nil
-		Expect(k8sClient.Update(ctx, ui)).To(Succeed())
+		testutil.UpdateWithRetry(ctx, k8sClient, ui, func() {
+			ui.Spec.Proxy.Endpoints.KubeArchive.CABundleSecretRef = nil
+		})
 		Eventually(func(g Gomega) {
 			expectProxyKubeArchiveCA(g, readDeployment(g), "")
 			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, destinationKey, &corev1.ConfigMap{}))).To(BeTrue())
@@ -477,9 +477,9 @@ var _ = Describe("KubeArchive CA Secret publication", Serial, func() {
 		}
 
 		By("removing trust when the endpoint is disabled even if its source is missing")
-		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(ui), ui)).To(Succeed())
-		ui.Spec.Proxy.Endpoints.KubeArchive.Enabled = false
-		Expect(k8sClient.Update(ctx, ui)).To(Succeed())
+		testutil.UpdateWithRetry(ctx, k8sClient, ui, func() {
+			ui.Spec.Proxy.Endpoints.KubeArchive.Enabled = false
+		})
 		_, err = reconciler.Reconcile(ctx, request)
 		Expect(err).NotTo(HaveOccurred())
 		after := &appsv1.Deployment{}
