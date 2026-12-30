@@ -28,15 +28,12 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/tracking"
 )
 
 // HashSuffixLength is the number of characters to use from the hash for the suffix.
@@ -44,38 +41,31 @@ const HashSuffixLength = 10
 
 // HashedConfigMap handles ConfigMaps with content-based hash suffixes.
 // It creates new ConfigMaps when content changes (with new hash suffixes) and
-// cleans up old ConfigMaps that are no longer in use.
+// marks old ConfigMaps for deferred cleanup via the tracking client's
+// CleanupOrphans mechanism.
 type HashedConfigMap struct {
-	client       client.Client
-	scheme       *runtime.Scheme
-	baseName     string
-	namespace    string
-	dataKey      string
-	label        string
-	fieldManager string
+	tc        *tracking.Client
+	baseName  string
+	namespace string
+	dataKey   string
+	label     string
 }
 
 // New creates a new HashedConfigMap handler.
 //
 // Parameters:
-//   - c: The Kubernetes client for API operations
-//   - scheme: The runtime scheme for setting owner references
+//   - tc: The tracking client for applying with ownership and deferred cleanup
 //   - baseName: The base name for the ConfigMap (hash will be appended as suffix)
 //   - namespace: The namespace where ConfigMaps will be created
 //   - dataKey: The key to use in the ConfigMap's data field
 //   - label: The label key to mark managed ConfigMaps (value will be "true")
-//   - fieldManager: The field manager name for server-side apply operations
-func New(
-	c client.Client, scheme *runtime.Scheme, baseName, namespace, dataKey, label, fieldManager string,
-) *HashedConfigMap {
+func New(tc *tracking.Client, baseName, namespace, dataKey, label string) *HashedConfigMap {
 	return &HashedConfigMap{
-		client:       c,
-		scheme:       scheme,
-		baseName:     baseName,
-		namespace:    namespace,
-		dataKey:      dataKey,
-		label:        label,
-		fieldManager: fieldManager,
+		tc:        tc,
+		baseName:  baseName,
+		namespace: namespace,
+		dataKey:   dataKey,
+		label:     label,
 	}
 }
 
@@ -88,14 +78,12 @@ type Result struct {
 }
 
 // Apply creates or updates a ConfigMap with a content-based hash suffix using server-side apply.
-// It also cleans up old ConfigMaps that are no longer in use.
-//
-// The function:
-// 1. Generates a hash suffix from the content
-// 2. Creates or updates a ConfigMap with the hashed name using server-side apply
-// 3. Sets the owner reference for garbage collection
-// 4. Cleans up old ConfigMaps with the same base name but different hash suffixes
-func (h *HashedConfigMap) Apply(ctx context.Context, content string, owner client.Object) (*Result, error) {
+// The current ConfigMap is applied through the tracking client (ApplyOwned) so that it is
+// recorded in the tracked set. Previous ConfigMaps with the same base name and marker label
+// are marked for orphan cleanup via MarkForOrphanCleanup — they are not deleted inline.
+// CleanupOrphans, called at the end of a successful reconcile, removes them after the
+// Deployment has been retargeted to the new hash.
+func (h *HashedConfigMap) Apply(ctx context.Context, content string) (*Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Generate hash suffix for the ConfigMap name
@@ -122,21 +110,16 @@ func (h *HashedConfigMap) Apply(ctx context.Context, content string, owner clien
 		},
 	}
 
-	// Set owner reference
-	if err := controllerutil.SetControllerReference(owner, configMap, h.scheme); err != nil {
-		return nil, fmt.Errorf("failed to set owner reference: %w", err)
-	}
-
-	// Apply using server-side apply
-	patchOpts := []client.PatchOption{client.FieldOwner(h.fieldManager), client.ForceOwnership}
-	if err := h.client.Patch(ctx, configMap, kubernetes.SSAPatch, patchOpts...); err != nil {
+	// Apply through the tracking client. ApplyOwned sets ownership labels,
+	// controller reference, and records the ConfigMap in the tracked set.
+	if err := h.tc.ApplyOwned(ctx, configMap); err != nil {
 		return nil, fmt.Errorf("failed to apply ConfigMap %s: %w", configMapName, err)
 	}
 
-	// Clean up old ConfigMaps
-	if err := h.cleanupOld(ctx, configMapName); err != nil {
-		log.Error(err, "Failed to cleanup old ConfigMaps")
-		// Don't return error - cleanup failure shouldn't block
+	// Mark previous hashed ConfigMaps for deferred cleanup.
+	if err := h.markPreviousForCleanup(ctx, configMapName); err != nil {
+		log.Error(err, "Failed to mark previous ConfigMaps for cleanup")
+		// Don't return error - marking failure shouldn't block
 	}
 
 	return &Result{
@@ -145,8 +128,10 @@ func (h *HashedConfigMap) Apply(ctx context.Context, content string, owner clien
 	}, nil
 }
 
-// cleanupOld removes old ConfigMaps that are no longer in use.
-func (h *HashedConfigMap) cleanupOld(ctx context.Context, currentConfigMapName string) error {
+// markPreviousForCleanup labels previous hashed ConfigMaps with the owner label
+// so that CleanupOrphans can find and delete them. They are not added to the
+// tracked set, so CleanupOrphans treats them as orphans.
+func (h *HashedConfigMap) markPreviousForCleanup(ctx context.Context, currentConfigMapName string) error {
 	log := logf.FromContext(ctx)
 
 	// List all ConfigMaps with the managed label
@@ -155,20 +140,21 @@ func (h *HashedConfigMap) cleanupOld(ctx context.Context, currentConfigMapName s
 		h.label: "true",
 	})
 
-	if err := h.client.List(ctx, configMapList,
+	if err := h.tc.List(ctx, configMapList,
 		client.InNamespace(h.namespace),
 		client.MatchingLabelsSelector{Selector: labelSelector},
 	); err != nil {
 		return fmt.Errorf("failed to list ConfigMaps: %w", err)
 	}
 
-	// Delete ConfigMaps that are not the current one
+	// Mark previous ConfigMaps (same base name, different hash) for cleanup
 	prefix := h.baseName + "-"
-	for _, cm := range configMapList.Items {
+	for i := range configMapList.Items {
+		cm := &configMapList.Items[i]
 		if cm.Name != currentConfigMapName && strings.HasPrefix(cm.Name, prefix) {
-			log.Info("Deleting old hashed ConfigMap", "name", cm.Name)
-			if err := h.client.Delete(ctx, &cm); err != nil && !errors.IsNotFound(err) {
-				log.Error(err, "Failed to delete old ConfigMap", "name", cm.Name)
+			log.Info("Marking previous hashed ConfigMap for cleanup", "name", cm.Name)
+			if err := h.tc.MarkForOrphanCleanup(ctx, cm); err != nil {
+				log.Error(err, "Failed to mark ConfigMap for cleanup", "name", cm.Name)
 			}
 		}
 	}
