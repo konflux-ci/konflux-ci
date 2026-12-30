@@ -87,6 +87,56 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		}
 	})
 
+	It("has Ready syncer-service workload-controller on the hub", func() {
+		ctx := context.Background()
+		Eventually(func(g Gomega) {
+			deploy := &appsv1.Deployment{}
+			g.Expect(hubClient.Get(ctx, types.NamespacedName{
+				Name:      syncerServiceDeployment,
+				Namespace: syncerServiceNamespace,
+			}, deploy)).To(Succeed())
+			g.Expect(deploy.Status.ReadyReplicas).To(BeNumerically(">=", 1),
+				"syncer-service ReadyReplicas")
+		}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		// Hub RBAC tighten (#10720): Secrets get only; keep workload list/watch.
+		By("asserting hub workload-controller Secret get allow and mutate deny")
+		secGet, err := hubServiceAccountCan(ctx, syncerServiceNamespace, syncerServiceAccount,
+			"get", "", "secrets", smokeNamespace, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secGet).To(BeTrue(), "hub syncer SA must get secrets")
+
+		for _, verb := range []string{"create", "update", "patch", "delete"} {
+			denied, err := hubServiceAccountCan(ctx, syncerServiceNamespace, syncerServiceAccount,
+				verb, "", "secrets", smokeNamespace, "")
+			Expect(err).NotTo(HaveOccurred(), "hub syncer SA secrets %s", verb)
+			Expect(denied).To(BeFalse(),
+				"hub syncer SA must not %s secrets (rbac-tighten-patch)", verb)
+		}
+
+		for _, verb := range []string{"get", "list", "watch"} {
+			ok, err := hubServiceAccountCan(ctx, syncerServiceNamespace, syncerServiceAccount,
+				verb, "kueue.x-k8s.io", "workloads", smokeNamespace, "")
+			Expect(err).NotTo(HaveOccurred(), "hub syncer SA workloads %s", verb)
+			Expect(ok).To(BeTrue(), "hub syncer SA must %s workloads", verb)
+		}
+
+		for _, check := range []struct {
+			verb, group, resource string
+		}{
+			{"create", "", "persistentvolumeclaims"},
+			{"create", "", "serviceaccounts"},
+		} {
+			denied, err := hubServiceAccountCan(ctx, syncerServiceNamespace, syncerServiceAccount,
+				check.verb, check.group, check.resource, smokeNamespace, "")
+			Expect(err).NotTo(HaveOccurred(),
+				"hub syncer SA %s %s", check.verb, check.resource)
+			Expect(denied).To(BeFalse(),
+				"hub syncer SA must not %s %s (removed by rbac-tighten-patch)",
+				check.verb, check.resource)
+		}
+	})
+
 	It("has Ready MultiKueue tenant-sync with CronJob using the operator image", func() {
 		Eventually(func(g Gomega) {
 			cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}
@@ -482,6 +532,95 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		}
 	})
 
+	// #10720 AC2: syncer copies the annotated PaC git-auth Secret hub→spoke.
+	// Kind stand-in: pre-created Secret + annotation (not a real PaC webhook).
+	It("syncs a PaC git-auth Secret to the spoke for an annotated MultiKueue PipelineRun", func() {
+		ctx := context.Background()
+		secretName := fmt.Sprintf("pac-git-auth-%d", time.Now().UnixNano())
+		hubSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      secretName,
+				Namespace: smokeNamespace,
+			},
+			Type: corev1.SecretTypeBasicAuth,
+			StringData: map[string]string{
+				"username": "syncer-smoke-user",
+				"password": "syncer-smoke-token",
+			},
+		}
+		Expect(hubClient.Create(ctx, hubSecret)).To(Succeed())
+		DeferCleanup(func() {
+			_ = crclient.IgnoreNotFound(hubClient.Delete(context.Background(), hubSecret))
+			for _, s := range spokes {
+				_ = crclient.IgnoreNotFound(s.client.Delete(context.Background(), &corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: smokeNamespace},
+				}))
+			}
+		})
+
+		pr, err := loadSmokePipelineRun()
+		Expect(err).NotTo(HaveOccurred())
+		if pr.Annotations == nil {
+			pr.Annotations = map[string]string{}
+		}
+		pr.Annotations[pacGitAuthSecretAnnotation] = secretName
+		Expect(hubClient.Create(ctx, pr)).To(Succeed())
+		prName := pr.Name
+		Expect(prName).NotTo(BeEmpty())
+		DeferCleanup(func(ctx context.Context) {
+			Expect(deletePipelineRun(ctx, prName)).To(Succeed())
+		})
+
+		var winner string
+		Eventually(func(g Gomega) {
+			bySpoke, hubPods := pipelineRunPodCounts(g, prName)
+			g.Expect(hubPods).To(BeNumerically("==", 0))
+			found := make([]string, 0, 1)
+			for name, n := range bySpoke {
+				if n > 0 {
+					found = append(found, name)
+				}
+			}
+			g.Expect(found).To(HaveLen(1), "pod counts=%v", bySpoke)
+			winner = found[0]
+		}).WithTimeout(7*time.Minute + 30*time.Second).WithPolling(5 * time.Second).Should(Succeed())
+
+		var spokeClient crclient.Client
+		for i := range spokes {
+			if spokes[i].name == winner {
+				spokeClient = spokes[i].client
+				break
+			}
+		}
+		Expect(spokeClient).NotTo(BeNil(), "winner spoke %s", winner)
+
+		Eventually(func(g Gomega) {
+			got := &corev1.Secret{}
+			g.Expect(spokeClient.Get(ctx, types.NamespacedName{
+				Name: secretName, Namespace: smokeNamespace,
+			}, got)).To(Succeed(), "spoke %s missing synced Secret", winner)
+			g.Expect(got.Type).To(Equal(corev1.SecretTypeBasicAuth))
+			g.Expect(string(got.Data["username"])).To(Equal("syncer-smoke-user"))
+			g.Expect(string(got.Data["password"])).To(Equal("syncer-smoke-token"))
+		}).WithTimeout(2 * time.Minute).WithPolling(2 * time.Second).Should(Succeed())
+
+		By("asserting the PaC git-auth Secret is absent on idle (non-executing) spokes")
+		for _, s := range spokes {
+			if s.name == winner {
+				continue
+			}
+			err := s.client.Get(ctx, types.NamespacedName{
+				Name: secretName, Namespace: smokeNamespace,
+			}, &corev1.Secret{})
+			Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+				"spoke %s must not have Secret/%s (only executing spoke %s): %v",
+				s.name, secretName, winner, err)
+		}
+
+		GinkgoWriter.Printf("  synced Secret/%s to spoke %s for PipelineRun %s\n",
+			secretName, winner, prName)
+	})
+
 	It("schedules a smoke PipelineRun onto a spoke and mirrors Succeeded on the hub", func() {
 		pr, err := loadSmokePipelineRun()
 		Expect(err).NotTo(HaveOccurred())
@@ -803,19 +942,34 @@ func spokeSACan(ctx context.Context, s spokeTarget, verb, group, resource, names
 func spokeServiceAccountCan(
 	ctx context.Context, s spokeTarget, saName, verb, group, resource, namespace, name string,
 ) (bool, error) {
+	return impersonatedSACan(ctx, s.context, "spoke "+s.name,
+		tenantsync.MultiKueueServiceAccountNamespace, saName,
+		verb, group, resource, namespace, name)
+}
+
+// hubServiceAccountCan runs a SelfSubjectAccessReview as <ns>/<sa> on the hub.
+func hubServiceAccountCan(
+	ctx context.Context, saNS, saName, verb, group, resource, namespace, name string,
+) (bool, error) {
+	return impersonatedSACan(ctx, defaultHubContext, "hub",
+		saNS, saName, verb, group, resource, namespace, name)
+}
+
+func impersonatedSACan(
+	ctx context.Context, kubeContext, label, saNS, saName, verb, group, resource, namespace, name string,
+) (bool, error) {
 	restCfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
 		clientcmd.NewDefaultClientConfigLoadingRules(),
-		&clientcmd.ConfigOverrides{CurrentContext: s.context},
+		&clientcmd.ConfigOverrides{CurrentContext: kubeContext},
 	).ClientConfig()
 	if err != nil {
-		return false, fmt.Errorf("spoke %s rest config: %w", s.name, err)
+		return false, fmt.Errorf("%s rest config: %w", label, err)
 	}
 	impCfg := rest.CopyConfig(restCfg)
-	impCfg.Impersonate.UserName = "system:serviceaccount:" +
-		tenantsync.MultiKueueServiceAccountNamespace + ":" + saName
+	impCfg.Impersonate.UserName = "system:serviceaccount:" + saNS + ":" + saName
 	impKube, err := kubernetes.NewForConfig(impCfg)
 	if err != nil {
-		return false, fmt.Errorf("spoke %s impersonating %s: %w", s.name, saName, err)
+		return false, fmt.Errorf("%s impersonating %s/%s: %w", label, saNS, saName, err)
 	}
 	sar := &authorizationv1.SelfSubjectAccessReview{
 		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
@@ -830,7 +984,7 @@ func spokeServiceAccountCan(
 	}
 	out, err := impKube.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, sar, metav1.CreateOptions{})
 	if err != nil {
-		return false, fmt.Errorf("spoke %s SelfSubjectAccessReview as %s: %w", s.name, saName, err)
+		return false, fmt.Errorf("%s SelfSubjectAccessReview as %s/%s: %w", label, saNS, saName, err)
 	}
 	return out.Status.Allowed, nil
 }

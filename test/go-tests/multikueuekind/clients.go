@@ -50,6 +50,16 @@ const (
 	// tenantSyncScheduleWait covers activeDeadlineSeconds (300s) + one
 	// schedule tick (* * * * *) + margin when waiting on the CronJob.
 	tenantSyncScheduleWait = 6 * time.Minute
+
+	// Kind hub manual syncer-service deploy (#10720 PR2).
+	syncerServiceNamespace  = "syncer-service"
+	syncerServiceDeployment = "workload-controller"
+	// syncerServiceAccount is the hub SA bound to ClusterRole workload-controller
+	// (release YAML; RBAC tightened in rbac-tighten-patch.yaml).
+	syncerServiceAccount = "workload-controller"
+	// pipelinesascode.tekton.dev/git-auth-secret — fixture annotation for Kind
+	// (full PaC GitHub App is not required; SKIP_SECRETS defaults true).
+	pacGitAuthSecretAnnotation = "pipelinesascode.tekton.dev/git-auth-secret"
 )
 
 // spokeTarget is one Kind spoke cluster under test.
