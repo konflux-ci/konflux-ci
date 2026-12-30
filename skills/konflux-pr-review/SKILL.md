@@ -7,23 +7,26 @@ description: >-
 
 # PR Code Review
 
-Review a pull request in konflux-ci/konflux-ci. Run the review from a checkout
-whose HEAD is the pull-request head. In a Fullsend run, that checkout is
-already provided; do not clone the repository or create a second checkout.
-Outside Fullsend, a worktree is acceptable and preferred when the current
-checkout is not the pull-request head; keep the main workspace on its current
-branch.
+Review a pull request in konflux-ci/konflux-ci. Run the review from the full
+pull-request-head clone. In a Fullsend run,
+`scripts/konflux-review-preflight.sh` clones the repository at the PR head into
+`$FULLSEND_OUTPUT_DIR/pr-head`; do not create a second checkout. Outside
+Fullsend, a worktree is acceptable and preferred when the current checkout is
+not the pull-request head; keep the main workspace on its current branch.
 
 ## Preflight
 
 In a Fullsend run, run `bash scripts/konflux-review-preflight.sh` before this
-skill. If it exits non-zero, stop and report `missing-context`; do not review
-from a changed-files-only tree.
+skill. It fetches PR metadata from the GitHub API, clones the repository at the
+PR head to `$FULLSEND_OUTPUT_DIR/pr-head`, and verifies that the diff is
+non-empty. If it exits non-zero, stop and report `missing-context`; do not
+review from a changed-files-only tree.
 
 Outside Fullsend, create or enter a worktree at the pull-request head when
-needed, then apply the same checks: verify that `git rev-parse HEAD` equals the
-pull request's `headRefOid`, and verify that the diff against the resolved base
-is non-empty. If either check fails, stop and report `missing-context`.
+needed, then apply the same checks: verify that the full pull-request-head tree
+is available, verify that `git rev-parse HEAD` equals the pull request's
+`headRefOid`, and verify that the diff against the resolved base is non-empty.
+If any check fails, stop and report `missing-context`.
 
 Every review includes the CWE security subagent below. The structured
 review is incomplete until that subagent has returned.
@@ -60,9 +63,9 @@ use that read-only shim instead of `gh api` for API calls. Otherwise use
 
 ## 2. Resolve the base ref and run the CWE subagent
 
-Use the pull-request-head checkout for every remaining step. In Fullsend, stay
-in the provided checkout. Outside Fullsend, stay in the checkout or worktree
-selected for this review; do not modify the main workspace branch.
+Use the pull-request-head clone for every remaining step. In Fullsend, stay in
+`$FULLSEND_OUTPUT_DIR/pr-head`. Outside Fullsend, stay in the checkout or
+worktree selected for this review; do not modify the main workspace branch.
 
 ### Resolve the base ref
 
@@ -86,22 +89,22 @@ This skill is the request for that security review. Do not skip it because the c
 - `run_in_background`: false
 - Omit `model`. The subagent then uses the same model as the parent. Do not pass a different model slug.
 - Do not resume a previous security-review agent
-- `Full Repository Path`: absolute path of the full pull-request-head checkout,
-  not the main workspace or a changed-files-only tree
+- `Full Repository Path`: absolute path of the full pull-request-head clone,
+  not the read-only default-branch checkout or a changed-files-only tree
 - `Diff`: `branch changes`
 - `Base Branch`: the resolved `BASE_REF`, or `baseRefName` when the local base is unavailable
 
 Use this prompt exactly:
 
 ```text
-Full Repository Path: <checkout absolute path>
+Full Repository Path: <clone absolute path>
 Diff: branch changes
 Base Branch: <BASE_REF, or baseRefName when the local base is unavailable>
 Head SHA: <headRefOid from step 1>
 Custom Instructions:
 Review only the changes in this diff. Judge them against CWE-699 Software Development and its descendant weaknesses (https://cwe.mitre.org/data/definitions/699.html).
 
-Before reviewing, verify that `git rev-parse HEAD` equals the Head SHA above and that the diff against the base branch is non-empty. If either check fails, reply with only "CWE security review missing context: <reason>" where <reason> is "HEAD does not match pull-request head" or "diff is empty or unreadable".
+Before reviewing, verify that the full repository path exists and is non-empty, that `git -C <full repository path> rev-parse HEAD` equals the Head SHA above, and that the diff against the base branch is non-empty. If any check fails, reply with only "CWE security review missing context: <reason>" where <reason> is "full repository path is unavailable", "HEAD does not match pull-request head", or "diff is empty or unreadable".
 
 Report a weakness only when this change introduces it or surfaces it.
 - Introduced: the weakness is new in this diff.

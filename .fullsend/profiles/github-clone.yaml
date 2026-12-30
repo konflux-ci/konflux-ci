@@ -1,0 +1,26 @@
+---
+id: konflux-github-clone
+display_name: Konflux GitHub Clone (read-only)
+description: GitHub Git clone and fetch access for the Konflux review agent
+category: source_control
+credentials:
+  - name: api_token
+    description: GitHub token used by the Git CLI
+    env_vars: [GH_TOKEN]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+endpoints:
+  - host: github.com
+    port: 443
+    protocol: rest
+    enforcement: enforce
+    rules:
+      - allow: { method: GET, path: "/konflux-ci/konflux-ci.git/**" }
+      - allow: { method: HEAD, path: "/konflux-ci/konflux-ci.git/**" }
+      - allow: { method: OPTIONS, path: "/konflux-ci/konflux-ci.git/**" }
+      - allow:
+          method: POST
+          path: "/konflux-ci/konflux-ci.git/git-upload-pack"
+binaries:
+  - "**/git"
