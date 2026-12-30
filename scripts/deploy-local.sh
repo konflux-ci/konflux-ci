@@ -410,8 +410,8 @@ if [ "${INSTALL_METHOD}" != "none" ]; then
     echo "Step 4: Waiting for operator"
     echo "========================================="
     echo "Waiting for operator deployment..."
-    kubectl wait --for=condition=Available \
-        deployment/konflux-operator-controller-manager \
+    # Unlike condition=Available, rollout status waits for the new pod when the image changed.
+    kubectl rollout status deployment/konflux-operator-controller-manager \
         -n konflux-operator \
         --timeout=5m
 
