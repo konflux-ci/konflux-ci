@@ -23,6 +23,11 @@ host_files:
   - src: env/konflux-review.env
     dest: /sandbox/workspace/.env.d/review.env
     expand: true
+forge:
+  github:
+    openshell:
+      profiles:
+        - profiles/github-clone.yaml
 trigger: >
   event.transition.kind == "comment_added"
   && has(event.entity.linked_change_proposal)

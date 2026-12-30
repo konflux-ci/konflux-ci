@@ -43,10 +43,13 @@ shell. Do not ask for them.
    bash scripts/konflux-review-preflight.sh
    ```
 
-   The script verifies that the checkout is at the PR head and that the PR
-   diff is non-empty. If it exits non-zero, overwrite the provisional result
-   with `action: "failure"` and `reason: "missing-context"` and stop. Do not
-   review from a changed-files-only tree.
+   The script fetches PR metadata from the GitHub API and clones the
+   repository into `$FULLSEND_OUTPUT_DIR/pr-head` at the PR head. It verifies
+   that the PR diff is non-empty. Use that clone as the full repository path
+   for the review and the CWE subagent. If it
+   exits non-zero, overwrite the provisional result with `action: "failure"`
+   and `reason: "missing-context"` and stop. Do not review from a
+   changed-files-only tree.
 
    A lock-file-only PR uses `action` `approve`, with `pr_number`,
    `repo`, `head_sha`, `body`, and `risk_assessment`
