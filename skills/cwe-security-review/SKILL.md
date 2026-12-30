@@ -107,9 +107,10 @@ Example description:
 CWE-78 Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection'). Introduced. The new shell step interpolates the PR title into a command.
 ```
 
-If the diff cannot be read, do not invent weaknesses. Fail the review
-for missing context instead of adding CWE rows. That failure has no
-acknowledgment sentence.
+If the diff is empty, unreadable, or not associated with the pull-request head,
+reply with only `CWE security review missing context: <reason>`. Do not report
+“No CWE-699 weaknesses introduced or surfaced” in that case, and do not add
+CWE rows. That failure has no acknowledgment sentence.
 
 If the diff is readable and this pass still cannot be finished, add one
 finding and no weakness rows:

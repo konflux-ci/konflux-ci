@@ -37,6 +37,17 @@ shell. Do not ask for them.
    below, run `fullsend-check-output`, and exit. Do not continue to
    step 3.
 
+   Before invoking `konflux-pr-review`, run:
+
+   ```bash
+   bash scripts/konflux-review-preflight.sh
+   ```
+
+   The script verifies that the checkout is at the PR head and that the PR
+   diff is non-empty. If it exits non-zero, overwrite the provisional result
+   with `action: "failure"` and `reason: "missing-context"` and stop. Do not
+   review from a changed-files-only tree.
+
    A lock-file-only PR uses `action` `approve`, with `pr_number`,
    `repo`, `head_sha`, `body`, and `risk_assessment`
    (`score` 1, `level` `low`, rationale that the diff is only lock

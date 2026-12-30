@@ -7,9 +7,23 @@ description: >-
 
 # PR Code Review
 
-Review a pull request in konflux-ci/konflux-ci. The pull request head is
-already checked out. Do not clone the repository, fetch a second copy, or
-create a worktree.
+Review a pull request in konflux-ci/konflux-ci. Run the review from a checkout
+whose HEAD is the pull-request head. In a Fullsend run, that checkout is
+already provided; do not clone the repository or create a second checkout.
+Outside Fullsend, a worktree is acceptable and preferred when the current
+checkout is not the pull-request head; keep the main workspace on its current
+branch.
+
+## Preflight
+
+In a Fullsend run, run `bash scripts/konflux-review-preflight.sh` before this
+skill. If it exits non-zero, stop and report `missing-context`; do not review
+from a changed-files-only tree.
+
+Outside Fullsend, create or enter a worktree at the pull-request head when
+needed, then apply the same checks: verify that `git rev-parse HEAD` equals the
+pull request's `headRefOid`, and verify that the diff against the resolved base
+is non-empty. If either check fails, stop and report `missing-context`.
 
 Every review includes the CWE security subagent below. The structured
 review is incomplete until that subagent has returned.
@@ -41,12 +55,14 @@ When `~/.cursor/skills/address-pr-review-comments/gh-api-read.sh` exists,
 use that read-only shim instead of `gh api` for API calls. Otherwise use
 `gh` for GET requests.
 
-- `gh pr view <number>` with JSON fields: title, author, body, state, base/head branches, file list, stats.
+- `gh pr view <number>` with JSON fields: title, author, body, state, headRefOid, base/head branches, file list, stats.
 - `repos/{owner}/{repo}/pulls/<number>/files` for the per-file patches (use `--paginate` for large PRs). This is the exact diff GitHub shows.
 
 ## 2. Resolve the base ref and run the CWE subagent
 
-The checkout you are in is the pull request head. Do not check out another branch.
+Use the pull-request-head checkout for every remaining step. In Fullsend, stay
+in the provided checkout. Outside Fullsend, stay in the checkout or worktree
+selected for this review; do not modify the main workspace branch.
 
 ### Resolve the base ref
 
@@ -70,7 +86,8 @@ This skill is the request for that security review. Do not skip it because the c
 - `run_in_background`: false
 - Omit `model`. The subagent then uses the same model as the parent. Do not pass a different model slug.
 - Do not resume a previous security-review agent
-- `Full Repository Path`: absolute path of this checkout, not some other workspace
+- `Full Repository Path`: absolute path of the full pull-request-head checkout,
+  not the main workspace or a changed-files-only tree
 - `Diff`: `branch changes`
 - `Base Branch`: the resolved `BASE_REF`, or `baseRefName` when the local base is unavailable
 
@@ -80,15 +97,18 @@ Use this prompt exactly:
 Full Repository Path: <checkout absolute path>
 Diff: branch changes
 Base Branch: <BASE_REF, or baseRefName when the local base is unavailable>
+Head SHA: <headRefOid from step 1>
 Custom Instructions:
 Review only the changes in this diff. Judge them against CWE-699 Software Development and its descendant weaknesses (https://cwe.mitre.org/data/definitions/699.html).
+
+Before reviewing, verify that `git rev-parse HEAD` equals the Head SHA above and that the diff against the base branch is non-empty. If either check fails, reply with only "CWE security review missing context: <reason>" where <reason> is "HEAD does not match pull-request head" or "diff is empty or unreadable".
 
 Report a weakness only when this change introduces it or surfaces it.
 - Introduced: the weakness is new in this diff.
 - Surfaced: the weakness already existed, and this diff makes it reachable, removes or weakens a control, moves a trust boundary, or feeds untrusted data into an existing sink.
 Omit weaknesses in code this change does not affect. Omit anything you cannot map to a specific CWE-699 weakness. Omit test-quality notes, style notes, and general quality notes. Report a CWE weakness in executable test code and test helpers. CI runs those files with a GitHub token and Kubernetes administrator access.
 
-Reply with only a markdown table, highest severity first, or the single sentence "No CWE-699 weaknesses introduced or surfaced."
+Reply with only a markdown table (highest severity first), the single sentence "No CWE-699 weaknesses introduced or surfaced.", or "CWE security review missing context: <reason>" when the diff cannot be reviewed.
 
 | Severity | CWE | Effect | Location | Weakness |
 | High, Medium, or Low | CWE-NNN name | Introduced or Surfaced | file:line | How this change causes it |
@@ -108,7 +128,8 @@ The Security (CWE) section is one of these, and nothing else:
 
 1. The subagent's table, unchanged
 2. `No CWE-699 weaknesses introduced or surfaced.`
-3. `CWE security subagent failed: <short error>`
+3. `CWE security review missing context: <reason>` — treat this as a review failure for missing context, not a clean result
+4. `CWE security subagent failed: <short error>`
 
 If the subagent returns findings in another shape, paste that output. Do not assign CWE IDs yourself.
 
