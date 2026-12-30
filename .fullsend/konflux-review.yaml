@@ -3,7 +3,7 @@
 # the stock review harness (result schema, post-script, review role) and
 # replaces the prompt. Re-pin base when the fleet's fullsend release
 # moves; this file does not vendor the upstream prompt.
-base: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/review.yaml#sha256=c31ab2ff59b288ad1b8e3755751549c00c1606649cdb239bbbe5df58ba6f3112
+base: https://raw.githubusercontent.com/fullsend-ai/agents/3436762c7c2e0d1ad3a65dadf370b14fd568e7d8/harness/review.yaml#sha256=a049e0b79b35995bfd97bae831e450072d882d79295e38d3ca6b5068a9f6cd48
 agent: agents/konflux-review.md
 slug: konflux-review
 # The harness-run job exports ISSUE_NUMBER and FULLSEND_WORK_ITEM_URL. The
@@ -25,6 +25,8 @@ host_files:
     expand: true
 forge:
   github:
+    providers:
+      - providers/github-clone.yaml
     openshell:
       profiles:
         - profiles/github-clone.yaml
