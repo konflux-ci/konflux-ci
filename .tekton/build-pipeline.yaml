@@ -595,7 +595,7 @@ spec:
       - name: name
         value: rpms-signature-scan
       - name: bundle
-        value: quay.io/konflux-ci/tekton-catalog/task-rpms-signature-scan:0.2.2@sha256:014e3ba6a5df67eddfcc495b027c0fee5350a38df87f0efbd6918e0d5e4d2677
+        value: quay.io/konflux-ci/tekton-catalog/task-rpms-signature-scan:0.2.2@sha256:d6e62cf618b54765f830eda707ce245b8d4c93e5753a949ce2af6b1cd9b74044
       - name: kind
         value: task
       resolver: bundles
