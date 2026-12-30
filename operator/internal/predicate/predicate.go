@@ -20,6 +20,7 @@ import (
 	"maps"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -126,6 +127,39 @@ var DeploymentReadinessPredicate = predicate.Funcs{
 			oldDep.Status.UnavailableReplicas != newDep.Status.UnavailableReplicas ||
 			oldDep.Status.UpdatedReplicas != newDep.Status.UpdatedReplicas ||
 			oldDep.Status.Replicas != newDep.Status.Replicas
+	},
+	CreateFunc: func(e event.CreateEvent) bool {
+		return true
+	},
+	DeleteFunc: func(e event.DeleteEvent) bool {
+		return true
+	},
+	GenericFunc: func(e event.GenericEvent) bool {
+		return true
+	},
+}
+
+// CronJobStatusPredicate extends IgnoreStatusUpdatesPredicate by also
+// triggering when a CronJob's scheduling/execution status changes
+// (LastScheduleTime, LastSuccessfulTime, or Active empty/non-empty transition).
+var CronJobStatusPredicate = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		if e.ObjectOld == nil || e.ObjectNew == nil {
+			return true
+		}
+		if generationOrMetadataChanged(e.ObjectOld, e.ObjectNew) {
+			return true
+		}
+		oldCJ, ok1 := e.ObjectOld.(*batchv1.CronJob)
+		newCJ, ok2 := e.ObjectNew.(*batchv1.CronJob)
+		if !ok1 || !ok2 {
+			return true
+		}
+		oldActive := len(oldCJ.Status.Active) > 0
+		newActive := len(newCJ.Status.Active) > 0
+		return oldActive != newActive ||
+			!apiequality.Semantic.DeepEqual(oldCJ.Status.LastScheduleTime, newCJ.Status.LastScheduleTime) ||
+			!apiequality.Semantic.DeepEqual(oldCJ.Status.LastSuccessfulTime, newCJ.Status.LastSuccessfulTime)
 	},
 	CreateFunc: func(e event.CreateEvent) bool {
 		return true

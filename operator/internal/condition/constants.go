@@ -94,4 +94,16 @@ const (
 	// ReasonBundleDistributionDisabled indicates that cluster CA bundle distribution is
 	// intentionally disabled (either explicitly or via platform default).
 	ReasonBundleDistributionDisabled = "BundleDistributionDisabled"
+
+	// ReasonCronJobNeverRun indicates that the CronJob has not been scheduled yet.
+	ReasonCronJobNeverRun = "CronJobNeverRun"
+
+	// ReasonCronJobRunning indicates that the CronJob currently has an active Job.
+	ReasonCronJobRunning = "CronJobRunning"
+
+	// ReasonCronJobLastRunSucceeded indicates that the CronJob's last scheduled run succeeded.
+	ReasonCronJobLastRunSucceeded = "CronJobLastRunSucceeded"
+
+	// ReasonCronJobLastRunFailed indicates that the CronJob's last scheduled run did not succeed.
+	ReasonCronJobLastRunFailed = "CronJobLastRunFailed"
 )

@@ -18,9 +18,11 @@ package predicate
 
 import (
 	"testing"
+	"time"
 
 	"github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -526,4 +528,78 @@ func TestMetricsTLSSecretNamedPredicate(t *testing.T) {
 			Namespace: "operand-ns",
 		}},
 	})).To(gomega.BeFalse(), "empty config name must not watch custom secrets")
+}
+
+func TestCronJobStatusPredicate_UpdateFunc(t *testing.T) {
+	t1 := metav1.NewTime(time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC))
+	t2 := metav1.NewTime(time.Date(2026, 1, 1, 11, 0, 0, 0, time.UTC))
+
+	t.Run("nil or non-CronJob objects trigger reconciliation", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		g.Expect(CronJobStatusPredicate.UpdateFunc(event.UpdateEvent{})).To(gomega.BeTrue())
+		g.Expect(CronJobStatusPredicate.UpdateFunc(event.UpdateEvent{
+			ObjectOld: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+			ObjectNew: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+		})).To(gomega.BeTrue())
+	})
+
+	tests := []struct {
+		name     string
+		old      *batchv1.CronJob
+		new      *batchv1.CronJob
+		expected bool
+	}{
+		{
+			name:     "unchanged status does not trigger",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t1, LastSuccessfulTime: &t1}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t1, LastSuccessfulTime: &t1}},
+			expected: false,
+		},
+		{
+			name:     "generation change triggers reconciliation",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 2}},
+			expected: true,
+		},
+		{
+			name:     "LastScheduleTime change triggers reconciliation",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t1}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t2}},
+			expected: true,
+		},
+		{
+			name:     "LastSuccessfulTime change triggers reconciliation",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t1}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{LastScheduleTime: &t1, LastSuccessfulTime: &t1}},
+			expected: true,
+		},
+		{
+			name:     "Active becoming non-empty triggers reconciliation",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{Active: []corev1.ObjectReference{{Name: "job-1"}}}},
+			expected: true,
+		},
+		{
+			name:     "Active becoming empty triggers reconciliation",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{Active: []corev1.ObjectReference{{Name: "job-1"}}}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}},
+			expected: true,
+		},
+		{
+			name:     "Active staying non-empty with different Job ref does not trigger",
+			old:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{Active: []corev1.ObjectReference{{Name: "job-1"}}}},
+			new:      &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Generation: 1}, Status: batchv1.CronJobStatus{Active: []corev1.ObjectReference{{Name: "job-2"}}}},
+			expected: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			g.Expect(CronJobStatusPredicate.UpdateFunc(event.UpdateEvent{
+				ObjectOld: tt.old,
+				ObjectNew: tt.new,
+			})).To(gomega.Equal(tt.expected))
+		})
+	}
 }
