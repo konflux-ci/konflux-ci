@@ -11,6 +11,17 @@ credentials:
     auth_style: bearer
     header_name: authorization
 endpoints:
+  - host: api.github.com
+    port: 443
+    protocol: rest
+    access: read-only
+    enforcement: enforce
+  - host: api.github.com
+    port: 443
+    protocol: graphql
+    access: read-only
+    enforcement: enforce
+    path: "/graphql"
   - host: github.com
     port: 443
     protocol: rest
@@ -23,4 +34,5 @@ endpoints:
           method: POST
           path: "/konflux-ci/konflux-ci.git/git-upload-pack"
 binaries:
+  - "**/gh"
   - "**/git"
