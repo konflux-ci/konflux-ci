@@ -12,6 +12,14 @@ resources:
 - konflux-self-access-reviewer.yaml
 - konflux-viewer-user-actions-core.yaml
 - konflux-kueue-visibility.yaml
+# Pipeline / integration runner identities (hub + spoke). Formerly owned by
+# Build Service / Integration Service; RBAC deploys on both installation types.
+- appstudio-pipelines-runner.yaml
+- konflux-integration-runner.yaml
+# Spoke-only (installation-types=spoke); skipped on standard/hub.
+- konflux-integration-runner-jobs.yaml
+# OpenShift only; KonfluxRBAC reconciler skips on plain Kubernetes.
+- appstudio-pipelines-scc.yaml
 # Deprecated
 # These ClusterRoles will be removed eventually
 - konflux-admin-user-actions-extra.yaml

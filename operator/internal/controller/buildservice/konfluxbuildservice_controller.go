@@ -22,7 +22,6 @@ import (
 	"fmt"
 
 	certmanagerv1 "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
-	securityv1 "github.com/openshift/api/security/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -142,13 +141,13 @@ type KonfluxBuildServiceReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles,resourceNames=build-service-leader-election-role,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=rolebindings,resourceNames=build-pipeline-config-read-only-binding;build-service-leader-election-rolebinding,verbs=bind
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=appstudio-pipelines-runner;build-service-manager-role;build-service-metrics-auth-role;build-service-metrics-reader,verbs=bind;escalate
+// appstudio-pipelines-runner is owned by KonfluxRBAC; Build Service only RoleBinds to it.
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=appstudio-pipelines-runner,verbs=bind
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=build-service-manager-role;build-service-metrics-auth-role;build-service-metrics-reader,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=build-pipeline-runner-rolebinding;build-service-manager-rolebinding;build-service-metrics-auth-rolebinding;prometheus-build-service-metrics-reader,verbs=bind
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=monitoring.coreos.com,resources=servicemonitors,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates;issuers,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,resourceNames=appstudio-pipelines-scc,verbs=get;patch;delete
-// +kubebuilder:rbac:groups=security.openshift.io,resources=securitycontextconstraints,verbs=create;list;watch
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -330,17 +329,6 @@ func (r *KonfluxBuildServiceReconciler) applyManifests(ctx context.Context, tc *
 				if err := applyPipelineConfigMerge(logf.FromContext(ctx), configMap, owner.Spec.PipelineConfig); err != nil {
 					return fmt.Errorf("failed to merge pipeline config: %w", err)
 				}
-			}
-		}
-
-		// Skip OpenShift SecurityContextConstraints when not running on OpenShift
-		if _, isSCC := obj.(*securityv1.SecurityContextConstraints); isSCC {
-			if r.ClusterInfo == nil || !r.ClusterInfo.IsOpenShift() {
-				log.V(1).Info("Skipping OpenShift-specific resource: not running on OpenShift",
-					"kind", "SecurityContextConstraints",
-					"name", obj.GetName(),
-				)
-				continue
 			}
 		}
 
@@ -528,12 +516,6 @@ func (r *KonfluxBuildServiceReconciler) SetupWithManager(mgr ctrl.Manager) error
 		Owns(&rbacv1.ClusterRoleBinding{}).
 		Owns(&certmanagerv1.Certificate{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Owns(&certmanagerv1.Issuer{}, builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate))
-
-	// Conditionally watch SCC only on OpenShift (the API doesn't exist on vanilla Kubernetes)
-	if r.ClusterInfo != nil && r.ClusterInfo.IsOpenShift() {
-		controllerBuilder = controllerBuilder.
-			Owns(&securityv1.SecurityContextConstraints{})
-	}
 
 	if r.TokenCreator != nil {
 		controllerBuilder = controllerBuilder.Owns(

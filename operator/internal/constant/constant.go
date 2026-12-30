@@ -22,6 +22,11 @@ const (
 	KonfluxOwnerLabel = "konflux.konflux-ci.dev/owner"
 	// KonfluxComponentLabel is the label used to identify which component a resource belongs to.
 	KonfluxComponentLabel = "konflux.konflux-ci.dev/component"
+	// InstallationTypesLabel is a single Konflux Spec.installationType value
+	// (e.g. "spoke") for which an embedded object should be applied. Absent or
+	// empty means all installation types. Do not put comma-separated lists in
+	// the value; Kubernetes labels allow only one value per key.
+	InstallationTypesLabel = "konflux.konflux-ci.dev/installation-types"
 	// KonfluxSingletonName is the required name of the cluster Konflux CR.
 	KonfluxSingletonName = "konflux"
 	// ConditionTypeReady is the condition type for overall readiness

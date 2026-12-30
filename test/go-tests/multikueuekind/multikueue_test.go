@@ -139,6 +139,41 @@ var _ = Describe("MultiKueue Kind smoke", func() {
 		}
 	})
 
+	It("has pipeline runner ClusterRoles on hub and spoke via KonfluxRBAC", func() {
+		hubRunnerRoles := []string{
+			"appstudio-pipelines-runner",
+			"konflux-integration-runner",
+		}
+		spokeOnlyRunnerRole := "konflux-integration-runner-jobs"
+
+		By("asserting hub (standard) has shared runner ClusterRoles and not the spoke-only jobs role")
+		Eventually(func(g Gomega) {
+			for _, name := range hubRunnerRoles {
+				cr := &rbacv1.ClusterRole{}
+				g.Expect(hubClient.Get(context.Background(), types.NamespacedName{Name: name}, cr)).To(Succeed(),
+					"hub ClusterRole %s", name)
+				g.Expect(cr.Labels).To(HaveKeyWithValue("konflux.konflux-ci.dev/component", "rbac"),
+					"hub ClusterRole %s owner component", name)
+			}
+			err := hubClient.Get(context.Background(), types.NamespacedName{Name: spokeOnlyRunnerRole}, &rbacv1.ClusterRole{})
+			g.Expect(apierrors.IsNotFound(err)).To(BeTrue(),
+				"hub must not have spoke-only ClusterRole %s", spokeOnlyRunnerRole)
+		}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+
+		By("asserting every spoke has shared runner ClusterRoles plus the spoke-only jobs role")
+		Eventually(func(g Gomega) {
+			for _, s := range spokes {
+				for _, name := range append(hubRunnerRoles, spokeOnlyRunnerRole) {
+					cr := &rbacv1.ClusterRole{}
+					g.Expect(s.client.Get(context.Background(), types.NamespacedName{Name: name}, cr)).To(Succeed(),
+						"spoke %s ClusterRole %s", s.name, name)
+					g.Expect(cr.Labels).To(HaveKeyWithValue("konflux.konflux-ci.dev/component", "rbac"),
+						"spoke %s ClusterRole %s owner component", s.name, name)
+				}
+			}
+		}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(Succeed())
+	})
+
 	It("has Ready MultiKueue tenant-sync with CronJob using the operator image", func() {
 		Eventually(func(g Gomega) {
 			cr := &konfluxv1alpha1.KonfluxMultiKueueTenantSync{}

@@ -4,9 +4,8 @@ resources:
   - https://github.com/konflux-ci/build-service/config/default?ref=ae53946bdfd428f14d3f7cd47b419f2c1d087073
   - build-pipeline-config.yaml
   - build-config-rolebinding.yaml
-  - appstudio-pipelines-runner.yaml
+  # appstudio-pipelines-runner + appstudio-pipelines-scc live under rbac/ (hub+spoke).
   - build-pipeline-runner-rolebinding.yaml
-  - appstudio-pipeline-scc.yaml
 
 namespace: build-service
 

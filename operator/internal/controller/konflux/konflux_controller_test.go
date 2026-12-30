@@ -1348,9 +1348,11 @@ var _ = Describe("Konflux Controller", func() {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
 				g.Expect(apimeta.FindStatusCondition(updated.GetConditions(), constant.ConditionTypeReady)).NotTo(BeNil())
 
-				// Info and RBAC should be created
+				// Info and RBAC should be created; installationType is forwarded top-down
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
+				rbacCR := &konfluxv1alpha1.KonfluxRBAC{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, rbacCR)).To(Succeed())
+				g.Expect(rbacCR.Spec.GetInstallationType()).To(Equal(konfluxv1alpha1.InstallationTypeSpoke))
 
 				// All other components should NOT be created
 				for _, tc := range []struct {
@@ -1402,11 +1404,13 @@ var _ = Describe("Konflux Controller", func() {
 			updatedKonflux.Spec = spokeSpec()
 			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
 
-			By("waiting for disabled child CRs to be cleaned up")
+			By("waiting for disabled child CRs to be cleaned up and RBAC installationType to update")
 			Eventually(func(g Gomega) {
 				// Info and RBAC should still exist
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
+				rbacCR := &konfluxv1alpha1.KonfluxRBAC{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, rbacCR)).To(Succeed())
+				g.Expect(rbacCR.Spec.GetInstallationType()).To(Equal(konfluxv1alpha1.InstallationTypeSpoke))
 
 				// BuildService should be cleaned up
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})
@@ -1445,7 +1449,9 @@ var _ = Describe("Konflux Controller", func() {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: applicationapi.CRName}, &konfluxv1alpha1.KonfluxApplicationAPI{})).To(Succeed())
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: certmanager.CRName}, &konfluxv1alpha1.KonfluxCertManager{})).To(Succeed())
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
+				rbacCR := &konfluxv1alpha1.KonfluxRBAC{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, rbacCR)).To(Succeed())
+				g.Expect(rbacCR.Spec.GetInstallationType()).To(Equal(konfluxv1alpha1.InstallationTypeStandard))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})

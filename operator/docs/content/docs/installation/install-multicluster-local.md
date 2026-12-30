@@ -226,8 +226,9 @@ roleRef rewritten to ClusterRole `konflux-integration-runner-jobs`. The account
 can bind only ClusterRoles `multikueue-sa-workload`,
 `appstudio-pipelines-runner`, `konflux-integration-runner`, and
 `konflux-integration-runner-jobs`. It cannot create Jobs, delete Pods, or read
-pod logs. Spoke bootstrap applies those ClusterRoles with the admin kubeconfig;
-the CronJob does not copy them or Roles. Registry Secrets are selected from
+pod logs. Spoke KonfluxRBAC creates those ClusterRoles (`installationType:
+spoke`); Kind bootstrap waits for them before creating `tenant-sync-sa`. The
+CronJob does not copy them or Roles. Registry Secrets are selected from
 `ImageRepository` push-secret status (and `components-namespace-pull` when
 needed for SA refs); each copy must still be an Image Controller–labeled
 dockerconfig. PaC git-auth, unreferenced pull Secrets, and other tenant Secrets

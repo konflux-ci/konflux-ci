@@ -974,8 +974,9 @@ install_syncer_service_on_hub() {
 # ServiceAccount (Namespace, LocalQueue, MultiKueue RoleBinding, and pipeline
 # ServiceAccount/RoleBinding sync) — not Kind admin kubeconfigs — same pattern
 # as create_spoke_multikueue_identity, separate trust boundary (#10720). Runner
-# ClusterRoles, including konflux-integration-runner-jobs, are applied with the
-# spoke admin kubeconfig; tenant-sync-sa only binds those names and
+# ClusterRoles (appstudio-pipelines-runner, konflux-integration-runner, and
+# spoke-only konflux-integration-runner-jobs) are owned by spoke KonfluxRBAC;
+# bootstrap waits for them, then tenant-sync-sa only binds those names and
 # multikueue-sa-workload.
 
 # Fixed names matching the operator (not env-overridable): Secrets must live in
@@ -985,6 +986,22 @@ TENANT_SYNC_KUBECONFIG_KEY="kubeconfig"
 TENANT_SYNC_CRONJOB_NAME="tenant-sync"
 TENANT_SYNC_CHILD_CR_NAME="konflux-multikueue-tenant-sync"
 
+# Wait until spoke KonfluxRBAC has created a ClusterRole tenant-sync-sa will bind.
+wait_for_spoke_runner_clusterrole() {
+    local kubeconfig=$1
+    local name=$2
+    local waited=0
+
+    until kc "${kubeconfig}" get clusterrole "${name}" >/dev/null 2>&1; do
+        if [ "${waited}" -ge 300 ]; then
+            echo "ERROR: Timed out waiting for ClusterRole/${name} on spoke (expected from KonfluxRBAC)" >&2
+            exit 1
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+}
+
 # Create tenant-sync-sa on the spoke and write a token kubeconfig under WORK_DIR.
 # Prints the kubeconfig path (for hub Secret mount). Separate from multikueue-sa.
 create_spoke_tenant_sync_identity() {
@@ -992,13 +1009,10 @@ create_spoke_tenant_sync_identity() {
     local kubeconfig
     kubeconfig="$(kubeconfig_path "${spoke}")"
 
-    echo "Applying pipeline runner ClusterRoles on spoke '${spoke}'..." >&2
-    kc "${kubeconfig}" apply -f \
-        "${REPO_ROOT}/operator/upstream-kustomizations/build-service/core/appstudio-pipelines-runner.yaml" >&2
-    kc "${kubeconfig}" apply -f \
-        "${REPO_ROOT}/operator/upstream-kustomizations/integration/core/konflux-integration-runner.yaml" >&2
-    kc "${kubeconfig}" apply -f \
-        "${MC_DIR}/rbac/konflux-integration-runner-jobs.yaml" >&2
+    echo "Waiting for pipeline runner ClusterRoles on spoke '${spoke}' (KonfluxRBAC)..." >&2
+    wait_for_spoke_runner_clusterrole "${kubeconfig}" appstudio-pipelines-runner
+    wait_for_spoke_runner_clusterrole "${kubeconfig}" konflux-integration-runner
+    wait_for_spoke_runner_clusterrole "${kubeconfig}" konflux-integration-runner-jobs
 
     echo "Creating tenant-sync ServiceAccount on spoke '${spoke}'..." >&2
     kc "${kubeconfig}" apply -f "${MC_DIR}/rbac/tenant-sync-sa.yaml" >&2

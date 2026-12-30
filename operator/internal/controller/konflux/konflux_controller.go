@@ -289,7 +289,7 @@ func (r *KonfluxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Apply the KonfluxRBAC CR (enabled by default)
 	if konflux.Spec.IsRBACEnabled() {
-		if err := r.applyKonfluxRBAC(ctx, tc); err != nil {
+		if err := r.applyKonfluxRBAC(ctx, tc, konflux); err != nil {
 			return errHandler.HandleWithReason(ctx, err, condition.ReasonApplyFailed, "apply KonfluxRBAC")
 		}
 	}
@@ -747,7 +747,7 @@ func (r *KonfluxReconciler) applyKonfluxUI(ctx context.Context, tc *tracking.Cli
 }
 
 // applyKonfluxRBAC creates or updates the KonfluxRBAC CR.
-func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.Client) error {
+func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.Client, owner *konfluxv1alpha1.Konflux) error {
 	log := logf.FromContext(ctx)
 
 	konfluxRBAC := &konfluxv1alpha1.KonfluxRBAC{
@@ -758,9 +758,12 @@ func (r *KonfluxReconciler) applyKonfluxRBAC(ctx context.Context, tc *tracking.C
 		ObjectMeta: metav1.ObjectMeta{
 			Name: rbac.CRName,
 		},
+		Spec: konfluxv1alpha1.KonfluxRBACSpec{
+			InstallationType: owner.Spec.GetInstallationType(),
+		},
 	}
 
-	log.Info("Applying KonfluxRBAC CR", "name", konfluxRBAC.Name)
+	log.Info("Applying KonfluxRBAC CR", "name", konfluxRBAC.Name, "installationType", konfluxRBAC.Spec.InstallationType)
 	return tc.ApplyOwned(ctx, konfluxRBAC)
 }
 
