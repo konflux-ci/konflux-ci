@@ -3,7 +3,7 @@ name: konflux-review
 description: >-
   Konflux pull request review. Follows konflux-pr-review and issue-labels, and
   writes the stock review result.
-model: opus
+model: gateway/gpt-6.1-sol
 skills:
   - konflux-pr-review
   - issue-labels
