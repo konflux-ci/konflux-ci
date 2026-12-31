@@ -28,6 +28,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -63,6 +65,8 @@ const (
 	cronJobName = "segment-bridge"
 	// cronJobContainerName is the name of the segment-bridge container within the CronJob.
 	cronJobContainerName = "segment-bridge"
+	// sumoResourceName is shared by the upstream Sumo CronJob and its RBAC.
+	sumoResourceName = "segment-bridge-sumo"
 
 	// tektonResultsAPIAddrK8s is the in-cluster gRPC address of the Tekton Results
 	// API on vanilla Kubernetes (targetNamespace=tekton-pipelines).
@@ -74,14 +78,20 @@ const (
 
 // SegmentBridgeCleanupGVKs defines which resource types should be cleaned up when they are
 // no longer part of the desired state. Only optional/conditional resources are listed here.
-// All segment-bridge resources (including the Secret) are always applied, so no cleanup
-// candidates exist.
-var SegmentBridgeCleanupGVKs []schema.GroupVersionKind
+// The optional Sumo CronJob and its dedicated access are removed when disabled.
+var SegmentBridgeCleanupGVKs = []schema.GroupVersionKind{
+	batchv1.SchemeGroupVersion.WithKind("CronJob"),
+	corev1.SchemeGroupVersion.WithKind("ServiceAccount"),
+	rbacv1.SchemeGroupVersion.WithKind("ClusterRole"),
+	rbacv1.SchemeGroupVersion.WithKind("ClusterRoleBinding"),
+}
 
 // SegmentBridgeClusterScopedAllowList restricts which cluster-scoped resources can be deleted
-// during orphan cleanup. All cluster-scoped resources managed by this controller are always
-// applied, so no allow list is needed (they're always tracked and never become orphans).
-var SegmentBridgeClusterScopedAllowList tracking.ClusterScopedAllowList = nil
+// during orphan cleanup to the optional Sumo role and binding.
+var SegmentBridgeClusterScopedAllowList = tracking.ClusterScopedAllowList{
+	rbacv1.SchemeGroupVersion.WithKind("ClusterRole"):        sets.New(sumoResourceName),
+	rbacv1.SchemeGroupVersion.WithKind("ClusterRoleBinding"): sets.New(sumoResourceName),
+}
 
 // manifestSource is the narrow slice of *manifests.ObjectStore's API that this
 // reconciler needs. Depending on this interface (rather than the concrete type)
@@ -108,8 +118,8 @@ type KonfluxSegmentBridgeReconciler struct {
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=serviceaccounts,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=segment-bridge,verbs=bind;escalate
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=segment-bridge,verbs=bind
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=segment-bridge;segment-bridge-sumo,verbs=bind;escalate
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=segment-bridge;segment-bridge-sumo,verbs=bind
 
 // Reconcile is part of the main kubernetes reconciliation loop which aims to
 // move the current state of the cluster closer to the desired state.
@@ -137,13 +147,14 @@ func (r *KonfluxSegmentBridgeReconciler) Reconcile(ctx context.Context, req ctrl
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
-	if err := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec); err != nil {
-		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "reconcile segment-bridge secret")
-	}
-
+	// Missing hourly credentials must still allow disabled optional jobs to be cleaned up.
+	secretErr := r.reconcileSegmentBridgeSecret(ctx, tc, &segmentBridge.Spec)
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, segmentBridge.Name, SegmentBridgeCleanupGVKs,
 		tracking.WithClusterScopedAllowList(SegmentBridgeClusterScopedAllowList)); err != nil {
 		return errHandler.HandleCleanupError(ctx, err)
+	}
+	if secretErr != nil {
+		return errHandler.HandleWithReason(ctx, secretErr, condition.ReasonSecretCreationFailed, "reconcile segment-bridge secret")
 	}
 
 	if err := condition.UpdateComponentStatuses(ctx, r.Client, segmentBridge); err != nil {
@@ -167,9 +178,17 @@ func (r *KonfluxSegmentBridgeReconciler) applyManifests(ctx context.Context, tc 
 	}
 
 	for _, obj := range objects {
-		if cronJob, ok := obj.(*batchv1.CronJob); ok && cronJob.Name == cronJobName {
-			if err := applySegmentBridgeCronJobCustomizations(cronJob, spec); err != nil {
-				return fmt.Errorf("failed to apply customizations to CronJob %s: %w", cronJob.Name, err)
+		if obj.GetName() == sumoResourceName && (spec.Sumo == nil || !spec.Sumo.Enabled) {
+			continue
+		}
+		if cronJob, ok := obj.(*batchv1.CronJob); ok {
+			switch cronJob.Name {
+			case sumoResourceName:
+				cronJob.Spec.Suspend = ptr.To(spec.Sumo.Suspend)
+			case cronJobName:
+				if err := applySegmentBridgeCronJobCustomizations(cronJob, spec); err != nil {
+					return fmt.Errorf("failed to apply customizations to CronJob %s: %w", cronJob.Name, err)
+				}
 			}
 		}
 

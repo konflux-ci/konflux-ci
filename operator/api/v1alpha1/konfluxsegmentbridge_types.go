@@ -76,6 +76,23 @@ type KonfluxSegmentBridgeSpec struct {
 	// SEGMENT_BATCH_API, TEKTON_RESULTS_API_ADDR, and TEKTON_LIMIT. When not set, the upstream defaults apply.
 	// +optional
 	CronJob *ContainerSpec `json:"cronJob,omitempty"`
+
+	// Sumo configures the optional Sumo Logic telemetry collection CronJob.
+	// Omit this field or set enabled to false to remove the Sumo CronJob.
+	// +optional
+	Sumo *SegmentBridgeSumoSpec `json:"sumo,omitempty"`
+}
+
+// SegmentBridgeSumoSpec configures Sumo Logic telemetry collection.
+type SegmentBridgeSumoSpec struct {
+	// Enabled deploys the Sumo CronJob. Defaults to false.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+
+	// Suspend pauses scheduled runs while retaining the Sumo CronJob.
+	// Defaults to false. Only takes effect when enabled is true.
+	// +optional
+	Suspend bool `json:"suspend,omitempty"`
 }
 
 // GetSegmentKey returns the configured Segment write key, or empty string if unset.
