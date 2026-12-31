@@ -161,7 +161,12 @@ func SpokesFromKubeconfigDir(scheme *runtime.Scheme, dir string) ([]Spoke, error
 // the spoke label value or kubeconfig key are skipped and logged. Returns
 // error on zero usable Secrets, invalid selector, duplicate spoke names,
 // cap overflow, or bad kubeconfig data.
-func SpokesFromSecretSelector(ctx context.Context, cl client.Client, scheme *runtime.Scheme, namespace, selectorStr string) ([]Spoke, error) {
+func SpokesFromSecretSelector(
+	ctx context.Context,
+	cl client.Client,
+	scheme *runtime.Scheme,
+	namespace, selectorStr string,
+) ([]Spoke, error) {
 	log := logr.FromContextOrDiscard(ctx)
 
 	selector, err := labels.Parse(selectorStr)

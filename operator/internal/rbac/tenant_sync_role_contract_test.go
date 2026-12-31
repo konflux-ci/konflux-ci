@@ -31,7 +31,8 @@ func TestTenantSyncClusterRoleRegistrySecretContract(t *testing.T) {
 	}
 	rules := role.Rules
 
-	// Allowed: ImageRepository list (current + legacy) and Secret get only (#10842).
+	// Allowed: ImageRepository list (current + legacy), Secret get (#10842), and
+	// Secret list (spoke kubeconfig discovery by label selector, #10818).
 	for _, group := range []string{"konflux-ci.dev", "appstudio.redhat.com"} {
 		req := AccessRequest{
 			APIGroup: group,
@@ -43,16 +44,18 @@ func TestTenantSyncClusterRoleRegistrySecretContract(t *testing.T) {
 			t.Errorf("tenant-sync must allow list imagerepositories in apiGroup %q", group)
 		}
 	}
-	if !RulesAllow(rules, AccessRequest{
-		APIGroup: "",
-		Resource: "secrets",
-		Verb:     "get",
-		Name:     "comp-img-push",
-	}) {
-		t.Fatal("tenant-sync must allow get on secrets")
+	for _, verb := range []string{"get", "list"} {
+		if !RulesAllow(rules, AccessRequest{
+			APIGroup: "",
+			Resource: "secrets",
+			Verb:     verb,
+			Name:     "comp-img-push",
+		}) {
+			t.Fatalf("tenant-sync must allow %s on secrets", verb)
+		}
 	}
 
-	// Denied: unused ImageRepository get; Secret list/mutate (docs + CWE-250 boundary).
+	// Denied: unused ImageRepository get; Secret mutate (docs + CWE-250 boundary).
 	for _, group := range []string{"konflux-ci.dev", "appstudio.redhat.com"} {
 		req := AccessRequest{
 			APIGroup: group,
@@ -64,7 +67,7 @@ func TestTenantSyncClusterRoleRegistrySecretContract(t *testing.T) {
 			t.Errorf("tenant-sync must not allow get imagerepositories in apiGroup %q", group)
 		}
 	}
-	for _, verb := range []string{"list", "create", "patch", "delete", "update", "watch"} {
+	for _, verb := range []string{"create", "patch", "delete", "update", "watch"} {
 		req := AccessRequest{
 			APIGroup: "",
 			Resource: "secrets",

@@ -160,12 +160,12 @@ func TestValidateSpokeName(t *testing.T) {
 		{"spoke-b", false},
 		{"a", false},
 		{"a-b-c", false},
-		{"", true},                 // empty
-		{"A-B", true},              // uppercase
-		{"spoke/a", true},          // slash
-		{"spoke.a", true},          // dot
-		{"-leading", true},         // leading dash
-		{"trailing-", true},        // trailing dash
+		{"", true},                       // empty
+		{"A-B", true},                    // uppercase
+		{"spoke/a", true},                // slash
+		{"spoke.a", true},                // dot
+		{"-leading", true},               // leading dash
+		{"trailing-", true},              // trailing dash
 		{string(make([]byte, 58)), true}, // exceeds 57 chars
 	} {
 		t.Run(tc.name, func(t *testing.T) {
