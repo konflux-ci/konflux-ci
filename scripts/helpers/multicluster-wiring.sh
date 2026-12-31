@@ -981,7 +981,7 @@ install_syncer_service_on_hub() {
 # Fixed names matching the operator (not env-overridable): Secrets must live in
 # tenant-sync, CronJob name is embedded, and the child CR name is CEL-validated.
 TENANT_SYNC_NAMESPACE="tenant-sync"
-TENANT_SYNC_SECRET_KEY="kubeconfig"
+TENANT_SYNC_KUBECONFIG_KEY="kubeconfig"
 TENANT_SYNC_CRONJOB_NAME="tenant-sync"
 TENANT_SYNC_CHILD_CR_NAME="konflux-multikueue-tenant-sync"
 
@@ -1049,7 +1049,7 @@ create_tenant_sync_spoke_secrets() {
         secret="tenant-sync-${spoke}"
         echo "Upserting ${TENANT_SYNC_NAMESPACE}/${secret} (tenant-sync-sa kubeconfig)..."
         kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" create secret generic "${secret}" \
-            --from-file="${TENANT_SYNC_SECRET_KEY}=${spoke_kc}" \
+            --from-file="${TENANT_SYNC_KUBECONFIG_KEY}=${spoke_kc}" \
             --dry-run=client -o yaml | kc "${hub_kc}" apply -f - >/dev/null
         kc "${hub_kc}" -n "${TENANT_SYNC_NAMESPACE}" label secret "${secret}" \
             app.kubernetes.io/name=tenant-sync \
@@ -1069,7 +1069,7 @@ patch_hub_konflux_tenant_sync() {
         [ "${first}" -eq 1 ] || refs+=','
         first=0
         refs+=$(printf '{"name":"tenant-sync-%s","key":"%s","spokeName":"%s"}' \
-            "${spoke}" "${TENANT_SYNC_SECRET_KEY}" "${spoke}")
+            "${spoke}" "${TENANT_SYNC_KUBECONFIG_KEY}" "${spoke}")
     done
     refs+=']'
 

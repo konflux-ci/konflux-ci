@@ -25,6 +25,7 @@ shell. Do not ask for them.
    with the final result before you exit.
 
    ```bash
+   mkdir -p "$FULLSEND_OUTPUT_DIR"
    jq -n --argjson pr_number "$PR_NUMBER" --arg repo "$REPO_FULL_NAME" \
      '{action: "failure", pr_number: $pr_number, repo: $repo,
        reason: "tool-failure"}' \
@@ -34,8 +35,8 @@ shell. Do not ask for them.
 2. Invoke `konflux-pr-review` and follow it, including the CWE pass it
    requires. When that skill says to skip the review, the skip is the
    finished review. Overwrite the provisional file with the result
-   below, run `fullsend-check-output`, and exit. Do not continue to
-   step 3.
+   below, run `/sandbox/workspace/bin/fullsend-check-output`, and exit.
+   Do not continue to step 3.
 
    Before invoking `konflux-pr-review`, run:
 
@@ -50,6 +51,11 @@ shell. Do not ask for them.
    exits non-zero, overwrite the provisional result with `action: "failure"`
    and `reason: "missing-context"` and stop. Do not review from a
    changed-files-only tree.
+
+   If Fullsend withholds a Bash result needed for the review because it looks
+   security-sensitive, do not disable or bypass the security hook or guess at
+   the withheld content. Stop and write `action: "failure"` with `reason:
+   "tool-failure"`.
 
    A lock-file-only PR uses `action` `approve`, with `pr_number`,
    `repo`, `head_sha`, `body`, and `risk_assessment`
