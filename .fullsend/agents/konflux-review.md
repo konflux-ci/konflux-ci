@@ -52,6 +52,14 @@ shell. Do not ask for them.
    and `reason: "missing-context"` and stop. Do not review from a
    changed-files-only tree.
 
+   Keep Bash commands simple and separate. Do not combine unrelated checks in
+   one call, and do not use a shell loop or nested command substitution when
+   direct commands work. If the security hook blocks a command with
+   `analysis_incomplete`, rewrite that command as simpler direct commands and
+   retry; this is a parseability failure, not a withheld security-sensitive
+   result. If a simple direct command still fails, stop and write `action:
+   "failure"` with `reason: "tool-failure"`.
+
    If Fullsend withholds a Bash result needed for the review because it looks
    security-sensitive, do not disable or bypass the security hook or guess at
    the withheld content. Stop and write `action: "failure"` with `reason:
