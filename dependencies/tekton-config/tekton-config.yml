@@ -62,6 +62,7 @@ spec:
         config-defaults:
           data:
             default-imagepullbackoff-timeout: "15m"
+            default-maximum-resolution-timeout: "3m"
         bundleresolver-config:
           data:
             fetch-timeout: "2m"
