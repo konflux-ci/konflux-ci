@@ -25,9 +25,9 @@ limitations under the License.
 //	  --spoke-kubeconfig /tmp/.../konflux-spoke-1.kubeconfig \
 //	  --spoke-kubeconfig /tmp/.../konflux-spoke-2.kubeconfig
 //
-// In-cluster CronJob/Job (hub SA + mounted spoke Secrets):
+// In-cluster CronJob/Job (hub SA + spoke Secrets discovered by label):
 //
-//	tenantsync --in-cluster --spoke-kubeconfig-dir /var/run/spoke-kubeconfigs
+//	tenantsync --in-cluster --spoke-kubeconfig-selector multikueue.konflux-ci.dev/spoke
 //
 // Mount layout: /var/run/spoke-kubeconfigs/<spoke-name>/kubeconfig
 package main
@@ -66,15 +66,16 @@ func (s *stringList) Set(v string) error {
 
 func main() {
 	var (
-		hubContext         string
-		hubKubeconfig      string
-		inCluster          bool
-		spokeKubeconfigs   stringList
-		spokeNames         stringList
-		spokeKubeconfigDir string
-		hubID              string
-		tenantSelector     string
-		spokeClusterQueue  string
+		hubContext              string
+		hubKubeconfig           string
+		inCluster               bool
+		spokeKubeconfigs        stringList
+		spokeNames              stringList
+		spokeKubeconfigDir      string
+		spokeKubeconfigSelector string
+		hubID                   string
+		tenantSelector          string
+		spokeClusterQueue       string
 	)
 
 	flag.StringVar(&hubContext, "hub-context", "kind-konflux-hub", "kubectl context for the hub (when not --in-cluster)")
@@ -85,6 +86,9 @@ func main() {
 	flag.StringVar(&spokeKubeconfigDir, "spoke-kubeconfig-dir", "",
 		fmt.Sprintf("directory of mounted spoke kubeconfigs (layout <spoke>/%s); default empty",
 			tenantsync.SpokeKubeconfigFileName))
+	flag.StringVar(&spokeKubeconfigSelector, "spoke-kubeconfig-selector", "",
+		fmt.Sprintf("label selector for spoke kubeconfig Secrets in %s namespace (--in-cluster mode)",
+			tenantsync.DefaultSpokeSecretNamespace))
 	flag.StringVar(&hubID, "hub-id", "", "hub identity annotation value (default: hub kube-system UID)")
 	flag.StringVar(&tenantSelector, "tenant-selector", tenantsync.DefaultTenantSelector,
 		"hub namespace label selector")
@@ -97,30 +101,32 @@ func main() {
 	defer stop()
 
 	if err := run(ctx, runOptions{
-		hubContext:         hubContext,
-		hubKubeconfig:      hubKubeconfig,
-		inCluster:          inCluster,
-		spokeKubeconfigs:   spokeKubeconfigs,
-		spokeNames:         spokeNames,
-		spokeKubeconfigDir: spokeKubeconfigDir,
-		hubID:              hubID,
-		tenantSelector:     tenantSelector,
-		spokeClusterQueue:  spokeClusterQueue,
+		hubContext:              hubContext,
+		hubKubeconfig:           hubKubeconfig,
+		inCluster:               inCluster,
+		spokeKubeconfigs:        spokeKubeconfigs,
+		spokeNames:              spokeNames,
+		spokeKubeconfigDir:      spokeKubeconfigDir,
+		spokeKubeconfigSelector: spokeKubeconfigSelector,
+		hubID:                   hubID,
+		tenantSelector:          tenantSelector,
+		spokeClusterQueue:       spokeClusterQueue,
 	}); err != nil {
 		fatal(err)
 	}
 }
 
 type runOptions struct {
-	hubContext         string
-	hubKubeconfig      string
-	inCluster          bool
-	spokeKubeconfigs   stringList
-	spokeNames         stringList
-	spokeKubeconfigDir string
-	hubID              string
-	tenantSelector     string
-	spokeClusterQueue  string
+	hubContext              string
+	hubKubeconfig           string
+	inCluster               bool
+	spokeKubeconfigs        stringList
+	spokeNames              stringList
+	spokeKubeconfigDir      string
+	spokeKubeconfigSelector string
+	hubID                   string
+	tenantSelector          string
+	spokeClusterQueue       string
 }
 
 func run(ctx context.Context, opts runOptions) error {
@@ -140,7 +146,16 @@ func run(ctx context.Context, opts runOptions) error {
 		return fmt.Errorf("hub client: %w", err)
 	}
 
-	spokes, err := buildSpokes(scheme, opts.spokeKubeconfigDir, opts.spokeKubeconfigs, opts.spokeNames)
+	var spokes []tenantsync.Spoke
+	if opts.spokeKubeconfigSelector != "" {
+		if opts.spokeKubeconfigDir != "" || len(opts.spokeKubeconfigs) > 0 {
+			return fmt.Errorf("use --spoke-kubeconfig-selector alone, not with --spoke-kubeconfig-dir or --spoke-kubeconfig")
+		}
+		spokes, err = tenantsync.SpokesFromSecretSelector(ctx, hub, scheme,
+			tenantsync.DefaultSpokeSecretNamespace, opts.spokeKubeconfigSelector)
+	} else {
+		spokes, err = buildSpokes(scheme, opts.spokeKubeconfigDir, opts.spokeKubeconfigs, opts.spokeNames)
+	}
 	if err != nil {
 		return err
 	}

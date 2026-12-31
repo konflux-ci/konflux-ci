@@ -75,7 +75,7 @@ var _ = Describe("KonfluxMultiKueueTenantSync Controller", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "spoke-a",
 				Namespace: tenantSyncNamespace,
-				Labels:    map[string]string{SpokeLabel: "spoke-a"},
+				Labels:    map[string]string{tenantsync.SpokeLabel: "spoke-a"},
 			},
 			Data: map[string][]byte{tenantsync.SpokeKubeconfigFileName: []byte("kc")},
 		}
