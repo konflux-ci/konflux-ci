@@ -50,7 +50,7 @@ func (r *Controller) CreateReleasePlanAdmission(name, namespace, environment, or
 			Name:      name,
 			Namespace: namespace,
 			Labels: map[string]string{
-				"releases.appstudio.openshift.io/block-releases": strconv.FormatBool(blockReleases), // TODO - replace with imported constant once release-service go module updated
+				releaseMetadata.BlockReleasesLabel: strconv.FormatBool(blockReleases),
 			},
 		},
 		Spec: releaseApi.ReleasePlanAdmissionSpec{
