@@ -189,21 +189,21 @@
       "versioningTemplate": "semver"
     },
     {
-      "description": "Track GitHub release download URLs in kustomization files (version-agnostic assets like kueue manifests.yaml). Path exclusion for dependencies/multicluster-local/syncer-service/ must stay in sync with the dedicated syncer-service manager below (versioned release-v*.yaml asset).",
+      "description": "Track GitHub release download URLs in kustomization files (version-agnostic assets like kueue manifests.yaml). The asset matcher excludes versioned release-v*.yaml files, which the dedicated syncer-service manager below owns.",
       "customType": "regex",
       "matchStringsStrategy": "combination",
       "managerFilePatterns": [
-        "/^(?!dependencies\\/multicluster-local\\/syncer-service\\/).*kustomization\\.(yaml|yml)$/"
+        "/(^|/)kustomization\\.(yaml|yml)$/"
       ],
       "matchStrings": [
         "# renovate: datasource=github-releases depName=(?<depName>[^\\s]+)",
-        "- https:\\/\\/github\\.com\\/[^/]+\\/[^/]+\\/releases\\/download\\/v(?<currentValue>[^/]+)\\/"
+        "- https:\\/\\/github\\.com\\/[^/]+\\/[^/]+\\/releases\\/download\\/v(?<currentValue>[^/]+)\\/(?:[^r][^/\\s]*|r[^e][^/\\s]*|re[^l][^/\\s]*|rel[^e][^/\\s]*|rele[^a][^/\\s]*|relea[^s][^/\\s]*|releas[^e][^/\\s]*|release[^-][^/\\s]*|release-[^v][^/\\s]*)"
       ],
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v?(?<version>.*)$"
     },
     {
-      "description": "Sole tracker for syncer-service release YAML (version in download path and release-v*.yaml). Keep managerFilePatterns aligned with the path exclusion on the generic github-releases kustomization manager above.",
+      "description": "Sole tracker for syncer-service release YAML (version in download path and release-v*.yaml). The generic github-releases kustomization manager above excludes the versioned release-v*.yaml asset.",
       "customType": "regex",
       "managerFilePatterns": [
         "/(^|/)dependencies\\/multicluster-local\\/syncer-service\\/kustomization\\.ya?ml$/"
