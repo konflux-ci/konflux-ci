@@ -1,5 +1,3 @@
 ---
 name: konflux-github-clone
 type: konflux-github-clone
-credentials:
-  GH_TOKEN: "${GH_TOKEN}"
