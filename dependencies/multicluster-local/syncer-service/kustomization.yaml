@@ -2,9 +2,9 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  # Version bumps: dedicated Renovate manager in renovate.json (path + release-v*.yaml).
-  # Do not use the generic "# renovate: datasource=github-releases" comment here — that
-  # manager only rewrites the download-dir version and is excluded from this path.
+  # Version bumps: dedicated Renovate manager in renovate.json.
+  # Do not use the generic "# renovate: datasource=github-releases" comment here; the
+  # generic manager excludes versioned release-v*.yaml assets.
   - https://github.com/openshift-pipelines/syncer-service/releases/download/v0.1.1/release-v0.1.1.yaml
   # Knative sharedmain ConfigMaps (not in the upstream release bundle).
   - configmaps.yaml
