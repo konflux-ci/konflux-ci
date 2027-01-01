@@ -80,13 +80,6 @@ func TestGetAllManifests(t *testing.T) {
 }
 
 func TestCAAndIssuerLifetimes(t *testing.T) {
-	const (
-		caDuration      = "8760h"
-		caRenewBefore   = "4380h"
-		leafDuration    = "2160h"
-		leafRenewBefore = "720h"
-	)
-
 	caDurationParsed, err := time.ParseDuration(caDuration)
 	if err != nil {
 		t.Fatalf("parse CA duration: %v", err)
