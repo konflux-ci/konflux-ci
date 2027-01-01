@@ -28,7 +28,7 @@ flowchart LR
   subgraph pod ["Proxy Pod"]
     direction LR
     oauth2["oauth2-proxy :6000"]
-    caddy["Caddy :9443"]
+    caddy["Caddy :9443 / loopback :9444"]
 
     caddy -- forward_auth --> oauth2
   end
@@ -47,15 +47,16 @@ flowchart LR
 
 ## Pod Structure
 
-The proxy runs as a Kubernetes `Deployment` with two containers and two
+The proxy runs as a Kubernetes `Deployment` with three containers and two
 init containers:
 
 | Container | Type | Image | Purpose |
 |-----------|------|-------|---------|
 | `copy-static-content` | Init | `konflux-ui` | Copies SPA assets to emptyDir |
 | `generate-proxy-config` | Init | `konflux-ui` | Resolves backends, generates TLS config |
-| `reverse-proxy` | Main | `reverse-proxy` | Custom Caddy build on :9443 (HTTPS) and :2112 (metrics) |
+| `reverse-proxy` | Main | `reverse-proxy` | Custom Caddy build on :9443 (HTTPS), :2112 (metrics), and loopback :9444 (JWKS relay) |
 | `oauth2-proxy` | Main | `oauth2-proxy` | OIDC authentication on :6000 |
+| `oauth2-proxy-metrics` | Main | `oauth2-proxy` | Service-account token authentication on loopback :6001 |
 
 ## Request Flow
 
@@ -378,9 +379,26 @@ available, or the existing verification-disabled fallback otherwise.
 
 ## Metrics
 
-Caddy exposes native Prometheus metrics on `:2112/metrics`. A TODO exists
-to protect this endpoint with
-[kube-rbac-proxy](https://github.com/openshift/kube-rbac-proxy).
+Caddy exposes native Prometheus metrics on `:2112/metrics`. The proxy Deployment
+also runs a separate `oauth2-proxy-metrics` sidecar bound to
+`127.0.0.1:6001`; it validates UI scrape tokens with audience
+`konflux-ui-proxy-metrics`. The UI reconciler maintains its client and cookie
+secrets and a tracked `oauth2-proxy-metrics-allowed-subject` ConfigMap containing
+the allowed subject, `system:serviceaccount:konflux-ui:metrics-scraper`. The
+sidecar listener has no Service port.
+
+Its issuer is taken from the API server's OIDC discovery document. For signing
+keys, it uses the loopback-only Caddy relay at
+`http://127.0.0.1:9444/openid/v1/jwks`. The relay accepts only
+`GET /openid/v1/jwks`, uses the proxy pod's service-account token for the upstream
+Kubernetes API request, and is not exposed by the proxy Service. Reconciliation
+checks the JWKS endpoint with authenticated API credentials and reports an
+actionable error if it is unavailable. The UI reconciler also verifies that
+the minted scrape token has the discovered issuer.
+
+Caddy's `:2112` handler uses `forward_auth` through this sidecar before serving
+`/metrics`, so requests need a valid bearer token for the expected audience and
+allowed service-account subject. The endpoint also uses TLS.
 
 ## File Reference
 

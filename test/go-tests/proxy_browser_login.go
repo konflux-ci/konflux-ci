@@ -20,6 +20,8 @@ const (
 	// proxySessionCookieName is OAUTH2_PROXY_COOKIE_NAME from oauth2proxy.WithCookieConfig.
 	proxySessionCookieName = oauth2proxy.SessionCookieName
 	proxyLoginMaxHops      = 20
+	userName               = "user2@konflux.dev"
+	password               = "password" //nolint:gosec // Default credentials for the local test Dex.
 )
 
 // proxyLoginTransientAttempts is how many times to start the browser login when

@@ -539,12 +539,21 @@ var _ = Describe("KonfluxUI Controller", func() {
 	})
 
 	Context("ensureUISecrets", func() {
-		cleanupSecrets := func(ctx context.Context) {
+		cleanupUIProxyResources := func(ctx context.Context) {
 			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 				Name: oauth2ProxyClientSecretName, Namespace: uiNamespace,
 			}})
 			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 				Name: oauth2ProxyCookieSecretName, Namespace: uiNamespace,
+			}})
+			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: oauth2ProxyMetricsClientSecretName, Namespace: uiNamespace,
+			}})
+			_ = k8sClient.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+				Name: oauth2ProxyMetricsCookieSecretName, Namespace: uiNamespace,
+			}})
+			_ = k8sClient.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+				Name: oauth2ProxyMetricsAllowedSubjectsConfigMapName, Namespace: uiNamespace,
 			}})
 		}
 
@@ -558,8 +567,8 @@ var _ = Describe("KonfluxUI Controller", func() {
 				Expect(err).NotTo(HaveOccurred())
 			}
 
-			By("pre-cleaning any leftover secrets")
-			cleanupSecrets(ctx)
+			By("pre-cleaning any leftover UI proxy resources")
+			cleanupUIProxyResources(ctx)
 		})
 
 		It("Should preserve existing secret data when secret already exists with valid data", func(ctx context.Context) {
@@ -580,7 +589,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			By("verifying the secret data was preserved after reconcile")
@@ -617,7 +626,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			By("verifying the ownership labels and owner reference were corrected")
@@ -650,7 +659,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			By("verifying the secret data was regenerated")
@@ -672,7 +681,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			Eventually(func(g Gomega) {
@@ -695,7 +704,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			Eventually(func(g Gomega) {
@@ -709,7 +718,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("Should create both secrets in a single reconcile", func(ctx context.Context) {
+		It("Should create all proxy credentials and the metrics allowlist in a single reconcile", func(ctx context.Context) {
 			Expect(k8sClient.Create(ctx, &konfluxv1alpha1.KonfluxUI{
 				ObjectMeta: metav1.ObjectMeta{Name: CRName},
 			})).To(Succeed())
@@ -717,7 +726,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			Eventually(func(g Gomega) {
@@ -727,6 +736,28 @@ var _ = Describe("KonfluxUI Controller", func() {
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
 					Name: oauth2ProxyCookieSecretName, Namespace: uiNamespace,
 				}, &corev1.Secret{})).To(Succeed())
+				for _, credential := range []struct {
+					name string
+					key  string
+				}{
+					{name: oauth2ProxyMetricsClientSecretName, key: "client-secret"},
+					{name: oauth2ProxyMetricsCookieSecretName, key: "cookie-secret"},
+				} {
+					secret := &corev1.Secret{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name: credential.name, Namespace: uiNamespace,
+					}, secret)).To(Succeed())
+					g.Expect(secret.Data).To(HaveKey(credential.key))
+					g.Expect(secret.Data[credential.key]).NotTo(BeEmpty())
+				}
+				allowedSubjects := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name: oauth2ProxyMetricsAllowedSubjectsConfigMapName, Namespace: uiNamespace,
+				}, allowedSubjects)).To(Succeed())
+				g.Expect(allowedSubjects.Data).To(HaveKeyWithValue(
+					"allowed-subject", "system:serviceaccount:konflux-ui:metrics-scraper"))
+				g.Expect(allowedSubjects.Labels).To(HaveKeyWithValue(constant.KonfluxOwnerLabel, CRName))
+				g.Expect(allowedSubjects.Labels).To(HaveKeyWithValue(constant.KonfluxComponentLabel, string(manifests.UI)))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
@@ -738,7 +769,7 @@ var _ = Describe("KonfluxUI Controller", func() {
 				testutil.DeleteAndWait(ctx, k8sClient, &konfluxv1alpha1.KonfluxUI{
 					ObjectMeta: metav1.ObjectMeta{Name: CRName},
 				})
-				cleanupSecrets(ctx)
+				cleanupUIProxyResources(ctx)
 			})
 
 			By("waiting for the client-secret to be created")

@@ -69,6 +69,7 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/pkg/clusterinfo"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/kubernetes"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
+	"github.com/konflux-ci/konflux-ci/operator/pkg/oauth2proxy"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/tenantsync"
 	"github.com/konflux-ci/konflux-ci/operator/pkg/version"
 	// +kubebuilder:scaffold:imports
@@ -322,6 +323,11 @@ func main() {
 		setupLog.Error(err, "unable to create prometheus scrape token creator")
 		os.Exit(1)
 	}
+	metricsOIDCDiscovery, err := oauth2proxy.NewKubernetesOIDCDiscovery(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "unable to create Kubernetes service-account OIDC discovery client")
+		os.Exit(1)
+	}
 
 	tokenRotation := common.NewTokenRotationBroadcaster()
 	buildServiceRotation := tokenRotation.Subscribe()
@@ -392,13 +398,14 @@ func main() {
 		os.Exit(1)
 	}
 	if err = (&ui.KonfluxUIReconciler{
-		Client:              mgr.GetClient(),
-		Scheme:              mgr.GetScheme(),
-		ObjectStore:         objectStore,
-		ClusterInfo:         clusterInfo,
-		TokenCreator:        tokenCreator,
-		TokenRotationEvents: uiRotation,
-		SecretReader:        mgr.GetAPIReader(),
+		Client:               mgr.GetClient(),
+		Scheme:               mgr.GetScheme(),
+		ObjectStore:          objectStore,
+		ClusterInfo:          clusterInfo,
+		MetricsOIDCDiscovery: metricsOIDCDiscovery,
+		TokenCreator:         tokenCreator,
+		TokenRotationEvents:  uiRotation,
+		SecretReader:         mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "KonfluxUI")
 		os.Exit(1)

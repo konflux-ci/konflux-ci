@@ -1,6 +1,8 @@
 package metricsintegration
 
 import (
+	"net/http"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -67,4 +69,49 @@ func scrapeTarget(ctx SpecContext, target metricsauth.Target) {
 	result, err := metricsauth.ScrapeLocal(ctx, scrapeURL, token, target.Scheme, target.ScrapeTLSConfigFor(caCert))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(metricsauth.ValidatePrometheusText(result, target.BodyMustMatchAny)).To(Succeed())
+
+	if target.ID == "konflux-ui-proxy" {
+		assertUIProxyRejectsInvalidMetricsTokens(ctx, target, scrapeURL, caCert)
+	}
+}
+
+func assertUIProxyRejectsInvalidMetricsTokens(
+	ctx SpecContext,
+	target metricsauth.Target,
+	scrapeURL string,
+	caCert []byte,
+) {
+	GinkgoHelper()
+
+	assertRejected := func(token string) {
+		result, err := metricsauth.ScrapeLocalNoRedirect(
+			ctx, scrapeURL, token, target.Scheme, target.ScrapeTLSConfigFor(caCert),
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.StatusCode).To(Or(
+			Equal(http.StatusUnauthorized),
+			Equal(http.StatusForbidden),
+		), "expected authentication rejection, got HTTP %d (Location %q): %s",
+			result.StatusCode, result.Location, result.Body)
+	}
+
+	By("rejecting requests without a bearer token")
+	assertRejected("")
+
+	By("rejecting a token for another service account")
+	otherServiceAccountToken, err := metricsauth.ServiceAccountTokenWithAudiences(
+		ctx, kubeREST, target.Namespace, "default", []string{"konflux-ui-proxy-metrics"},
+	)
+	Expect(err).NotTo(HaveOccurred())
+	assertRejected(otherServiceAccountToken)
+
+	By("rejecting the metrics scraper token with the API server audience")
+	wrongAudienceToken, err := metricsauth.ServiceAccountToken(
+		ctx,
+		kubeREST,
+		target.Namespace,
+		kubernetes.MetricsScraperServiceAccountName,
+	)
+	Expect(err).NotTo(HaveOccurred())
+	assertRejected(wrongAudienceToken)
 }

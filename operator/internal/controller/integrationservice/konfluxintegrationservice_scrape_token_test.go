@@ -41,14 +41,16 @@ import (
 )
 
 type fakeTokenCreator struct {
-	token     string
-	expiresAt time.Time
-	calls     int
-	err       error
+	token             string
+	expiresAt         time.Time
+	calls             int
+	err               error
+	RecordedAudiences []string
 }
 
-func (f *fakeTokenCreator) CreateScraperToken(_ context.Context, _ types.NamespacedName, _ time.Duration) (string, time.Time, error) {
+func (f *fakeTokenCreator) CreateScraperToken(_ context.Context, _ types.NamespacedName, _ time.Duration, audiences []string) (string, time.Time, error) {
 	f.calls++
+	f.RecordedAudiences = audiences
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
@@ -229,6 +231,7 @@ var _ = Describe("Prometheus scrape token", func() {
 			_, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: CRName}})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(fake.calls).To(Equal(1))
+			Expect(fake.RecordedAudiences).To(BeNil())
 
 			secretNN := types.NamespacedName{
 				Name:      kubernetes.ScrapeTokenSecretName,
