@@ -67,7 +67,7 @@ require (
 	k8s.io/apimachinery v0.37.4
 	k8s.io/client-go v11.0.0+incompatible
 	k8s.io/klog/v2 v2.140.0
-	k8s.io/utils v0.0.0-20261209134722-0fdc4ec4e9cd
+	k8s.io/utils v0.0.0-20261228143213-df350c747765
 	knative.dev/pkg v0.0.0-20261220170905-5c420018d910
 	oras.land/oras-go/v2 v2.7.1
 	sigs.k8s.io/controller-runtime v0.25.3
