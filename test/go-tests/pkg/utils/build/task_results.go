@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/konflux-ci/konflux-ci/test/go-tests/pkg/clients/proxyaae"
 	"github.com/konflux-ci/konflux-ci/test/go-tests/pkg/constants"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/openshift/library-go/pkg/image/reference"
@@ -23,6 +24,23 @@ import (
 
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// TaskRunResultsReader loads TaskRun status.results from Tekton Results (or
+// another archive). Used as Multicluster fallback when proxy-aae has no live
+// TaskRuns.
+type TaskRunResultsReader interface {
+	ResultsForPipelineTask(ctx context.Context, pr *pipeline.PipelineRun, pipelineTaskName string) ([]pipeline.TaskRunResult, error)
+}
+
+// ValidateOptions selects how TaskRun results are fetched.
+//
+// When ProxyAAE is nil (single-cluster), fetch uses a hub Kubernetes Get via
+// ChildReferences. When ProxyAAE is set (Multicluster), fetch always tries
+// proxy-aae first, then Results — including hub-local MultiKueue runs.
+type ValidateOptions struct {
+	ProxyAAE *proxyaae.Client
+	Results  TaskRunResultsReader
+}
 
 // taskNames lists pipeline tasks whose Tekton results are validated for default (docker) builds.
 // docker-build-oci-ta-min and related pipelines use tpa-scan instead of the former clair-scan task.
@@ -81,7 +99,12 @@ func isSkipChecksEnabled(pr *pipeline.PipelineRun) bool {
 	return false
 }
 
-func ValidateBuildPipelineTestResults(pipelineRun *pipeline.PipelineRun, c crclient.Client, isFBCBuild bool) error {
+func ValidateBuildPipelineTestResults(pipelineRun *pipeline.PipelineRun, c crclient.Client, isFBCBuild bool, opts ...ValidateOptions) error {
+	var opt ValidateOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	}
+
 	var imageURL string
 	for _, result := range pipelineRun.Status.Results {
 		if result.Name == "IMAGE_URL" {
@@ -106,7 +129,7 @@ func ValidateBuildPipelineTestResults(pipelineRun *pipeline.PipelineRun, c crcli
 		if skipChecks && tasksGatedBySkipChecks[taskName] {
 			continue
 		}
-		results, err := fetchTaskRunResults(c, pipelineRun, taskName)
+		results, err := fetchTaskRunResults(c, pipelineRun, taskName, opt)
 		if err != nil {
 			return err
 		}
@@ -121,7 +144,41 @@ func ValidateBuildPipelineTestResults(pipelineRun *pipeline.PipelineRun, c crcli
 	return nil
 }
 
-func fetchTaskRunResults(c crclient.Client, pr *pipeline.PipelineRun, pipelineTaskName string) ([]pipeline.TaskRunResult, error) {
+func fetchTaskRunResults(c crclient.Client, pr *pipeline.PipelineRun, pipelineTaskName string, opt ValidateOptions) ([]pipeline.TaskRunResult, error) {
+	if opt.ProxyAAE == nil {
+		return fetchTaskRunResultsFromHub(c, pr, pipelineTaskName)
+	}
+
+	ctx := context.Background()
+	results, err := opt.ProxyAAE.ResultsForPipelineTask(ctx, pr.Namespace, pr.Name, pipelineTaskName)
+	if err == nil && len(results) > 0 {
+		return results, nil
+	}
+	proxyErr := err
+
+	if opt.Results == nil {
+		if proxyErr != nil {
+			return nil, fmt.Errorf("proxy-aae TaskRun results failed and no Results fallback configured: %w", proxyErr)
+		}
+		return nil, fmt.Errorf("proxy-aae returned empty results for pipelineTask %q on %s/%s and no Results fallback configured",
+			pipelineTaskName, pr.Namespace, pr.Name)
+	}
+
+	results, err = opt.Results.ResultsForPipelineTask(ctx, pr, pipelineTaskName)
+	if err != nil {
+		if proxyErr != nil {
+			return nil, fmt.Errorf("proxy-aae: %v; tekton-results: %w", proxyErr, err)
+		}
+		return nil, fmt.Errorf("tekton-results fallback: %w", err)
+	}
+	if len(results) == 0 {
+		return nil, fmt.Errorf("tekton-results returned empty results for pipelineTask %q on %s/%s",
+			pipelineTaskName, pr.Namespace, pr.Name)
+	}
+	return results, nil
+}
+
+func fetchTaskRunResultsFromHub(c crclient.Client, pr *pipeline.PipelineRun, pipelineTaskName string) ([]pipeline.TaskRunResult, error) {
 	for _, chr := range pr.Status.ChildReferences {
 		if chr.PipelineTaskName != pipelineTaskName {
 			continue
@@ -135,6 +192,17 @@ func fetchTaskRunResults(c crclient.Client, pr *pipeline.PipelineRun, pipelineTa
 	}
 	return nil, fmt.Errorf(
 		"pipelineTaskName %q not found in PipelineRun %s/%s", pipelineTaskName, pr.GetName(), pr.GetNamespace())
+}
+
+// ChildTaskRunName returns the TaskRun name for pipelineTaskName from
+// ChildReferences, or empty if absent.
+func ChildTaskRunName(pr *pipeline.PipelineRun, pipelineTaskName string) string {
+	for _, chr := range pr.Status.ChildReferences {
+		if chr.PipelineTaskName == pipelineTaskName {
+			return chr.Name
+		}
+	}
+	return ""
 }
 
 func validateTaskRunResult(imageURL string, trResults []pipeline.TaskRunResult, expectedResultNames []string, taskName string) error {

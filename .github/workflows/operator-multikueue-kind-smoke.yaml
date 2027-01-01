@@ -10,7 +10,8 @@ permissions:
   contents: read
   pull-requests: read
 
-# Cancel older runs of the same PR. Merge queue refs are unique, so those runs are not affected.
+# Cancel older runs of the same PR. Merge queue refs are unique, so those runs
+# are not affected. Does not share a group with operator-test-e2e.
 concurrency:
   group: operator-multikueue-kind-smoke-${{ github.ref }}
   cancel-in-progress: true
@@ -21,11 +22,21 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       run: ${{ steps.changed-files.outputs.any_changed }}
+      # Same-repo pull_request: deploy with secrets + conformance after smoke.
+      # Fork PRs, missing head metadata, and every merge_group: smoke only
+      # (SKIP_SECRETS); do not inject repository secrets into the runner.
+      run_conformance: ${{ steps.gate.outputs.run_conformance }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
+      - name: Decide Multicluster conformance path
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: bash .github/scripts/multikueue-conformance-gate.sh
       - name: Check for changes
         uses: tj-actions/changed-files@24d32ffd492484c1d75e0c0b894501ddb9d30d62  # v47
         id: changed-files
@@ -38,12 +49,18 @@ jobs:
             scripts/deploy-local.sh
             scripts/helpers/**
             scripts/setup-kind-local-cluster.sh
+            scripts/operator-e2e/**
             dependencies/cert-manager/**
             dependencies/kueue/**
             dependencies/multicluster-local/**
             dependencies/tekton-operator/**
             dependencies/tekton-config/**
+            test/e2e/**
             test/go-tests/multikueuekind/**
+            test/go-tests/tests/conformance/**
+            test/go-tests/pkg/clients/proxyaae/**
+            test/go-tests/pkg/clients/tektonresults/**
+            test/go-tests/pkg/utils/build/**
             test/go-tests/go.mod
             test/go-tests/go.sum
             .github/workflows/operator-multikueue-kind-smoke.yaml
@@ -51,7 +68,7 @@ jobs:
   multikueue-kind-smoke:
     name: Kind MultiKueue hub+spoke (ARM64)
     runs-on: ubuntu-26.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 180
     needs: check-changes
     if: needs.check-changes.outputs.run == 'true'
     env:
@@ -64,9 +81,11 @@ jobs:
       OPERATOR_IMAGE: localhost/konflux-operator:local
       OPERATOR_INSTALL_METHOD: build
       SPOKE_COUNT: "1"
-      SKIP_SECRETS: "true"
+      # Trusted same-repo pull_request: secrets + konflux-e2e CR.
+      # Fork pull_request and every merge_group: smoke-only without secrets.
+      SKIP_SECRETS: ${{ needs.check-changes.outputs.run_conformance == 'true' && 'false' || 'true' }}
       VERIFY_HUB_SPOKE_API: "1"
-      KIND_MEMORY_GB: "5"
+      KIND_MEMORY_GB: "6"
       GOTOOLCHAIN: auto
       # Merged kubeconfig path is set in steps via $RUNNER_TEMP (runner context
       # is not available in job-level env). Deploy writes private per-cluster
@@ -112,6 +131,17 @@ jobs:
         run: make docker-build IMG="${OPERATOR_IMAGE}" CONTAINER_TOOL=podman
 
       - name: Deploy MultiKueue Kind environment
+        env:
+          # Only inject repository secrets for a same-repo pull_request.
+          # merge_group stays smoke-only: head_ref does not list every PR.
+          GITHUB_PRIVATE_KEY: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.APP_PRIVATE_KEY_ARM64 || '' }}
+          GITHUB_APP_ID: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.APP_ID_ARM64 || '' }}
+          WEBHOOK_SECRET: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.APP_WEBHOOK_SECRET_ARM64 || '' }}
+          QUAY_TOKEN: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.QUAY_TOKEN || '' }}
+          QUAY_ORGANIZATION: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.QUAY_ORG || '' }}
+          SMEE_CHANNEL: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.SMEE_CHANNEL_ARM64 || '' }}
+          KONFLUX_CR: ${{ needs.check-changes.outputs.run_conformance == 'true' && 'operator/config/samples/konflux-e2e.yaml' || '' }}
+          SKIP_PROMETHEUS_OPERATOR_CRDS: "false"
         run: |
           set -euo pipefail
           ./scripts/deploy-multicluster-local.sh
@@ -129,6 +159,9 @@ jobs:
           done
           MULTIKUEUE_KUBECONFIG="${RUNNER_TEMP}/multikueue-kind.kubeconfig"
           write_merged_kind_kubeconfig "${MULTIKUEUE_KUBECONFIG}" "${clusters[@]}"
+          # kind export leaves the last cluster as current-context; hub must be
+          # current for smoke helpers, run-e2e.sh, and generate-err-logs.sh.
+          KUBECONFIG="${MULTIKUEUE_KUBECONFIG}" kubectl config use-context kind-konflux-hub
           echo "KUBECONFIG=${MULTIKUEUE_KUBECONFIG}" >>"${GITHUB_ENV}"
 
       - name: Ensure the hub has the ImageRepository API for registry sync
@@ -150,6 +183,76 @@ jobs:
           set -euo pipefail
           go test ./multikueuekind/ -v -timeout 60m --ginkgo.v
 
+      - name: Set build pipeline bundle (min)
+        if: needs.check-changes.outputs.run_conformance == 'true'
+        run: scripts/operator-e2e/prepare-conformance-env.sh "${GITHUB_WORKSPACE}"
+
+      # Smoke's LocalQueue opt-in/out DeferCleanup clears defaultTenant.localQueue.
+      # Re-enable and wait so Multicluster conformance can dispatch from default-tenant.
+      - name: Ensure default-tenant LocalQueue for Multicluster conformance
+        if: needs.check-changes.outputs.run_conformance == 'true'
+        run: |
+          set -euo pipefail
+          kubectl config use-context kind-konflux-hub
+          kubectl patch konflux konflux --type merge -p '{"spec":{"defaultTenant":{"localQueue":{"enabled":true}}}}'
+          echo "Waiting for hub LocalQueue pipelines-queue in default-tenant..."
+          for _ in $(seq 1 60); do
+            if kubectl get localqueue pipelines-queue -n default-tenant >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          kubectl get localqueue pipelines-queue -n default-tenant -o wide
+          echo "Waiting for spoke LocalQueue pipelines-queue in default-tenant..."
+          for _ in $(seq 1 90); do
+            if kubectl --context kind-konflux-spoke-1 get localqueue pipelines-queue -n default-tenant >/dev/null 2>&1; then
+              kubectl --context kind-konflux-spoke-1 get localqueue pipelines-queue -n default-tenant -o wide
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "ERROR: spoke missing LocalQueue pipelines-queue in default-tenant after wait" >&2
+          kubectl get localqueue -n default-tenant -o wide >&2 || true
+          kubectl --context kind-konflux-spoke-1 get localqueue -n default-tenant -o wide >&2 || true
+          exit 1
+
+      - name: Run Multicluster conformance
+        if: needs.check-changes.outputs.run_conformance == 'true'
+        env:
+          # Gated again so skipped/untrusted paths never materialize these secrets.
+          GH_ORG: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.GH_ORG || '' }}
+          GH_TOKEN: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.GH_TOKEN || '' }}
+          # Test framework reads GITHUB_TOKEN and MY_GITHUB_ORG (see pkg/clients/common/controller.go, e2e.env.template)
+          GITHUB_TOKEN: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.GH_TOKEN || '' }}
+          MY_GITHUB_ORG: ${{ needs.check-changes.outputs.run_conformance == 'true' && secrets.GH_ORG || '' }}
+          E2E_APPLICATIONS_NAMESPACE: default-tenant
+          E2E_DEPLOY_TEST_RESOURCES: "true"
+          # Fail TEST_OUTPUT validation if hub proxy-aae is missing (no single-cluster Get fallback).
+          E2E_REQUIRE_MULTICLUSTER_TASKRUN_RESULTS: "true"
+          # Needs a live UI reconciler (GHA keeps the operator up; Tekton Kind does not).
+          KONFLUX_PROXY_TEST_KUBEARCHIVE_CA: "true"
+          # Above single-cluster 45m / Tekton Kind 75m: MultiKueue admit + spoke builds.
+          E2E_CONFORMANCE_TEST_TIMEOUT: "90m"
+        run: |
+          set -euo pipefail
+          kubectl config use-context kind-konflux-hub
+          # Build-only selection for this job. Signing, Snapshot, integration, and
+          # release stay in the suite and still run in single-cluster conformance.
+          ./test/e2e/run-e2e.sh \
+            -ginkgo.github-output \
+            -ginkgo.label-filter='!multicluster-post-build' \
+            -ginkgo.junit-report="${GITHUB_WORKSPACE}/junit-conformance-multicluster-arm64.xml"
+
+      - name: Generate error logs
+        if: ${{ !cancelled() && needs.check-changes.outputs.run_conformance == 'true' }}
+        run: |
+          set -euo pipefail
+          # Context may be missing after a partial deploy; allow that miss only.
+          kubectl config use-context kind-konflux-hub 2>/dev/null || true
+          echo "Konflux CR (hub):"
+          kubectl get konflux konflux -o yaml || true
+          ./generate-err-logs.sh
+
       - name: Collect failure diagnostics
         if: failure()
         run: |
@@ -170,6 +273,7 @@ jobs:
           if [ "${#clusters[@]}" -gt 0 ]; then
             write_merged_kind_kubeconfig "${MULTIKUEUE_KUBECONFIG}" "${clusters[@]}"
             export KUBECONFIG="${MULTIKUEUE_KUBECONFIG}"
+            kubectl config use-context kind-konflux-hub 2>/dev/null
           fi
           echo "=== kind clusters ==="
           kind get clusters
@@ -191,6 +295,8 @@ jobs:
             kubectl --context "${ctx}" get pods -A 2>/dev/null | head -80
             echo "=== ${ctx}: multikueue-smoke ==="
             kubectl --context "${ctx}" -n multikueue-smoke get pipelineruns,taskruns,pods,workloads -o wide 2>/dev/null
+            echo "=== ${ctx}: default-tenant PipelineRuns/TaskRuns ==="
+            kubectl --context "${ctx}" -n default-tenant get pipelineruns,taskruns,pods -o wide 2>/dev/null
           done
           echo "=== hub MultiKueue ==="
           kubectl --context kind-konflux-hub get multikueuecluster,admissioncheck,clusterqueue -A -o wide 2>/dev/null
@@ -199,8 +305,33 @@ jobs:
           echo "=== hub tekton-kueue-config ==="
           kubectl --context kind-konflux-hub -n tekton-pipelines get configmap tekton-kueue-config -o yaml 2>/dev/null
           kubectl --context kind-konflux-hub -n kueue-system logs deploy/kueue-controller-manager --tail=80 2>/dev/null
+          echo "=== hub proxy-aae ==="
+          kubectl --context kind-konflux-hub -n tekton-pipelines get deploy,svc,pods -o wide 2>/dev/null | grep -i proxy-aae || true
+          kubectl --context kind-konflux-hub -n tekton-pipelines logs deploy/proxy-aae --tail=80 2>/dev/null \
+            || kubectl --context kind-konflux-hub -n tekton-pipelines logs -l app=proxy-aae --tail=80 2>/dev/null
+          echo "=== Results (hub + spokes) ==="
+          for ctx in "${contexts[@]}"; do
+            echo "--- ${ctx} tekton-results ---"
+            kubectl --context "${ctx}" -n tekton-pipelines get deploy,svc,pods -o wide 2>/dev/null | grep -i results || true
+            kubectl --context "${ctx}" -n tekton-pipelines logs deploy/tekton-results-api --tail=40 2>/dev/null \
+              || kubectl --context "${ctx}" -n tekton-pipelines logs -l app.kubernetes.io/name=tekton-results-api --tail=40 2>/dev/null
+          done
           for ctx in "${contexts[@]}"; do
             [ "${ctx}" = kind-konflux-hub ] && continue
             kubectl --context "${ctx}" get tektonconfig config -o yaml 2>/dev/null | tail -40
           done
           kubectl --context kind-konflux-hub logs deployment/konflux-operator-controller-manager -n konflux-operator --tail=80 2>/dev/null
+
+      - name: Collect JUnit report
+        if: ${{ !cancelled() && needs.check-changes.outputs.run_conformance == 'true' }}
+        run: |
+          mkdir -p logs/junit
+          cp junit-conformance-multicluster-arm64.xml logs/junit/ 2>/dev/null || true
+
+      - name: Archive logs
+        if: ${{ !cancelled() && needs.check-changes.outputs.run_conformance == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: logs-multicluster-arm64
+          path: logs
+          if-no-files-found: ignore

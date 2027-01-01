@@ -1,0 +1,12 @@
+---
+# MultiKueue LocalQueue for non-release PipelineRuns (CEL multiKueue()).
+# Kept for manual/debug apply. Bootstrap only installs pipelines-queue in
+# multikueue-smoke (local-queue.yaml); tenant namespaces use opt-in LocalQueue
+# controllers instead of this template.
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: pipelines-queue
+  namespace: __NAMESPACE__
+spec:
+  clusterQueue: cluster-pipeline-queue

@@ -329,11 +329,29 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 				ginkgo.It("should validate Tekton TaskRun test results successfully", func() {
 					pipelineRun, err = fw.AsKubeAdmin.HasController.GetComponentPipelineRun(component.GetName(), appName, userNamespace, headSHA)
 					gomega.Expect(err).ShouldNot(gomega.HaveOccurred())
-					err = build.ValidateBuildPipelineTestResults(pipelineRun, fw.AsKubeAdmin.CommonController.KubeRest(), false)
+
+					hubClient := fw.AsKubeAdmin.CommonController.KubeRest()
+					opts := []build.ValidateOptions{}
+					requireMulticluster := requireMulticlusterTaskRunResults()
+					proxyPresent := proxyAAEAvailable(context.Background(), hubClient)
+					if requireMulticluster {
+						gomega.Expect(proxyPresent).To(gomega.BeTrue(),
+							"E2E_REQUIRE_MULTICLUSTER_TASKRUN_RESULTS is set but hub proxy-aae is not deployed; refusing single-cluster TaskRun Get fallback")
+					}
+					if proxyPresent {
+						sources, srcErr := startMulticlusterTaskRunSources(context.Background(), hubClient)
+						gomega.Expect(srcErr).NotTo(gomega.HaveOccurred())
+						defer sources.Close()
+						opts = append(opts, build.ValidateOptions{
+							ProxyAAE: sources.Proxy,
+							Results:  sources.Results,
+						})
+					}
+					err = build.ValidateBuildPipelineTestResults(pipelineRun, hubClient, false, opts...)
 					gomega.Expect(err).NotTo(gomega.HaveOccurred())
 				})
 
-				ginkgo.It("should validate that the build pipelineRun is signed", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+				ginkgo.It("should validate that the build pipelineRun is signed", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 					gomega.Eventually(func() error {
 						pipelineRun, err = fw.AsKubeAdmin.HasController.GetComponentPipelineRun(component.GetName(), appName, userNamespace, headSHA)
 						if err != nil {
@@ -346,14 +364,14 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 					}, time.Minute*5, time.Second*5).Should(gomega.Succeed(), "build pipelineRun is not signed")
 				})
 
-				ginkgo.It("should find the related Snapshot CR", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+				ginkgo.It("should find the related Snapshot CR", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 					gomega.Eventually(func() error {
 						snapshot, err = fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
 						return err
 					}, snapshotTimeout, snapshotPollingInterval).Should(gomega.Succeed(), "timed out waiting for Snapshot")
 				})
 
-				ginkgo.It("should validate that the build pipelineRun is annotated with the name of the Snapshot", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+				ginkgo.It("should validate that the build pipelineRun is annotated with the name of the Snapshot", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 					gomega.Eventually(func() error {
 						var getErr error
 						pipelineRun, getErr = fw.AsKubeAdmin.HasController.GetComponentPipelineRun(component.GetName(), appName, userNamespace, headSHA)
@@ -369,7 +387,7 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 					}, snapshotTimeout, snapshotPollingInterval).Should(gomega.Succeed(), "timed out waiting for build pipelineRun to be annotated with snapshot name")
 				})
 
-				ginkgo.It("should find the related Integration Test PipelineRun", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+				ginkgo.It("should find the related Integration Test PipelineRun", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 					gomega.Eventually(func() error {
 						testPipelinerun, err = fw.AsKubeAdmin.IntegrationController.GetIntegrationPipelineRun(integrationTestScenario.Name, snapshot.Name, userNamespace)
 						if err != nil {
@@ -388,14 +406,14 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 
 			// --- Integration Testing ---
 
-			ginkgo.When("Integration Test PipelineRun is created", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+			ginkgo.When("Integration Test PipelineRun is created", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 				ginkgo.It("should eventually complete successfully", func() {
 					err = fw.AsKubeAdmin.IntegrationController.WaitForIntegrationPipelineToBeFinished(integrationTestScenario, snapshot, userNamespace)
 					gomega.Expect(err).NotTo(gomega.HaveOccurred())
 				})
 			})
 
-			ginkgo.When("Integration Test PipelineRun completes successfully", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+			ginkgo.When("Integration Test PipelineRun completes successfully", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 				ginkgo.It("should lead to Snapshot CR being marked as passed", func() {
 					gomega.Eventually(func(g gomega.Gomega) {
 						currentSnapshot, getErr := fw.AsKubeAdmin.IntegrationController.GetSnapshot("", pipelineRun.Name, "", userNamespace)
@@ -415,7 +433,7 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 
 			// --- Release ---
 
-			ginkgo.When("Release CR is created", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+			ginkgo.When("Release CR is created", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 				ginkgo.It("triggers creation of Release PipelineRun", func() {
 					gomega.Eventually(func() error {
 						pipelineRun, err = fw.AsKubeAdmin.ReleaseController.GetPipelineRunInNamespace(managedNamespace, release.Name, release.Namespace)
@@ -430,7 +448,7 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 				})
 			})
 
-			ginkgo.When("Release PipelineRun is triggered", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+			ginkgo.When("Release PipelineRun is triggered", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 				ginkgo.It("should eventually succeed", func() {
 					waitErr := fw.AsKubeAdmin.ReleaseController.WaitForReleasePipelineToBeFinishedWithRetry(
 						release,
@@ -469,7 +487,7 @@ var _ = ginkgo.Describe("[conformance]", ginkgo.Label(devEnvTestLabel, upstreamK
 				})
 			})
 
-			ginkgo.When("Release PipelineRun is completed", ginkgo.Label(upstreamKonfluxTestLabel), func() {
+			ginkgo.When("Release PipelineRun is completed", ginkgo.Label(upstreamKonfluxTestLabel, multiclusterPostBuildLabel), func() {
 				ginkgo.It("should lead to Release CR being marked as succeeded", func() {
 					gomega.Eventually(func() error {
 						release, err = fw.AsKubeAdmin.ReleaseController.GetRelease(release.Name, "", userNamespace)

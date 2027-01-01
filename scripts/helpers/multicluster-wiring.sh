@@ -197,6 +197,43 @@ apply_tekton_operator_with_webhook_retry() {
     return 1
 }
 
+# Same CI bundle as deploy-deps (SET_SKIP_CHECKS=false): shrink build and
+# enterprise-contract TaskRun pod requests. Admission runs on the spoke API
+# server, so the hub policy never sees these pods. MultiKueue copies PipelineRun
+# labels, and Tekton copies them onto the TaskRun pod, so the policy's label
+# match still applies. Skip-checks stays off, matching the hub default.
+apply_spoke_ci_admission_policies() {
+    local kubeconfig=$1
+    local policy_dir="${REPO_ROOT}/dependencies/admission-policies/policy"
+    local resources
+    # Same bounds as deploy-deps.sh retry() (RETRY_COUNT / RETRY_SLEEP).
+    local attempts=${RETRY_COUNT:-3}
+    local sleep_s=${RETRY_SLEEP:-3}
+    local i=1
+    local ret=0
+
+    resources=$(kc "${kubeconfig}" api-resources --api-group=admissionregistration.k8s.io -o name 2>/dev/null || true)
+    if ! printf '%s\n' "${resources}" | grep -qx 'mutatingadmissionpolicies.admissionregistration.k8s.io'; then
+        echo "  WARNING: MutatingAdmissionPolicy API not available on spoke; skipping CI admission policies" >&2
+        return 0
+    fi
+    echo "Applying spoke CI admission policies (reduce Tekton TaskRun pod requests)..."
+    while [ "${i}" -le "${attempts}" ]; do
+        ret=0
+        kc "${kubeconfig}" apply -k "${policy_dir}" || ret=$?
+        if [ "${ret}" -eq 0 ]; then
+            return 0
+        fi
+        if [ "${i}" -lt "${attempts}" ]; then
+            echo "Retrying spoke admission policy apply (attempt $((i + 1))/${attempts})..." >&2
+            sleep "${sleep_s}"
+        fi
+        i=$((i + 1))
+    done
+    echo "ERROR: Failed to apply spoke MutatingAdmissionPolicies after ${attempts} attempts" >&2
+    return "${ret}"
+}
+
 # Spoke-only Tekton install. Uses the same dependencies/tekton-* kustomize roots
 # as deploy-deps for pins, but cannot call deploy-deps (hub-oriented). Parallel
 # waits/overlays here are intentional; keep pins single-sourced under dependencies/.
@@ -242,6 +279,8 @@ install_tekton_on_spoke() {
         wait_deployments_available "${kubeconfig}" tekton-pipelines \
             tekton-kueue-controller-manager tekton-kueue-webhook
     fi
+
+    apply_spoke_ci_admission_policies "${kubeconfig}"
 }
 
 enable_hub_tekton_kueue() {
@@ -308,6 +347,12 @@ assert_hub_tekton_kueue_override_false() {
     echo "Verified tekton-kueue-config multiKueueOverride: false"
 }
 
+# Namespaces that may host MultiKueue-dispatched builds (pipelines-queue) and
+# need spoke multikueue-sa workload RoleBindings. Do not create these namespaces
+# here — only act when they already exist (smoke NS from queues/namespace.yaml;
+# tenants from DefaultTenant / managed-tenant deploy).
+MULTIKUEUE_DISPATCH_NAMESPACES=(multikueue-smoke default-managed-tenant default-tenant)
+
 apply_queue_basics() {
     local kubeconfig=$1
     local cluster_queue_file=$2
@@ -318,10 +363,29 @@ apply_queue_basics() {
     kc "${kubeconfig}" apply -f "${MC_DIR}/queues/local-queue.yaml"
 }
 
+# RoleBind multikueue-sa-workload in every dispatch namespace that exists on the spoke.
+apply_spoke_multikueue_workload_bindings() {
+    local kubeconfig=$1
+    local ns
+
+    for ns in "${MULTIKUEUE_DISPATCH_NAMESPACES[@]}"; do
+        if kc "${kubeconfig}" get namespace "${ns}" >/dev/null 2>&1; then
+            echo "Applying multikueue-sa-workload RoleBinding in namespace ${ns}..." >&2
+            mc_render "${MC_DIR}/rbac/multikueue-sa-workload-binding.yaml.in" "NAMESPACE=${ns}" \
+                | kc "${kubeconfig}" apply -f - >&2
+        fi
+    done
+}
+
 # Hub queues: MultiKueue path (pipelines-queue) plus hub-local path
 # (hub-pipelines-queue) for release PipelineRuns that must not leave the hub.
-# hub-pipelines-queue is created in every listed namespace that already exists
-# (do not create namespaces here — release CRs live where deploy/CLI created them).
+# pipelines-queue for multikueue-smoke comes from apply_queue_basics
+# (local-queue.yaml). Do not bootstrap pipelines-queue into default-tenant /
+# default-managed-tenant — those are opt-in via KonfluxDefaultTenant /
+# managed LocalQueue controllers (#10716); an unmanaged bootstrap copy breaks
+# the smoke opt-out cleanup. hub-pipelines-queue is still applied in every
+# listed namespace that already exists (release CRs stay hub-local).
+# Tenant sync (#10709) copies labeled tenant NS + LocalQueues to spokes.
 apply_hub_queues() {
     local kubeconfig=$1
     local ns
@@ -329,7 +393,7 @@ apply_hub_queues() {
     apply_queue_basics "${kubeconfig}" "${MC_DIR}/queues/cluster-queue-hub.yaml"
     kc "${kubeconfig}" apply -f "${MC_DIR}/queues/cluster-queue-hub-local.yaml"
 
-    for ns in multikueue-smoke default-managed-tenant default-tenant; do
+    for ns in "${MULTIKUEUE_DISPATCH_NAMESPACES[@]}"; do
         if kc "${kubeconfig}" get namespace "${ns}" >/dev/null 2>&1; then
             echo "Applying hub-pipelines-queue LocalQueue in namespace ${ns}..."
             mc_render "${MC_DIR}/queues/local-queue-hub.yaml.in" "NAMESPACE=${ns}" \
@@ -346,6 +410,10 @@ create_spoke_multikueue_identity() {
     echo "Creating MultiKueue ServiceAccount on spoke '${spoke}'..." >&2
     # queues/namespace.yaml must exist first (wire_multikueue applies queues before this).
     kc "${kubeconfig}" apply -f "${MC_DIR}/rbac/multikueue-sa.yaml" >&2
+    # Bind workload writes in dispatch namespaces that already exist (smoke).
+    # Tenant namespaces are bound again after tenant sync (see
+    # wait_synced_tenants_and_bind_multikueue_workload).
+    apply_spoke_multikueue_workload_bindings "${kubeconfig}"
 
     local waited=0
     local token=""
@@ -1125,6 +1193,57 @@ wait_tenant_sync_ready() {
     echo "  CronJob image matches operator: ${cj_img}"
 }
 
+# After tenant sync is Ready: wait for hub MultiKueue pipelines-queue tenants to
+# appear on each spoke, then RoleBind multikueue-sa-workload there so conformance
+# builds in default-tenant can dispatch (CronJob is * * * * *; allow ~2m).
+# Usage: wait_synced_tenants_and_bind_multikueue_workload <hub_kubeconfig> <spoke> [<spoke>...]
+wait_synced_tenants_and_bind_multikueue_workload() {
+    local hub_kc=$1
+    shift
+    local spoke_clusters=("$@")
+    local ns spoke skc waited
+    local -a pending_ns=()
+    # Overridable so tests can force the timeout path without a 150s wait.
+    local wait_limit=${TENANT_SYNC_SPOKE_WAIT_SECONDS:-150}
+    local wait_poll=${TENANT_SYNC_SPOKE_POLL_SECONDS:-5}
+
+    for ns in "${MULTIKUEUE_DISPATCH_NAMESPACES[@]}"; do
+        [ "${ns}" = "multikueue-smoke" ] && continue
+        if kc "${hub_kc}" get localqueue pipelines-queue -n "${ns}" >/dev/null 2>&1; then
+            pending_ns+=("${ns}")
+        fi
+    done
+
+    if [ "${#pending_ns[@]}" -eq 0 ]; then
+        echo "No hub tenant pipelines-queue LocalQueues to wait for (skip spoke sync wait)."
+        for spoke in "${spoke_clusters[@]}"; do
+            apply_spoke_multikueue_workload_bindings "$(kubeconfig_path "${spoke}")"
+        done
+        return 0
+    fi
+
+    echo "Waiting for tenant sync to copy pipelines-queue to spokes (${pending_ns[*]})..."
+    for spoke in "${spoke_clusters[@]}"; do
+        skc="$(kubeconfig_path "${spoke}")"
+        for ns in "${pending_ns[@]}"; do
+            waited=0
+            until kc "${skc}" get localqueue pipelines-queue -n "${ns}" >/dev/null 2>&1; do
+                if [ "${waited}" -ge "${wait_limit}" ]; then
+                    echo "ERROR: Spoke ${spoke} missing LocalQueue pipelines-queue in ${ns} after tenant sync wait" >&2
+                    kc "${hub_kc}" get localqueue -n "${ns}" -o wide >&2 || true
+                    kc "${skc}" get namespace "${ns}" -o yaml >&2 || true
+                    kc "${skc}" get localqueue -n "${ns}" -o wide >&2 || true
+                    exit 1
+                fi
+                sleep "${wait_poll}"
+                waited=$((waited + wait_poll))
+            done
+            echo "  Spoke ${spoke}: ${ns}/pipelines-queue present"
+        done
+        apply_spoke_multikueue_workload_bindings "${skc}"
+    done
+}
+
 # Kind-only: Secrets + enable component + wait for CronJob image co-location.
 # Usage: enable_multikueue_tenant_sync <hub_kubeconfig> <spoke> [<spoke>...]
 enable_multikueue_tenant_sync() {
@@ -1135,4 +1254,5 @@ enable_multikueue_tenant_sync() {
     create_tenant_sync_spoke_secrets "${hub_kc}" "$@"
     patch_hub_konflux_tenant_sync "${hub_kc}" "$@"
     wait_tenant_sync_ready "${hub_kc}"
+    wait_synced_tenants_and_bind_multikueue_workload "${hub_kc}" "$@"
 }
