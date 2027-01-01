@@ -18,6 +18,7 @@ package operatorimage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,8 +29,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
+
+type failingCountingReader struct {
+	client.Reader
+	calls int
+	err   error
+}
+
+func (r *failingCountingReader) Get(
+	_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption,
+) error {
+	r.calls++
+	return r.err
+}
 
 func overrideServiceAccountNamespacePath(t *testing.T, path string) {
 	t.Helper()
@@ -151,6 +166,33 @@ func TestResolveOwnWithRetryExhausted(t *testing.T) {
 
 	_, err := ResolveOwnWithRetry(context.Background(), c, wait.Backoff{Steps: 1, Duration: time.Millisecond})
 	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("resolve operator image after retries")))
+}
+
+func TestResolveOwnWithRetryNoExtraCallOnExhaustion(t *testing.T) {
+	g := gomega.NewWithT(t)
+	simulatedErr := errors.New("simulated API error")
+	reader := &failingCountingReader{err: simulatedErr}
+	t.Setenv(PodNameEnv, "op-pod")
+	t.Setenv(PodNamespaceEnv, "ns")
+
+	_, err := ResolveOwnWithRetry(context.Background(), reader, wait.Backoff{Steps: 2, Duration: time.Millisecond})
+	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("resolve operator image after retries")))
+	g.Expect(errors.Is(err, simulatedErr)).To(gomega.BeTrue())
+	g.Expect(reader.calls).To(gomega.Equal(2))
+}
+
+func TestResolveOwnWithRetryCanceledContext(t *testing.T) {
+	g := gomega.NewWithT(t)
+	reader := &failingCountingReader{err: errors.New("simulated API error")}
+	t.Setenv(PodNameEnv, "op-pod")
+	t.Setenv(PodNamespaceEnv, "ns")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := ResolveOwnWithRetry(ctx, reader, wait.Backoff{Steps: 2, Duration: time.Millisecond})
+	g.Expect(errors.Is(err, context.Canceled)).To(gomega.BeTrue())
+	g.Expect(reader.calls).To(gomega.Equal(0))
 }
 
 func TestResolveOwnPodGetFailure(t *testing.T) {
