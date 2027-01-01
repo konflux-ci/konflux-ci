@@ -331,4 +331,70 @@ var _ = Describe("Secret copy helpers", func() {
 		match := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: RegistrySourceSecretName, Namespace: RegistrySourceSecretNamespace}}
 		Expect(r.mapSourceSecretToDefaultTenant(ctx, match)).To(BeEmpty())
 	})
+
+	It("maps KonfluxInternalRegistry events only for the singleton CR name when default-tenant exists", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		dt := newDefaultTenant()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(dt).Build()
+		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
+
+		reqs := r.mapInternalRegistryToDefaultTenant(ctx, newInternalRegistry())
+		Expect(reqs).To(HaveLen(1))
+		Expect(reqs[0].Name).To(Equal(CRName))
+
+		other := &konfluxv1alpha1.KonfluxInternalRegistry{ObjectMeta: metav1.ObjectMeta{Name: "other-registry"}}
+		Expect(r.mapInternalRegistryToDefaultTenant(ctx, other)).To(BeEmpty())
+
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "konflux-internal-registry"}}
+		Expect(r.mapInternalRegistryToDefaultTenant(ctx, cm)).To(BeEmpty())
+
+		emptyClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		rWithoutDT := &KonfluxDefaultTenantReconciler{Client: emptyClient, Scheme: scheme}
+		Expect(rWithoutDT.mapInternalRegistryToDefaultTenant(ctx, newInternalRegistry())).To(BeEmpty())
+	})
+
+	It("returns an error when reading KonfluxInternalRegistry fails with a non-NotFound error", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(cctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*konfluxv1alpha1.KonfluxInternalRegistry); ok {
+					return apierrors.NewTimeoutError("apiserver", 0)
+				}
+				return c.Get(cctx, key, obj, opts...)
+			},
+		}).Build()
+		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
+
+		present, err := r.isInternalRegistryPresent(ctx)
+		Expect(present).To(BeFalse())
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("get internal registry"))
+	})
+
+	It("treats a terminating KonfluxInternalRegistry as absent", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+		Expect(konfluxv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		now := metav1.Now()
+		terminating := newInternalRegistry()
+		terminating.Finalizers = []string{"test.konflux-ci.dev/hold"}
+		terminating.DeletionTimestamp = &now
+
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(terminating).Build()
+		r := &KonfluxDefaultTenantReconciler{Client: cl, Scheme: scheme}
+
+		present, err := r.isInternalRegistryPresent(ctx)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(present).To(BeFalse())
+	})
 })
