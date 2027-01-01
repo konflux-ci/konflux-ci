@@ -18,7 +18,9 @@ package buildservice
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/version"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	konfluxv1alpha1 "github.com/konflux-ci/konflux-ci/operator/api/v1alpha1"
 	"github.com/konflux-ci/konflux-ci/operator/internal/common"
@@ -2355,6 +2358,164 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			Expect(err.Error()).NotTo(ContainSubstring("no such key: pipelines"))
 		})
 	})
+
+	// The webhook-config volume is marked optional, so a missing revision does not
+	// hold the pod back the way the Dex volume does. The ordering still matters.
+	// Between a premature prune and the Deployment patch the mounted file is gone,
+	// and build-service falls back to its default webhook URL for any repository it
+	// registers in that window, so CleanupOrphans has to run after the Deployment
+	// has moved rather than before.
+	Context("Webhook config revision pruning", func() {
+		// startManagerWithGatedDeploymentPatch mirrors startManagerWithClusterInfo but
+		// hands the reconciler a client that can be told to fail applies of the
+		// build-service Deployment. That is the only step between the revision apply
+		// and the Deployment patch that a test can fail: a missing spec.trustedCA
+		// ConfigMap resolves to an empty hash by design, the pipeline config merge only
+		// fails on malformed embedded manifests, and every apply is forced, so a
+		// field-manager conflict cannot fail one either.
+		startManagerWithGatedDeploymentPatch := func() *gatedDeploymentPatchClient {
+			mgrCtx, mgrCancel := context.WithCancel(testEnv.Ctx)
+			mgr := testutil.NewTestManager(testEnv)
+			gated := &gatedDeploymentPatchClient{Client: mgr.GetClient()}
+			Expect((&KonfluxBuildServiceReconciler{
+				Client:      gated,
+				Scheme:      mgr.GetScheme(),
+				ObjectStore: objectStore,
+			}).SetupWithManager(mgr)).To(Succeed())
+			waitForStop := testutil.StartManagerWithContext(mgrCtx, mgr)
+			DeferCleanup(func() {
+				mgrCancel()
+				waitForStop()
+			})
+			return gated
+		}
+
+		// mountedWebhookConfigMap returns the ConfigMap the Deployment currently mounts
+		// on the webhook-config volume. The Deployment reference is what makes a revision
+		// current, so it is read from there rather than from a namespace listing, where a
+		// revision orphaned by an earlier spec can still appear.
+		mountedWebhookConfigMap := func(ctx context.Context, g Gomega) string {
+			dep := &appsv1.Deployment{}
+			g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+				Name:      buildControllerManagerDeploymentName,
+				Namespace: buildServiceNamespace,
+			}, dep)).To(Succeed())
+
+			var mounted string
+			for _, vol := range dep.Spec.Template.Spec.Volumes {
+				if vol.Name == webhookConfigVolName && vol.ConfigMap != nil {
+					mounted = vol.ConfigMap.Name
+				}
+			}
+			g.Expect(mounted).NotTo(BeEmpty(), "the Deployment mounts no webhook config ConfigMap")
+			return mounted
+		}
+
+		// Select on the name prefix rather than on the owner label. The label the
+		// revisions carry is part of what this change alters, and a selector that
+		// only matches the new one would make this spec pass vacuously against the
+		// old behaviour instead of catching it.
+		webhookRevisions := func(ctx context.Context, g Gomega) []string {
+			cmList := &corev1.ConfigMapList{}
+			g.Expect(k8sClient.List(ctx, cmList, client.InNamespace(buildServiceNamespace))).To(Succeed())
+
+			names := []string{}
+			for _, cm := range cmList.Items {
+				if strings.HasPrefix(cm.Name, webhookConfigBaseName+"-") {
+					names = append(names, cm.Name)
+				}
+			}
+			return names
+		}
+
+		It("keeps the mounted revision while a later step fails, then prunes it", func(ctx context.Context) {
+			gated := startManagerWithGatedDeploymentPatch()
+
+			// Start from a mapping unique to this spec. Every other spec leaves the
+			// empty-JSON revision behind, and because the name is a content hash they
+			// all share one object, so starting there would assert the reaping of a
+			// revision this spec does not own.
+			bs := newBuildServiceCR()
+			bs.Spec.WebhookURLs = map[string]string{
+				"initial.example.com": "https://webhook.example.com/initial",
+			}
+			Expect(k8sClient.Create(ctx, bs)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, bs)
+
+			// Match on the content, not on whatever the Deployment happens to mount.
+			// The Deployment outlives the CR that owned it, since envtest runs no
+			// garbage collector, so on entry it still mounts the previous spec's
+			// revision. That object exists, so a check for "mounts something that
+			// resolves" passes immediately and the rest of the spec then reasons
+			// about an object owned by a CR that is already gone.
+			By("waiting for the Deployment to mount this spec's revision")
+			var initialCM string
+			Eventually(func(g Gomega) {
+				name := mountedWebhookConfigMap(ctx, g)
+				cm := &corev1.ConfigMap{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      name,
+					Namespace: buildServiceNamespace,
+				}, cm)).To(Succeed())
+				g.Expect(cm.Data[webhookConfigDataKey]).To(ContainSubstring("initial.example.com"),
+					"still mounting a revision from an earlier spec")
+				initialCM = name
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("making every later Deployment apply fail")
+			gated.failDeploymentPatch.Store(true)
+
+			By("rotating webhookURLs so the revision hash changes")
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxBuildService{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				updated.Spec.WebhookURLs = map[string]string{
+					"github.com": "https://webhook.example.com/github",
+				}
+				g.Expect(k8sClient.Update(ctx, updated)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("waiting for the rotated revision to be applied")
+			var rotatedCM string
+			Eventually(func(g Gomega) {
+				for _, name := range webhookRevisions(ctx, g) {
+					cm := &corev1.ConfigMap{}
+					g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+						Name:      name,
+						Namespace: buildServiceNamespace,
+					}, cm)).To(Succeed())
+					if strings.Contains(cm.Data[webhookConfigDataKey], "webhook.example.com/github") {
+						rotatedCM = name
+					}
+				}
+				g.Expect(rotatedCM).NotTo(BeEmpty(), "expected a revision carrying the rotated mapping")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("verifying the Deployment still mounts the original revision and it still exists")
+			Consistently(func(g Gomega) {
+				g.Expect(mountedWebhookConfigMap(ctx, g)).To(Equal(initialCM),
+					"the Deployment apply was expected to keep failing")
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      initialCM,
+					Namespace: buildServiceNamespace,
+				}, &corev1.ConfigMap{})).To(Succeed(),
+					"the mounted revision was pruned before the Deployment moved to the new one")
+			}).WithTimeout(3 * time.Second).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("letting the Deployment apply through again")
+			gated.failDeploymentPatch.Store(false)
+
+			By("verifying the Deployment moves to the rotated revision and the old one is reaped")
+			Eventually(func(g Gomega) {
+				g.Expect(mountedWebhookConfigMap(ctx, g)).To(Equal(rotatedCM))
+				g.Expect(errors.IsNotFound(k8sClient.Get(ctx, types.NamespacedName{
+					Name:      initialCM,
+					Namespace: buildServiceNamespace,
+				}, &corev1.ConfigMap{}))).To(BeTrue(), "the superseded revision was not reaped")
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+	})
+
 })
 
 // buildServiceMockDiscoveryClient implements clusterinfo.DiscoveryClient for testing.
@@ -2372,4 +2533,26 @@ func (m *buildServiceMockDiscoveryClient) ServerResourcesForGroupVersion(groupVe
 
 func (m *buildServiceMockDiscoveryClient) ServerVersion() (*version.Info, error) {
 	return m.serverVersion, nil
+}
+
+// gatedDeploymentPatchClient fails server-side applies of the build-service
+// controller-manager Deployment while failDeploymentPatch is set, and passes
+// everything else through. The reconciler builds its tracking client from the
+// client in this field, so wrapping Patch covers the applies the reconcile makes.
+type gatedDeploymentPatchClient struct {
+	client.Client
+	failDeploymentPatch atomic.Bool
+}
+
+func (c *gatedDeploymentPatchClient) Patch(
+	ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption,
+) error {
+	if c.failDeploymentPatch.Load() {
+		if dep, ok := obj.(*appsv1.Deployment); ok &&
+			dep.GetNamespace() == buildServiceNamespace &&
+			dep.GetName() == buildControllerManagerDeploymentName {
+			return fmt.Errorf("simulated apply failure for Deployment %s", dep.GetName())
+		}
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
 }
