@@ -94,21 +94,21 @@ func ResolveOwnContainer(ctx context.Context, c client.Reader, containerName str
 // ResolveOwnWithRetry calls ResolveOwn until it succeeds or the backoff is exhausted.
 func ResolveOwnWithRetry(ctx context.Context, c client.Reader, backoff wait.Backoff) (string, error) {
 	var image string
+	var lastErr error
 	err := wait.ExponentialBackoffWithContext(ctx, backoff, func(ctx context.Context) (bool, error) {
 		img, err := ResolveOwn(ctx, c)
 		if err != nil {
+			lastErr = err
 			return false, nil // retry
 		}
 		image = img
 		return true, nil
 	})
 	if err != nil {
-		// Final attempt for a useful error message.
-		if img, lastErr := ResolveOwn(ctx, c); lastErr == nil {
-			return img, nil
-		} else {
+		if ctx.Err() == nil && lastErr != nil {
 			return "", fmt.Errorf("resolve operator image after retries: %w", lastErr)
 		}
+		return "", fmt.Errorf("resolve operator image after retries: %w", err)
 	}
 	return image, nil
 }
