@@ -2,6 +2,7 @@ package manifests
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -24,45 +25,67 @@ func loadDependencyCertificates(t *testing.T, root string) []*unstructured.Unstr
 	t.Helper()
 	var certs []*unstructured.Unstructured
 
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
 		}
+
 		ext := filepath.Ext(path)
 		if d.IsDir() || (ext != ".yaml" && ext != ".yml") {
 			return nil
 		}
 
-		file, err := os.Open(path)
+		relativePath, err := filepath.Rel(root, path)
 		if err != nil {
-			return err
+			return fmt.Errorf("resolving path %s: %w", path, err)
 		}
-		defer file.Close()
+
+		file, err := os.OpenInRoot(root, relativePath)
+		if err != nil {
+			return fmt.Errorf("opening %s: %w", path, err)
+		}
 
 		decoder := yaml.NewYAMLOrJSONDecoder(file, 4096)
+		var decodeErr error
+
 		for {
 			var doc any
 			if err := decoder.Decode(&doc); err != nil {
-				if errors.Is(err, io.EOF) {
-					return nil
+				if !errors.Is(err, io.EOF) {
+					decodeErr = fmt.Errorf("decoding %s: %w", path, err)
 				}
-				t.Errorf("decoding %s: %v", path, err)
-				return nil
+				break
 			}
-			// Empty documents and list-style patches are not objects.
+
 			fields, ok := doc.(map[string]any)
 			if !ok {
 				continue
 			}
+
 			obj := &unstructured.Unstructured{Object: fields}
 			if obj.GetKind() == "Certificate" {
 				certs = append(certs, obj)
 			}
 		}
+
+		closeErr := file.Close()
+		if decodeErr != nil {
+			if closeErr != nil {
+				t.Errorf("closing %s: %v", path, closeErr)
+			}
+			return decodeErr
+		}
+		if closeErr != nil {
+			return fmt.Errorf("closing %s: %w", path, closeErr)
+		}
+
+		return nil
 	})
+
 	if err != nil {
 		t.Fatalf("reading %s: %v", root, err)
 	}
+
 	return certs
 }
 
