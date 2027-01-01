@@ -298,11 +298,15 @@ func TestBuildProxyOverlay(t *testing.T) {
 		oauth := buildOAuth2ProxyOptions(testEndpoint, false, nil)
 		cases := []*konfluxv1alpha1.ProxyDeploymentSpec{
 			{TektonResults: &konfluxv1alpha1.TektonResultsSpec{Hostname: "results.example/extra"}},
+			{TektonResults: &konfluxv1alpha1.TektonResultsSpec{Hostname: "results.example.com:8443"}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
 				Kite: &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example com"}},
 			}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
 				KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example/extra"}},
+			}},
+			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
+				KubeArchive: &konfluxv1alpha1.KubeArchiveEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "archive.example.com:9443"}},
 			}},
 			{Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
 				Watson: &konfluxv1alpha1.WatsonEndpointSpec{Enabled: true, Hostname: "watson.example\"x", SecretName: "watson-secret"},
@@ -312,6 +316,19 @@ func TestBuildProxyOverlay(t *testing.T) {
 			_, err := buildProxyOverlay(spec, nil, "", "", false, oauth...)
 			g.Expect(err).To(gomega.HaveOccurred())
 		}
+	})
+
+	t.Run("kite and watson still accept optional ports", func(t *testing.T) {
+		g := gomega.NewWithT(t)
+		oauth := buildOAuth2ProxyOptions(testEndpoint, false, nil)
+		spec := &konfluxv1alpha1.ProxyDeploymentSpec{
+			Endpoints: &konfluxv1alpha1.ProxyEndpointsSpec{
+				Kite:   &konfluxv1alpha1.KiteEndpointSpec{EndpointSpec: konfluxv1alpha1.EndpointSpec{Enabled: true, Hostname: "kite.example.svc:8443"}},
+				Watson: &konfluxv1alpha1.WatsonEndpointSpec{Enabled: true, Hostname: "watson.example.svc:9443", SecretName: "watson-secret"},
+			},
+		}
+		_, err := buildProxyOverlay(spec, nil, "", "", false, oauth...)
+		g.Expect(err).NotTo(gomega.HaveOccurred())
 	})
 
 	t.Run("absolute tektonResults hostname with a trailing dot is accepted", func(t *testing.T) {
