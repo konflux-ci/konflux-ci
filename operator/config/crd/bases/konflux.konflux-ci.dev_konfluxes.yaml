@@ -49,7 +49,10 @@ spec:
           metadata:
             type: object
           spec:
-            description: KonfluxSpec defines the desired state of Konflux.
+            default: {}
+            description: |-
+              Spec defines the desired state of Konflux.
+              Defaults to an empty object so that installationType is always set.
             properties:
               applicationAPI:
                 description: |-
@@ -1829,10 +1832,15 @@ spec:
                   imageController or internalRegistry in spoke also deploys cert-manager
                   resources for their TLS certificates.
                   Defaults to "standard" if not specified.
+                  Cannot be changed after the Konflux CR is created.
                 enum:
                 - standard
                 - spoke
                 type: string
+                x-kubernetes-validations:
+                - message: installationType is immutable. To change it, delete and
+                    recreate the Konflux CR.
+                  rule: self == oldSelf
               integrationService:
                 description: |-
                   KonfluxIntegrationService configures the integration-service component.

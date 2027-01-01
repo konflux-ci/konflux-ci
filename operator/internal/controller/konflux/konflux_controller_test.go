@@ -29,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/version"
@@ -504,36 +505,6 @@ var _ = Describe("Konflux Controller", func() {
 				err := k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName},
 					&konfluxv1alpha1.KonfluxDefaultTenant{})
 				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "DefaultTenant CR should be deleted when enabled=false")
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-
-		It("should delete DefaultTenant CR when switching from standard to spoke", func(ctx context.Context) {
-			startManager(createTestClusterInfo())
-
-			By("creating Konflux CR with standard installation type")
-			cr := &konfluxv1alpha1.Konflux{
-				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
-			}
-			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
-
-			By("waiting for DefaultTenant CR to be created")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName},
-					&konfluxv1alpha1.KonfluxDefaultTenant{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("updating Konflux CR to spoke installation type")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec.InstallationType = konfluxv1alpha1.InstallationTypeSpoke
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
-
-			By("waiting for DefaultTenant CR to be deleted")
-			Eventually(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName},
-					&konfluxv1alpha1.KonfluxDefaultTenant{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "DefaultTenant CR should be deleted when switching to spoke")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
@@ -1380,74 +1351,6 @@ var _ = Describe("Konflux Controller", func() {
 					"CertManagerAvailable condition should not be present when certManager is disabled")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
-
-		It("should transition from full to spoke by removing disabled child CRs", func(ctx context.Context) {
-			startManager(createTestClusterInfo())
-
-			By("creating Konflux CR with full (default) configuration")
-			cr := &konfluxv1alpha1.Konflux{ObjectMeta: metav1.ObjectMeta{Name: resourceName}}
-			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
-
-			By("waiting for all enabled-by-default sub-CRs to be created")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("updating Konflux CR to spoke configuration")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec = spokeSpec()
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
-
-			By("waiting for disabled child CRs to be cleaned up")
-			Eventually(func(g Gomega) {
-				// Info and RBAC should still exist
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
-
-				// BuildService should be cleaned up
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "BuildService should be deleted in spoke config")
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-
-		It("should transition from spoke to full by restoring components", func(ctx context.Context) {
-			startManager(createTestClusterInfo())
-
-			By("creating Konflux CR with spoke configuration")
-			cr := &konfluxv1alpha1.Konflux{
-				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
-				Spec:       spokeSpec(),
-			}
-			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
-
-			By("waiting for spoke reconcile to complete")
-			Eventually(func(g Gomega) {
-				updated := &konfluxv1alpha1.Konflux{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
-				g.Expect(apimeta.FindStatusCondition(updated.GetConditions(), constant.ConditionTypeReady)).NotTo(BeNil())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("updating Konflux CR to full (default) configuration")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec = konfluxv1alpha1.KonfluxSpec{}
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
-
-			By("waiting for all enabled-by-default components to be restored")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: applicationapi.CRName}, &konfluxv1alpha1.KonfluxApplicationAPI{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: certmanager.CRName}, &konfluxv1alpha1.KonfluxCertManager{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
 	})
 
 	Context("Installation type deployment", func() {
@@ -1587,7 +1490,7 @@ var _ = Describe("Konflux Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("should retain and reconcile PKI when switching standard to spoke with the registry enabled", func(ctx context.Context) {
+		It("should reconcile PKI in spoke with the registry enabled", func(ctx context.Context) {
 			// The PKI reconciler needs this namespace, just as it does in a real cert-manager installation.
 			certManagerNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cert-manager"}}
 			Expect(k8sClient.Create(ctx, certManagerNamespace)).To(Succeed())
@@ -1596,6 +1499,7 @@ var _ = Describe("Konflux Controller", func() {
 			cr := &konfluxv1alpha1.Konflux{
 				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
 				Spec: konfluxv1alpha1.KonfluxSpec{
+					InstallationType: konfluxv1alpha1.InstallationTypeSpoke,
 					InternalRegistry: &konfluxv1alpha1.InternalRegistryConfig{Enabled: boolPtr(true)},
 					CertManager: &konfluxv1alpha1.CertManagerConfig{
 						// Keep this test focused on the issuer required by the registry.
@@ -1640,37 +1544,16 @@ var _ = Describe("Konflux Controller", func() {
 			By("waiting for the registry Certificate and its ClusterIssuer")
 			issuer := &certmanagerv1.ClusterIssuer{}
 			certificate := &certmanagerv1.Certificate{}
-			certManagerCR := &konfluxv1alpha1.KonfluxCertManager{}
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: certmanager.CRName}, certManagerCR)).To(Succeed())
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "konflux-issuer"}, issuer)).To(Succeed())
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "registry-cert", Namespace: internalregistry.RegistryNamespace}, certificate)).To(Succeed())
 				g.Expect(certificate.Spec.IssuerRef.Kind).To(Equal("ClusterIssuer"))
 				g.Expect(certificate.Spec.IssuerRef.Name).To(Equal(issuer.Name))
 				g.Expect(certificate.Spec.SecretName).To(Equal("local-registry-tls"))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-			certManagerUID := certManagerCR.UID
 			issuerUID := issuer.UID
 
-			By("switching to spoke while leaving the registry enabled")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec.InstallationType = konfluxv1alpha1.InstallationTypeSpoke
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
-
-			Eventually(func(g Gomega) {
-				// A standard-only child disappearing proves that the spoke update was reconciled.
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue(), "unexpected error: %v", err)
-				cm := &konfluxv1alpha1.KonfluxCertManager{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: certmanager.CRName}, cm)).To(Succeed())
-				g.Expect(cm.UID).To(Equal(certManagerUID))
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: internalregistry.CRName}, &konfluxv1alpha1.KonfluxInternalRegistry{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "konflux-issuer"}, &certmanagerv1.ClusterIssuer{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "registry-cert", Namespace: internalregistry.RegistryNamespace}, &certmanagerv1.Certificate{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("verifying the retained PKI reconciler restores the issuer needed for certificate renewal")
+			By("verifying the PKI reconciler restores the issuer needed for certificate renewal")
 			Expect(k8sClient.Delete(ctx, issuer)).To(Succeed())
 			Eventually(func(g Gomega) {
 				recreated := &certmanagerv1.ClusterIssuer{}
@@ -1678,42 +1561,56 @@ var _ = Describe("Konflux Controller", func() {
 				g.Expect(recreated.UID).NotTo(Equal(issuerUID))
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
+	})
 
-		It("should transition from spoke to standard by restoring all components", func(ctx context.Context) {
-			startManager(createTestClusterInfo())
-
-			By("creating Konflux CR with spoke type")
-			cr := &konfluxv1alpha1.Konflux{
-				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
-				Spec: konfluxv1alpha1.KonfluxSpec{
-					InstallationType: konfluxv1alpha1.InstallationTypeSpoke,
-				},
+	Context("installationType immutability", func() {
+		// Built as unstructured because the typed client always sends a spec.
+		newKonflux := func(spec map[string]any) *unstructured.Unstructured {
+			cr := &unstructured.Unstructured{Object: map[string]any{}}
+			cr.SetGroupVersionKind(konfluxv1alpha1.GroupVersion.WithKind("Konflux"))
+			cr.SetName(CRName)
+			if spec != nil {
+				cr.Object["spec"] = spec
 			}
-			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+			return cr
+		}
 
-			By("waiting for spoke CRs to be created")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: info.CRName}, &konfluxv1alpha1.KonfluxInfo{})).To(Succeed())
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rbac.CRName}, &konfluxv1alpha1.KonfluxRBAC{})).To(Succeed())
-				// Build service should not exist yet
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		DescribeTable("should reject changing the installation type",
+			func(ctx context.Context, from, to map[string]any) {
+				cr := newKonflux(from)
+				Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+				testutil.DeferCleanupParentAndChildren(k8sClient, cr)
 
-			By("updating to standard installation type")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec.InstallationType = konfluxv1alpha1.InstallationTypeStandard
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
-
-			By("verifying all standard components are restored")
-			Eventually(func(g Gomega) {
-				for _, tc := range allStandardCRs() {
-					g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: tc.crName}, tc.obj())).To(Succeed(),
-						"%s CR should exist after switching to standard", tc.name)
+				if to == nil {
+					delete(cr.Object, "spec")
+				} else {
+					cr.Object["spec"] = to
 				}
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+				err := k8sClient.Update(ctx, cr)
+				Expect(errors.IsInvalid(err)).To(BeTrue(), "expected Invalid, got: %v", err)
+				Expect(err).To(MatchError(ContainSubstring("installationType is immutable")))
+			},
+			Entry("standard to spoke", map[string]any{"installationType": "standard"}, map[string]any{"installationType": "spoke"}),
+			Entry("spoke to standard", map[string]any{"installationType": "spoke"}, map[string]any{"installationType": "standard"}),
+			Entry("unset to spoke", map[string]any{}, map[string]any{"installationType": "spoke"}),
+			Entry("spoke to unset", map[string]any{"installationType": "spoke"}, map[string]any{}),
+			Entry("no spec to spoke", nil, map[string]any{"installationType": "spoke"}),
+			Entry("spoke to no spec", map[string]any{"installationType": "spoke"}, nil),
+		)
+
+		It("should still allow other updates when spec is not set", func(ctx context.Context) {
+			cr := newKonflux(nil)
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr)
+
+			cr.Object["status"] = map[string]any{"uiURL": "https://konflux.example.com"}
+			Expect(k8sClient.Status().Update(ctx, cr)).To(Succeed())
+
+			cr.Object["spec"] = map[string]any{
+				"installationType": "standard",
+				"telemetry":        map[string]any{"enabled": true},
+			}
+			Expect(k8sClient.Update(ctx, cr)).To(Succeed())
 		})
 	})
 
@@ -1730,45 +1627,46 @@ var _ = Describe("Konflux Controller", func() {
 
 			By("waiting for sub-CRs to be created")
 			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, &konfluxv1alpha1.KonfluxBuildService{})).To(Succeed())
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, &konfluxv1alpha1.KonfluxDefaultTenant{})).To(Succeed())
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: uictrl.CRName}, &konfluxv1alpha1.KonfluxUI{})).To(Succeed())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			By("setting Ready condition on the BuildService sub-CR to simulate sub-controller")
-			bs := &konfluxv1alpha1.KonfluxBuildService{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: buildservice.CRName}, bs)).To(Succeed())
-			apimeta.SetStatusCondition(&bs.Status.Conditions, metav1.Condition{
+			By("setting Ready condition on the DefaultTenant sub-CR to simulate sub-controller")
+			tenant := &konfluxv1alpha1.KonfluxDefaultTenant{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: defaulttenant.CRName}, tenant)).To(Succeed())
+			apimeta.SetStatusCondition(&tenant.Status.Conditions, metav1.Condition{
 				Type:               "Ready",
 				Status:             metav1.ConditionTrue,
 				Reason:             "DeploymentReady",
 				Message:            "test condition",
-				ObservedGeneration: bs.Generation,
+				ObservedGeneration: tenant.Generation,
 			})
-			Expect(k8sClient.Status().Update(ctx, bs)).To(Succeed())
+			Expect(k8sClient.Status().Update(ctx, tenant)).To(Succeed())
 
 			By("waiting for the reconciler to copy the prefixed condition to the Konflux CR")
 			Eventually(func(g Gomega) {
 				updated := &konfluxv1alpha1.Konflux{}
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
-				// CopySubCRStatus should have created a "build-service.Ready" condition
-				g.Expect(apimeta.FindStatusCondition(updated.GetConditions(), "build-service.Ready")).NotTo(BeNil(),
-					"build-service.Ready condition should be copied to parent")
+				// CopySubCRStatus should have created a "default-tenant.Ready" condition
+				g.Expect(apimeta.FindStatusCondition(updated.GetConditions(), "default-tenant.Ready")).NotTo(BeNil(),
+					"default-tenant.Ready condition should be copied to parent")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 
-			By("switching to spoke installation type to disable BuildService")
+			By("disabling DefaultTenant")
 			updatedKonflux := &konfluxv1alpha1.Konflux{}
 			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec.InstallationType = konfluxv1alpha1.InstallationTypeSpoke
+			disabled := false
+			updatedKonflux.Spec.DefaultTenant = &konfluxv1alpha1.DefaultTenantConfig{Enabled: &disabled}
 			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
 
-			By("waiting for the stale build-service.Ready condition to be cleaned up")
+			By("waiting for the stale default-tenant.Ready condition to be cleaned up")
 			Eventually(func(g Gomega) {
 				updated := &konfluxv1alpha1.Konflux{}
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
 
 				// The prefixed condition should be removed by CleanupStaleConditions
 				for _, cond := range updated.GetConditions() {
-					g.Expect(strings.HasPrefix(cond.Type, "build-service.")).To(BeFalse(),
+					g.Expect(strings.HasPrefix(cond.Type, "default-tenant.")).To(BeFalse(),
 						"stale condition %q should have been cleaned up", cond.Type)
 				}
 
@@ -1782,7 +1680,7 @@ var _ = Describe("Konflux Controller", func() {
 	Context("UI URL propagation", func() {
 		const resourceName = "konflux"
 
-		It("should propagate UI URL from KonfluxUI status and clear it when UI is disabled", func(ctx context.Context) {
+		It("should propagate UI URL from KonfluxUI status", func(ctx context.Context) {
 			startManager(createTestClusterInfo())
 
 			By("creating Konflux CR with defaults (UI enabled)")
@@ -1812,19 +1710,27 @@ var _ = Describe("Konflux Controller", func() {
 				g.Expect(updated.Status.UIURL).To(Equal("https://konflux.example.com"),
 					"uiURL should be propagated from KonfluxUI status")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
 
-			By("switching to spoke installation type (UI is disabled in spoke)")
-			updatedKonflux := &konfluxv1alpha1.Konflux{}
-			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updatedKonflux)).To(Succeed())
-			updatedKonflux.Spec.InstallationType = konfluxv1alpha1.InstallationTypeSpoke
-			Expect(k8sClient.Update(ctx, updatedKonflux)).To(Succeed())
+		It("should clear UI URL when UI is disabled", func(ctx context.Context) {
+			By("creating a spoke Konflux CR (UI is disabled in spoke) with a leftover UI URL")
+			cr := &konfluxv1alpha1.Konflux{
+				ObjectMeta: metav1.ObjectMeta{Name: resourceName},
+				Spec:       konfluxv1alpha1.KonfluxSpec{InstallationType: konfluxv1alpha1.InstallationTypeSpoke},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			testutil.DeferCleanupParentAndChildren(k8sClient, cr, allSubCRs()...)
+			cr.Status.UIURL = "https://konflux.example.com"
+			Expect(k8sClient.Status().Update(ctx, cr)).To(Succeed())
+
+			startManager(createTestClusterInfo())
 
 			By("waiting for the UI URL to be cleared")
 			Eventually(func(g Gomega) {
 				updated := &konfluxv1alpha1.Konflux{}
 				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: resourceName}, updated)).To(Succeed())
 				g.Expect(updated.Status.UIURL).To(BeEmpty(),
-					"uiURL should be cleared when switching to spoke")
+					"uiURL should be cleared when UI is disabled")
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
