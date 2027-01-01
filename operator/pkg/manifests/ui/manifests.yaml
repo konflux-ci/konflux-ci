@@ -863,7 +863,7 @@ spec:
         - -R
         - /opt/app-root/src/.
         - /mnt/static-content/
-        image: quay.io/konflux-ci/konflux-ui@sha256:4e2a9bfe4e3452c8ac95677c4af458c0f0d15b1421f17a816d1554e4b61b05e3
+        image: quay.io/konflux-ci/konflux-ui@sha256:edd46ce786ff839cb85f77a9bdbb98bd02a8b1662c3afba2b39a728f7b5a6c7c
         name: copy-static-content
         resources:
           limits:
@@ -881,7 +881,7 @@ spec:
       - command:
         - bash
         - /var/run/scripts/konflux-ci.dev/generate-proxy-config.sh
-        image: quay.io/konflux-ci/konflux-ui@sha256:4e2a9bfe4e3452c8ac95677c4af458c0f0d15b1421f17a816d1554e4b61b05e3
+        image: quay.io/konflux-ci/konflux-ui@sha256:edd46ce786ff839cb85f77a9bdbb98bd02a8b1662c3afba2b39a728f7b5a6c7c
         name: generate-proxy-config
         resources:
           limits:
