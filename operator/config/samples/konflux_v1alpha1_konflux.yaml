@@ -264,19 +264,18 @@ spec:
   # multiKueueTenantSync:
   #   # EXPERIMENTAL: API and behavior may change in non-backward-compatible ways.
   #   # Syncs tenant namespaces + LocalQueues from hub to MultiKueue spokes (#10709).
-  #   # Defaults to false. Requires spoke kubeconfig Secrets on the hub.
+  #   # Defaults to false. Requires spoke kubeconfig Secrets in the tenant-sync namespace
+  #   # labeled multikueue.konflux-ci.dev/spoke=<spoke-name> with a "kubeconfig" data key.
+  #   # Trust boundary: those Secrets are spoke credentials. Only platform administrators
+  #   # may create, update, delete, or relabel them (Secret write ≈ spoke selection).
+  #   # In-flight Jobs keep prior mounts until they finish or hit activeDeadlineSeconds
+  #   # (default 5m); delete those Jobs / rotate the Secret for faster revocation.
   #   # CronJob image is the operator's own image (/tenantsync co-located); not CR-settable.
-  #   # spokeKubeconfigSecretRefs requires at least one entry (leave disabled until ready).
   #   enabled: true
   #   spec:
   #     # schedule: "* * * * *"
   #     # tenantSelector: "konflux-ci.dev/type=tenant"   # default when omitted
   #     # spokeClusterQueue: cluster-pipeline-queue     # default when omitted
-  #     # Secrets must already live in the tenant-sync namespace (mount by name).
-  #     spokeKubeconfigSecretRefs:
-  #       - name: tenant-sync-konflux-spoke-1
-  #         key: kubeconfig
-  #         spokeName: konflux-spoke-1
-  #       - name: tenant-sync-konflux-spoke-2
-  #         key: kubeconfig
-  #         spokeName: konflux-spoke-2
+  #     # spokeKubeconfigSelector: "multikueue.konflux-ci.dev/spoke"  # default when omitted
+  #     # Custom selector example (narrow to a specific set of Secrets):
+  #     # spokeKubeconfigSelector: "multikueue.konflux-ci.dev/spoke,environment=production"

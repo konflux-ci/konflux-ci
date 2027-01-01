@@ -150,3 +150,32 @@ func TestInClusterClientFailsOutsideCluster(t *testing.T) {
 	_, err := InClusterClient(testScheme(t))
 	g.Expect(err).To(gomega.HaveOccurred())
 }
+
+func TestValidateSpokeName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wantErr bool
+	}{
+		{"spoke-a", false},
+		{"spoke-b", false},
+		{"a", false},
+		{"a-b-c", false},
+		{"", true},                       // empty
+		{"A-B", true},                    // uppercase
+		{"spoke/a", true},                // slash
+		{"spoke.a", true},                // dot
+		{"-leading", true},               // leading dash
+		{"trailing-", true},              // trailing dash
+		{string(make([]byte, 58)), true}, // exceeds 57 chars
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := gomega.NewWithT(t)
+			err := validateSpokeName(tc.name)
+			if tc.wantErr {
+				g.Expect(err).To(gomega.HaveOccurred(), "expected error for %q", tc.name)
+			} else {
+				g.Expect(err).NotTo(gomega.HaveOccurred(), "unexpected error for %q", tc.name)
+			}
+		})
+	}
+}

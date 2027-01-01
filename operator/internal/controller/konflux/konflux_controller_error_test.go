@@ -51,7 +51,7 @@ func standardSpec() konfluxv1alpha1.KonfluxSpec {
 	}
 }
 
-func TestApplyKonfluxMultiKueueTenantSyncRejectsEmptySpokeRefs(t *testing.T) {
+func TestApplyKonfluxMultiKueueTenantSyncWithEmptySpec(t *testing.T) {
 	g := gomega.NewWithT(t)
 	s := newTestScheme()
 	enabled := true
@@ -72,8 +72,11 @@ func TestApplyKonfluxMultiKueueTenantSyncRejectsEmptySpokeRefs(t *testing.T) {
 		FieldManager:      FieldManager,
 	})
 	r := &KonfluxReconciler{Client: cl, Scheme: s}
+	// With the label-selector API, an empty spec is valid — spoke discovery
+	// happens inside the child controller, not the parent. The parent just
+	// creates the child CR with an empty spec.
 	err := r.applyKonfluxMultiKueueTenantSync(context.Background(), tc, owner)
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("spokeKubeconfigSecretRefs")))
+	g.Expect(err).NotTo(gomega.HaveOccurred())
 }
 
 // TestReconcile_ApplyErrors verifies that each component's apply failure triggers

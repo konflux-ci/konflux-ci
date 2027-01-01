@@ -1059,31 +1059,21 @@ create_tenant_sync_spoke_secrets() {
     done
 }
 
-# Patch hub Konflux to enable multiKueueTenantSync with Secret refs for each spoke.
+# Patch hub Konflux to enable multiKueueTenantSync. The controller discovers
+# spoke kubeconfig Secrets in tenant-sync by the multikueue.konflux-ci.dev/spoke
+# label (created by create_tenant_sync_spoke_secrets above), so no explicit
+# Secret refs are needed in the spec.
 patch_hub_konflux_tenant_sync() {
     local hub_kc=$1
-    shift
-    local spoke refs first=1
-    refs='['
-    for spoke in "$@"; do
-        [ "${first}" -eq 1 ] || refs+=','
-        first=0
-        refs+=$(printf '{"name":"tenant-sync-%s","key":"%s","spokeName":"%s"}' \
-            "${spoke}" "${TENANT_SYNC_KUBECONFIG_KEY}" "${spoke}")
-    done
-    refs+=']'
 
     echo "Enabling multiKueueTenantSync on hub Konflux CR..."
-    kc "${hub_kc}" patch konflux konflux --type merge -p "{
-      \"spec\": {
-        \"multiKueueTenantSync\": {
-          \"enabled\": true,
-          \"spec\": {
-            \"spokeKubeconfigSecretRefs\": ${refs}
-          }
+    kc "${hub_kc}" patch konflux konflux --type merge -p '{
+      "spec": {
+        "multiKueueTenantSync": {
+          "enabled": true
         }
       }
-    }"
+    }'
 }
 
 wait_tenant_sync_ready() {
@@ -1133,6 +1123,6 @@ enable_multikueue_tenant_sync() {
     [ "$#" -ge 1 ] || { echo "ERROR: enable_multikueue_tenant_sync needs at least one spoke" >&2; exit 1; }
 
     create_tenant_sync_spoke_secrets "${hub_kc}" "$@"
-    patch_hub_konflux_tenant_sync "${hub_kc}" "$@"
+    patch_hub_konflux_tenant_sync "${hub_kc}"
     wait_tenant_sync_ready "${hub_kc}"
 }

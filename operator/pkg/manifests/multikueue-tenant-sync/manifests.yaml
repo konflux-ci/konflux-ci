@@ -1,8 +1,13 @@
 # MultiKueue tenant Namespace/LocalQueue/registry-Secret sync CronJob
 # (issues #10709 / #10842). Also reads pipeline ServiceAccounts, Roles, and
 # RoleBindings. ServiceAccounts and RoleBindings are copied onto spokes; Roles
-# are read only to validate integration-runner-jobs (#10717). Spoke kubeconfig
-# volume mounts are added by the controller from CR refs.
+# are read only to validate integration-runner-jobs (#10717).
+# The CronJob discovers spoke kubeconfig Secrets at runtime by listing Secrets
+# in this namespace matching the --spoke-kubeconfig-selector flag (default:
+# multikueue.konflux-ci.dev/spoke label). The operator passes the selector from
+# the CR spec; no spoke volume mounts are injected by the operator.
+# Trust boundary: these Secrets are spoke credentials. Only platform
+# administrators may create, update, delete, or relabel them.
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -45,12 +50,12 @@ rules:
     resources: ["imagerepositories"]
     verbs: ["list"]
   # Named Secrets from ImageRepository status (+ components-namespace-pull).
-  # get only: resolveHubRegistrySecrets looks up each name via Get (no List).
-  # resourceNames cannot scope this (names are dynamic). Spoke kubeconfigs
-  # remain volume mounts (files) — those Secrets are not read via this API.
+  # list: spoke kubeconfig discovery in tenant-sync namespace by label selector.
+  # get: resolveHubRegistrySecrets looks up each name via Get.
+  # resourceNames cannot scope this (names are dynamic).
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get"]
+    verbs: ["get", "list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -107,9 +112,11 @@ spec:
                 - /tenantsync
               # Base args only. Controller rebuilds Args each reconcile and may
               # append --tenant-selector / --spoke-cluster-queue from the CR.
+              # The CronJob discovers spoke kubeconfig Secrets at runtime via
+              # the --spoke-kubeconfig-selector flag.
               args:
                 - --in-cluster
-                - --spoke-kubeconfig-dir=/var/run/spoke-kubeconfigs
+                - --spoke-kubeconfig-selector=multikueue.konflux-ci.dev/spoke
               resources:
                 limits:
                   cpu: 200m
@@ -126,7 +133,6 @@ spec:
               volumeMounts:
                 - name: tmp
                   mountPath: /tmp
-              # Additional volumeMounts/volumes for spoke Secrets are injected by the controller.
           volumes:
             - name: tmp
               emptyDir: {}

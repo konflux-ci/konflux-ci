@@ -19,13 +19,11 @@ package multikueuetenantsync
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"sync"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -60,16 +58,9 @@ const (
 	defaultSchedule      = "* * * * *"
 	// defaultActiveDeadlineSeconds kills hung sync Jobs (Forbid + schedule).
 	defaultActiveDeadlineSeconds int64 = 300 // 5 minutes
-	spokeMountRoot                     = tenantsync.DefaultSpokeKubeconfigDir
 	tmpVolumeName                      = "tmp"
 	tmpMountPath                       = "/tmp"
-	// maxSpokeNameLen leaves room for the "spoke-" volume name prefix (DNS label ≤63).
-	maxSpokeNameLen = 57
-	spokeNamePrefix = "spoke-"
 )
-
-// spokeNamePattern is a DNS label (no dots/slashes); empty is rejected by validateSpokeName.
-var spokeNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // CleanupGVKs lists types that can leave desired state and must be orphan-cleaned.
 // Secret: orphan-clean legacy copy-* Secrets from before cross-namespace copy was removed.
@@ -119,7 +110,8 @@ type KonfluxMultiKueueTenantSyncReconciler struct {
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=tenant-sync,verbs=bind;escalate
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,resourceNames=tenant-sync,verbs=bind
 
-// Reconcile applies embedded manifests and injects spoke kubeconfig mounts from the CR.
+// Reconcile applies embedded manifests and passes the spoke kubeconfig label
+// selector to the CronJob. The CronJob discovers spoke Secrets at runtime.
 func (r *KonfluxMultiKueueTenantSyncReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
@@ -139,14 +131,11 @@ func (r *KonfluxMultiKueueTenantSyncReconciler) Reconcile(ctx context.Context, r
 		FieldManager:      FieldManager,
 	})
 
-	// Apply embedded manifests first so tenant-sync Namespace (and SA/RBAC/CronJob)
-	// exist before we verify spoke kubeconfig Secrets in that namespace.
+	// Apply embedded manifests (Namespace, SA, RBAC, CronJob). The CronJob is
+	// customized with the operator image and the spoke kubeconfig selector;
+	// spoke Secret discovery happens inside the CronJob at runtime.
 	if err := r.applyManifests(ctx, tc, &cr.Spec); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
-	}
-
-	if err := r.ensureSpokeKubeconfigSecrets(ctx, &cr.Spec); err != nil {
-		return errHandler.HandleWithReason(ctx, err, condition.ReasonSecretCreationFailed, "ensure spoke kubeconfig secrets")
 	}
 
 	if err := tc.CleanupOrphans(ctx, constant.KonfluxOwnerLabel, cr.Name, CleanupGVKs,
@@ -214,6 +203,10 @@ func (r *KonfluxMultiKueueTenantSyncReconciler) cachedOperatorImage(ctx context.
 	return img, nil
 }
 
+// customizeCronJob stamps the operator image, sets the spoke kubeconfig selector
+// and optional CR fields (tenantSelector, spokeClusterQueue, activeDeadlineSeconds)
+// on the CronJob. The CronJob discovers spoke kubeconfig Secrets at runtime via
+// the selector — no volume mounts are injected by the operator.
 func customizeCronJob(cj *batchv1.CronJob, spec *konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec, operatorImage string) error {
 	if spec == nil {
 		spec = &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{}
@@ -221,9 +214,10 @@ func customizeCronJob(cj *batchv1.CronJob, spec *konfluxv1alpha1.KonfluxMultiKue
 	if operatorImage == "" {
 		return fmt.Errorf("operator image is required to configure the tenant-sync CronJob")
 	}
-	if len(spec.SpokeKubeconfigSecretRefs) == 0 {
-		return fmt.Errorf("spokeKubeconfigSecretRefs must contain at least one entry")
-	}
+
+	// Ensure the CronJob is not suspended (clears prior manual or legacy suspend).
+	resume := false
+	cj.Spec.Suspend = &resume
 
 	if spec.Schedule != "" {
 		cj.Spec.Schedule = spec.Schedule
@@ -232,7 +226,7 @@ func customizeCronJob(cj *batchv1.CronJob, spec *konfluxv1alpha1.KonfluxMultiKue
 	}
 
 	podSpec := &cj.Spec.JobTemplate.Spec.Template.Spec
-	idx := containerIndex(podSpec.Containers, cronJobContainerName)
+	idx := containerIndex(podSpec.Containers)
 	if idx < 0 {
 		return fmt.Errorf("container %q not found in CronJob", cronJobContainerName)
 	}
@@ -243,55 +237,6 @@ func customizeCronJob(cj *batchv1.CronJob, spec *konfluxv1alpha1.KonfluxMultiKue
 	// Omit optional flags when empty so the binary defaults apply.
 	if err := setTenantSyncArgs(container, spec); err != nil {
 		return err
-	}
-
-	// Reset mounts/volumes then rebuild: keep /tmp emptyDir for readOnlyRootFilesystem,
-	// then add spoke kubeconfig mounts from CR refs (SSA owns the whole pod template).
-	container.VolumeMounts = []corev1.VolumeMount{{
-		Name:      tmpVolumeName,
-		MountPath: tmpMountPath,
-	}}
-	podSpec.Volumes = []corev1.Volume{{
-		Name: tmpVolumeName,
-		VolumeSource: corev1.VolumeSource{
-			EmptyDir: &corev1.EmptyDirVolumeSource{},
-		},
-	}}
-	seenSpoke := make(map[string]struct{}, len(spec.SpokeKubeconfigSecretRefs))
-	for _, ref := range spec.SpokeKubeconfigSecretRefs {
-		spokeName, err := resolveSpokeName(ref)
-		if err != nil {
-			return err
-		}
-		if _, dup := seenSpoke[spokeName]; dup {
-			return fmt.Errorf("duplicate spokeName %q in spokeKubeconfigSecretRefs", spokeName)
-		}
-		seenSpoke[spokeName] = struct{}{}
-
-		volName := volumeNameForSpoke(spokeName)
-		// Concat after validation — do not path.Join untrusted input (../ escape).
-		mountPath := spokeMountRoot + "/" + spokeName
-		key := ref.Key
-		if key == "" {
-			key = tenantsync.SpokeKubeconfigFileName
-		}
-		podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
-			Name: volName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: ref.Name,
-					Items: []corev1.KeyToPath{{
-						Key:  key,
-						Path: tenantsync.SpokeKubeconfigFileName,
-					}},
-				},
-			},
-		})
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name:      volName,
-			MountPath: mountPath,
-			ReadOnly:  true,
-		})
 	}
 
 	deadline := defaultActiveDeadlineSeconds
@@ -307,9 +252,9 @@ func customizeCronJob(cj *batchv1.CronJob, spec *konfluxv1alpha1.KonfluxMultiKue
 	return customization.ApplyCronJobContainerSpec(cj, cronJobContainerName, containerSpec)
 }
 
-func containerIndex(containers []corev1.Container, name string) int {
+func containerIndex(containers []corev1.Container) int {
 	for i := range containers {
-		if containers[i].Name == name {
+		if containers[i].Name == cronJobContainerName {
 			return i
 		}
 	}
@@ -317,12 +262,17 @@ func containerIndex(containers []corev1.Container, name string) int {
 }
 
 // setTenantSyncArgs rebuilds the tenantsync container args from the CR.
-// Base flags always match the embedded manifest; optional CR fields append
+// The CronJob discovers spoke kubeconfig Secrets at runtime via the
+// --spoke-kubeconfig-selector flag. Optional CR fields append
 // --tenant-selector / --spoke-cluster-queue when set.
 func setTenantSyncArgs(container *corev1.Container, spec *konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec) error {
+	selectorStr := spec.SpokeKubeconfigSelector
+	if selectorStr == "" {
+		selectorStr = tenantsync.DefaultSpokeKubeconfigSelector
+	}
 	args := []string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + selectorStr,
 	}
 	if spec.TenantSelector != "" {
 		if _, err := labels.Parse(spec.TenantSelector); err != nil {
@@ -334,65 +284,6 @@ func setTenantSyncArgs(container *corev1.Container, spec *konfluxv1alpha1.Konflu
 		args = append(args, "--spoke-cluster-queue="+spec.SpokeClusterQueue)
 	}
 	container.Args = args
-	return nil
-}
-
-func volumeNameForSpoke(spokeName string) string {
-	return spokeNamePrefix + spokeName
-}
-
-// resolveSpokeName returns SpokeName, or Secret Name when SpokeName is empty,
-// after validating it as a DNS label safe for mount paths and volume names.
-func resolveSpokeName(ref konfluxv1alpha1.SpokeKubeconfigSecretRef) (string, error) {
-	name := ref.SpokeName
-	if name == "" {
-		name = ref.Name
-	}
-	if err := validateSpokeName(name); err != nil {
-		return "", err
-	}
-	return name, nil
-}
-
-func validateSpokeName(name string) error {
-	if name == "" {
-		return fmt.Errorf("spokeName must not be empty")
-	}
-	if len(name) > maxSpokeNameLen {
-		return fmt.Errorf("spokeName %q exceeds max length %d (room for %q volume prefix)",
-			name, maxSpokeNameLen, spokeNamePrefix)
-	}
-	if !spokeNamePattern.MatchString(name) {
-		return fmt.Errorf("spokeName %q must be a DNS label (lowercase alphanumeric and '-', no '/', '.', or '..')", name)
-	}
-	return nil
-}
-
-// ensureSpokeKubeconfigSecrets verifies each ref exists in tenant-sync with the
-// expected key. Secrets must already live in tenant-sync (no copy-by-ref).
-func (r *KonfluxMultiKueueTenantSyncReconciler) ensureSpokeKubeconfigSecrets(
-	ctx context.Context,
-	spec *konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec,
-) error {
-	if spec == nil {
-		return nil
-	}
-	for _, ref := range spec.SpokeKubeconfigSecretRefs {
-		key := ref.Key
-		if key == "" {
-			key = tenantsync.SpokeKubeconfigFileName
-		}
-		var s corev1.Secret
-		if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: tenantSyncNamespace}, &s); err != nil {
-			if apierrors.IsNotFound(err) {
-				return fmt.Errorf("spoke kubeconfig Secret %s/%s not found", tenantSyncNamespace, ref.Name)
-			}
-			return err
-		}
-		if _, ok := s.Data[key]; !ok {
-			return fmt.Errorf("spoke kubeconfig Secret %s/%s missing key %q", tenantSyncNamespace, ref.Name, key)
-		}
-	}
 	return nil
 }
 
@@ -409,12 +300,10 @@ func (r *KonfluxMultiKueueTenantSyncReconciler) SetupWithManager(mgr ctrl.Manage
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
-		// Reconcile when spoke kubeconfig Secrets in tenant-sync change. The
-		// predicate only filters handlers; the shared manager Secret informer is
-		// already cluster-wide for peer controllers (UI, defaulttenant,
-		// segment-bridge, …), so this does not expand which Secrets the process
-		// watches or caches. Narrowing Secret cache/RBAC is an operator-wide
-		// concern and should be fixed there, not only on this Watches line.
+		// Reconcile when spoke kubeconfig Secrets in tenant-sync change so the
+		// CronJob picks up changes on the next scheduled run. The predicate
+		// only filters handlers; the shared manager Secret informer is
+		// already cluster-wide for peer controllers.
 		Watches(&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.mapSpokeSecret),
 			builder.WithPredicates(crpredicate.NewPredicateFuncs(func(o client.Object) bool {
@@ -423,24 +312,12 @@ func (r *KonfluxMultiKueueTenantSyncReconciler) SetupWithManager(mgr ctrl.Manage
 		Complete(r)
 }
 
-func (r *KonfluxMultiKueueTenantSyncReconciler) mapSpokeSecret(ctx context.Context, obj client.Object) []ctrl.Request {
+func (r *KonfluxMultiKueueTenantSyncReconciler) mapSpokeSecret(_ context.Context, obj client.Object) []ctrl.Request {
 	secret, ok := obj.(*corev1.Secret)
 	if !ok || secret.Namespace != tenantSyncNamespace {
 		return nil
 	}
-	var list konfluxv1alpha1.KonfluxMultiKueueTenantSyncList
-	if err := r.List(ctx, &list); err != nil {
-		return nil
-	}
-	var reqs []ctrl.Request
-	for i := range list.Items {
-		cr := &list.Items[i]
-		for _, ref := range cr.Spec.SpokeKubeconfigSecretRefs {
-			if secret.Name == ref.Name {
-				reqs = append(reqs, ctrl.Request{NamespacedName: types.NamespacedName{Name: cr.Name}})
-				break
-			}
-		}
-	}
-	return reqs
+	// Any Secret change in tenant-sync could affect selector results.
+	// CEL enforces the singleton name; enqueue it directly like other components.
+	return []ctrl.Request{{NamespacedName: types.NamespacedName{Name: CRName}}}
 }

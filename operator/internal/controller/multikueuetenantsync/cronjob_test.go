@@ -44,7 +44,7 @@ func baseCronJob() *batchv1.CronJob {
 							Containers: []corev1.Container{{
 								Name:  cronJobContainerName,
 								Image: "localhost/konflux-operator:local",
-								Args:  []string{"--in-cluster", "--spoke-kubeconfig-dir=/var/run/spoke-kubeconfigs"},
+								Args:  []string{"--in-cluster", "--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector},
 							}},
 						},
 					},
@@ -54,23 +54,11 @@ func baseCronJob() *batchv1.CronJob {
 	}
 }
 
-func oneSpokeSpec() *konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec {
-	return &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
-		},
-	}
-}
-
-func TestCustomizeCronJobInjectsSpokeMounts(t *testing.T) {
+func TestCustomizeCronJobSetsImageAndArgs(t *testing.T) {
 	g := gomega.NewWithT(t)
 	cj := baseCronJob()
 	spec := &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
 		Schedule: "*/1 * * * *",
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "tenant-sync-konflux-spoke-1", SpokeName: "konflux-spoke-1"},
-			{Name: "tenant-sync-konflux-spoke-2", Key: "kubeconfig"},
-		},
 	}
 	operatorImage := "localhost/konflux-operator:local"
 	g.Expect(customizeCronJob(cj, spec, operatorImage)).To(gomega.Succeed())
@@ -79,35 +67,42 @@ func TestCustomizeCronJobInjectsSpokeMounts(t *testing.T) {
 	g.Expect(c.Image).To(gomega.Equal(operatorImage))
 	g.Expect(c.Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 	}))
-	g.Expect(c.VolumeMounts).To(gomega.HaveLen(3))
-	g.Expect(c.VolumeMounts[0].MountPath).To(gomega.Equal(tmpMountPath))
-	g.Expect(c.VolumeMounts[1].MountPath).To(gomega.Equal("/var/run/spoke-kubeconfigs/konflux-spoke-1"))
-	g.Expect(c.VolumeMounts[2].MountPath).To(gomega.Equal("/var/run/spoke-kubeconfigs/tenant-sync-konflux-spoke-2"))
-	vols := cj.Spec.JobTemplate.Spec.Template.Spec.Volumes
-	g.Expect(vols).To(gomega.HaveLen(3))
-	g.Expect(vols[0].Name).To(gomega.Equal(tmpVolumeName))
-	g.Expect(vols[0].EmptyDir).NotTo(gomega.BeNil())
-	g.Expect(vols[1].Secret.SecretName).To(gomega.Equal("tenant-sync-konflux-spoke-1"))
-	g.Expect(vols[1].Secret.Items[0].Path).To(gomega.Equal(tenantsync.SpokeKubeconfigFileName))
-	g.Expect(vols[2].Secret.SecretName).To(gomega.Equal("tenant-sync-konflux-spoke-2"))
+	g.Expect(cj.Spec.Suspend).NotTo(gomega.BeNil())
+	g.Expect(*cj.Spec.Suspend).To(gomega.BeFalse())
 }
 
 func TestCustomizeCronJobInjectsTenantSelectorAndSpokeClusterQueue(t *testing.T) {
 	g := gomega.NewWithT(t)
 	img := "localhost/konflux-operator:local"
-	spec := oneSpokeSpec()
-	spec.TenantSelector = "konflux-ci.dev/type in (tenant,workspace)"
-	spec.SpokeClusterQueue = "custom-spoke-cq"
+	spec := &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		TenantSelector:    "konflux-ci.dev/type in (tenant,workspace)",
+		SpokeClusterQueue: "custom-spoke-cq",
+	}
 
 	cj := baseCronJob()
 	g.Expect(customizeCronJob(cj, spec, img)).To(gomega.Succeed())
 	g.Expect(cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 		"--tenant-selector=konflux-ci.dev/type in (tenant,workspace)",
 		"--spoke-cluster-queue=custom-spoke-cq",
+	}))
+}
+
+func TestCustomizeCronJobCustomSelector(t *testing.T) {
+	g := gomega.NewWithT(t)
+	img := "localhost/konflux-operator:local"
+	spec := &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		SpokeKubeconfigSelector: "multikueue.konflux-ci.dev/spoke,environment=production",
+	}
+
+	cj := baseCronJob()
+	g.Expect(customizeCronJob(cj, spec, img)).To(gomega.Succeed())
+	g.Expect(cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Args).To(gomega.Equal([]string{
+		"--in-cluster",
+		"--spoke-kubeconfig-selector=multikueue.konflux-ci.dev/spoke,environment=production",
 	}))
 }
 
@@ -118,23 +113,24 @@ func TestCustomizeCronJobOmitsOptionalArgsWhenEmpty(t *testing.T) {
 	// Stale flags from a prior apply must be replaced, not appended.
 	cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Args = []string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 		"--tenant-selector=stale=true",
 		"--spoke-cluster-queue=stale-cq",
 	}
 
-	g.Expect(customizeCronJob(cj, oneSpokeSpec(), img)).To(gomega.Succeed())
+	g.Expect(customizeCronJob(cj, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{}, img)).To(gomega.Succeed())
 	g.Expect(cj.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 	}))
 }
 
 func TestCustomizeCronJobRejectsInvalidTenantSelector(t *testing.T) {
 	g := gomega.NewWithT(t)
 	img := "localhost/konflux-operator:local"
-	spec := oneSpokeSpec()
-	spec.TenantSelector = "!!!"
+	spec := &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		TenantSelector: "!!!",
+	}
 	g.Expect(customizeCronJob(baseCronJob(), spec, img)).To(gomega.MatchError(
 		gomega.ContainSubstring("invalid tenantSelector")))
 }
@@ -146,7 +142,7 @@ func TestSetTenantSyncArgs(t *testing.T) {
 	g.Expect(setTenantSyncArgs(c, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{})).To(gomega.Succeed())
 	g.Expect(c.Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 	}))
 
 	c = &corev1.Container{}
@@ -155,7 +151,7 @@ func TestSetTenantSyncArgs(t *testing.T) {
 	})).To(gomega.Succeed())
 	g.Expect(c.Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 		"--tenant-selector=env=prod",
 	}))
 
@@ -165,7 +161,7 @@ func TestSetTenantSyncArgs(t *testing.T) {
 	})).To(gomega.Succeed())
 	g.Expect(c.Args).To(gomega.Equal([]string{
 		"--in-cluster",
-		"--spoke-kubeconfig-dir=" + spokeMountRoot,
+		"--spoke-kubeconfig-selector=" + tenantsync.DefaultSpokeKubeconfigSelector,
 		"--spoke-cluster-queue=only-cq",
 	}))
 
@@ -179,30 +175,25 @@ func TestCustomizeCronJobRequiresOperatorImage(t *testing.T) {
 	g.Expect(customizeCronJob(baseCronJob(), nil, "")).To(gomega.HaveOccurred())
 }
 
-func TestCustomizeCronJobRejectsUnsafeSpokeName(t *testing.T) {
+func TestCustomizeCronJobDefaultsAndMissingContainer(t *testing.T) {
 	g := gomega.NewWithT(t)
-	img := "localhost/konflux-operator:local"
+	cj := baseCronJob()
+	cj.Spec.Schedule = ""
+	g.Expect(customizeCronJob(cj, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{}, "img:1")).To(gomega.Succeed())
+	g.Expect(cj.Spec.Schedule).To(gomega.Equal(defaultSchedule))
+	g.Expect(cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).NotTo(gomega.BeNil())
+	g.Expect(*cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).To(gomega.Equal(defaultActiveDeadlineSeconds))
 
-	err := customizeCronJob(baseCronJob(), &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "sec", SpokeName: "../etc"},
+	custom := int64(120)
+	cj2 := baseCronJob()
+	g.Expect(customizeCronJob(cj2, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
+		CronJob: &konfluxv1alpha1.MultiKueueTenantSyncCronJobSpec{
+			ActiveDeadlineSeconds: &custom,
 		},
-	}, img)
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("DNS label")))
+	}, "img:1")).To(gomega.Succeed())
+	g.Expect(*cj2.Spec.JobTemplate.Spec.ActiveDeadlineSeconds).To(gomega.Equal(int64(120)))
 
-	err = customizeCronJob(baseCronJob(), &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			{Name: "sec-a", SpokeName: "same"},
-			{Name: "sec-b", SpokeName: "same"},
-		},
-	}, img)
-	g.Expect(err).To(gomega.MatchError(gomega.ContainSubstring("duplicate spokeName")))
-
-	err = customizeCronJob(baseCronJob(), &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{
-		SpokeKubeconfigSecretRefs: []konfluxv1alpha1.SpokeKubeconfigSecretRef{
-			// Empty spokeName falls back to Name — must be a short DNS label.
-			{Name: "tenant-sync-konflux-spoke-1"},
-		},
-	}, img)
-	g.Expect(err).NotTo(gomega.HaveOccurred())
+	bad := baseCronJob()
+	bad.Spec.JobTemplate.Spec.Template.Spec.Containers[0].Name = "other"
+	g.Expect(customizeCronJob(bad, &konfluxv1alpha1.KonfluxMultiKueueTenantSyncSpec{}, "img:1")).To(gomega.HaveOccurred())
 }

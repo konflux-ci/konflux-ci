@@ -17,11 +17,16 @@ limitations under the License.
 package tenantsync
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 
+	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -36,6 +41,31 @@ const DefaultSpokeKubeconfigDir = "/var/run/spoke-kubeconfigs"
 
 // SpokeKubeconfigFileName is the file name projected from each Secret key.
 const SpokeKubeconfigFileName = "kubeconfig"
+
+// SpokeLabel is the label used to discover spoke kubeconfig Secrets and to
+// extract the spoke name. The Kind wiring labels spoke Secrets with
+// multikueue.konflux-ci.dev/spoke=<spoke-name>.
+const SpokeLabel = "multikueue.konflux-ci.dev/spoke"
+
+// DefaultSpokeKubeconfigSelector selects all Secrets with the SpokeLabel.
+const DefaultSpokeKubeconfigSelector = SpokeLabel
+
+// DefaultSpokeSecretNamespace is the namespace where the CronJob discovers
+// spoke kubeconfig Secrets when using label selector discovery.
+const DefaultSpokeSecretNamespace = "tenant-sync"
+
+const (
+	// maxSpokeSecrets caps Secrets matched by the selector before usability
+	// filtering (not a cap on usable spokes alone).
+	maxSpokeSecrets = 64
+	// maxSpokeNameLen keeps spoke names as short DNS labels. Originally
+	// constrained by the "spoke-" volume name prefix (63 − 6 = 57); kept at
+	// 57 for backward compatibility with the dir-based layout.
+	maxSpokeNameLen = 57
+)
+
+// spokeNamePattern is a DNS label (no dots/slashes); empty is rejected by validateSpokeName.
+var spokeNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
 
 // ClientFromREST builds a controller-runtime client from a REST config.
 func ClientFromREST(scheme *runtime.Scheme, cfg *rest.Config) (client.Client, error) {
@@ -123,4 +153,94 @@ func SpokesFromKubeconfigDir(scheme *runtime.Scheme, dir string) ([]Spoke, error
 		spokes = append(spokes, Spoke{Name: name, Client: c})
 	}
 	return spokes, nil
+}
+
+// SpokesFromSecretSelector lists Secrets in namespace matching selectorStr,
+// reads the spoke name from the SpokeLabel, reads the kubeconfig from the
+// SpokeKubeconfigFileName data key, and builds spoke clients. Secrets missing
+// the spoke label value or kubeconfig key are skipped and logged. Returns
+// error on zero usable Secrets, invalid selector, duplicate spoke names,
+// cap overflow, or bad kubeconfig data.
+func SpokesFromSecretSelector(
+	ctx context.Context,
+	cl client.Client,
+	scheme *runtime.Scheme,
+	namespace, selectorStr string,
+) ([]Spoke, error) {
+	log := logr.FromContextOrDiscard(ctx)
+
+	selector, err := labels.Parse(selectorStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid spoke kubeconfig selector %q: %w", selectorStr, err)
+	}
+
+	var secrets corev1.SecretList
+	if err := cl.List(ctx, &secrets,
+		client.InNamespace(namespace),
+		client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, fmt.Errorf("list spoke kubeconfig secrets in %s: %w", namespace, err)
+	}
+
+	if len(secrets.Items) > maxSpokeSecrets {
+		return nil, fmt.Errorf("selector %q matched %d secrets in %s, exceeds cap %d",
+			selectorStr, len(secrets.Items), namespace, maxSpokeSecrets)
+	}
+
+	var spokes []Spoke
+	seenSpoke := make(map[string]string, len(secrets.Items))
+
+	for i := range secrets.Items {
+		s := &secrets.Items[i]
+		spokeName := s.Labels[SpokeLabel]
+		if spokeName == "" {
+			log.Info("skipping spoke secret: missing spoke label value",
+				"secret", s.Name, "label", SpokeLabel)
+			continue
+		}
+		if err := validateSpokeName(spokeName); err != nil {
+			log.Info("skipping spoke secret: invalid spoke name",
+				"secret", s.Name, "spokeName", spokeName, "error", err.Error())
+			continue
+		}
+		kubeconfigData, ok := s.Data[SpokeKubeconfigFileName]
+		if !ok {
+			log.Info("skipping spoke secret: missing kubeconfig key",
+				"secret", s.Name, "key", SpokeKubeconfigFileName)
+			continue
+		}
+		if prev, dup := seenSpoke[spokeName]; dup {
+			return nil, fmt.Errorf("duplicate spoke name %q in secrets %s and %s",
+				spokeName, prev, s.Name)
+		}
+		seenSpoke[spokeName] = s.Name
+
+		c, err := ClientFromKubeconfigBytes(scheme, kubeconfigData)
+		if err != nil {
+			return nil, fmt.Errorf("spoke secret %s/%s: %w", namespace, s.Name, err)
+		}
+		spokes = append(spokes, Spoke{Name: spokeName, Client: c})
+	}
+
+	if len(spokes) == 0 {
+		return nil, fmt.Errorf("no usable spoke kubeconfig secrets found in %s matching selector %q "+
+			"(need label %s=<name> and data key %q)",
+			namespace, selectorStr, SpokeLabel, SpokeKubeconfigFileName)
+	}
+
+	sort.Slice(spokes, func(i, j int) bool { return spokes[i].Name < spokes[j].Name })
+	return spokes, nil
+}
+
+func validateSpokeName(name string) error {
+	if name == "" {
+		return fmt.Errorf("spokeName must not be empty")
+	}
+	if len(name) > maxSpokeNameLen {
+		return fmt.Errorf("spokeName %q exceeds max length %d",
+			name, maxSpokeNameLen)
+	}
+	if !spokeNamePattern.MatchString(name) {
+		return fmt.Errorf("spokeName %q must be a DNS label (lowercase alphanumeric and '-', no '/', '.', or '..')", name)
+	}
+	return nil
 }
