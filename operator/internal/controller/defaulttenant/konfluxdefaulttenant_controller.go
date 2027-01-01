@@ -48,6 +48,8 @@ const (
 	CRName = "konflux-default-tenant"
 	// DefaultTenantNamespace is the namespace created by this controller.
 	DefaultTenantNamespace = "default-tenant"
+	// IntegrationRunnerServiceAccountName is the ServiceAccount used by integration pipelines in default-tenant.
+	IntegrationRunnerServiceAccountName = "konflux-integration-runner"
 	// RegistryCredentialsSecretName is the default secret name used for registry auth in default-tenant.
 	RegistryCredentialsSecretName = "regcred-internal-registry" //nolint:gosec // secret name, not a credential
 	// RegistrySourceSecretNamespace is the namespace holding internal registry client credentials.
@@ -132,8 +134,13 @@ func (r *KonfluxDefaultTenantReconciler) Reconcile(ctx context.Context, req ctrl
 		FieldManager:      FieldManager,
 	})
 
+	internalRegistryPresent, err := r.isInternalRegistryPresent(ctx)
+	if err != nil {
+		return errHandler.HandleApplyError(ctx, err)
+	}
+
 	// Apply all embedded manifests
-	if err := r.applyManifests(ctx, tc); err != nil {
+	if err := r.applyManifests(ctx, tc, internalRegistryPresent); err != nil {
 		return errHandler.HandleApplyError(ctx, err)
 	}
 
@@ -208,7 +215,13 @@ func earlierRequeue(a, b ctrl.Result) ctrl.Result {
 
 // applyManifests loads and applies all embedded manifests to the cluster using the tracking client.
 // Manifests are parsed once and cached; deep copies are used during reconciliation.
-func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc *tracking.Client) error {
+// When attachRegistrySecret is true, RegistryCredentialsSecretName is attached to the
+// konflux-integration-runner ServiceAccount before applying so SSA owns only that entry.
+func (r *KonfluxDefaultTenantReconciler) applyManifests(
+	ctx context.Context,
+	tc *tracking.Client,
+	attachRegistrySecret bool,
+) error {
 	log := logf.FromContext(ctx)
 
 	objects, err := r.ObjectStore.GetForComponent(manifests.DefaultTenant)
@@ -217,6 +230,9 @@ func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc 
 	}
 
 	for _, obj := range objects {
+		if attachRegistrySecret {
+			attachRegistryCredentialsSecret(obj)
+		}
 		// Apply with ownership using the tracking client
 		if err := tc.ApplyOwned(ctx, obj); err != nil {
 			return fmt.Errorf("failed to apply object %s/%s (%s) from %s: %w",
@@ -231,6 +247,34 @@ func (r *KonfluxDefaultTenantReconciler) applyManifests(ctx context.Context, tc 
 	return nil
 }
 
+// attachRegistryCredentialsSecret appends RegistryCredentialsSecretName to the
+// konflux-integration-runner ServiceAccount in default-tenant when not already present.
+func attachRegistryCredentialsSecret(obj client.Object) {
+	sa, ok := obj.(*corev1.ServiceAccount)
+	if !ok || sa.Namespace != DefaultTenantNamespace || sa.Name != IntegrationRunnerServiceAccountName {
+		return
+	}
+	for _, ref := range sa.Secrets {
+		if ref.Name == RegistryCredentialsSecretName {
+			return
+		}
+	}
+	sa.Secrets = append(sa.Secrets, corev1.ObjectReference{Name: RegistryCredentialsSecretName})
+}
+
+// isInternalRegistryPresent reports whether the singleton KonfluxInternalRegistry CR
+// exists and is not being deleted.
+func (r *KonfluxDefaultTenantReconciler) isInternalRegistryPresent(ctx context.Context) (bool, error) {
+	registry := &konfluxv1alpha1.KonfluxInternalRegistry{}
+	if err := r.Get(ctx, client.ObjectKey{Name: internalregistry.CRName}, registry); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("get internal registry %q: %w", internalregistry.CRName, err)
+	}
+	return registry.DeletionTimestamp.IsZero(), nil
+}
+
 // syncInternalRegistryCredentialsSecret copies registry credentials to default-tenant when
 // the internal registry CR is present. If registry credentials are not available yet, it
 // requeues so rotation and first-time generation are eventually propagated.
@@ -241,12 +285,12 @@ func (r *KonfluxDefaultTenantReconciler) syncInternalRegistryCredentialsSecret(
 	tc *tracking.Client,
 	owner client.Object,
 ) (ctrl.Result, error) {
-	registry := &konfluxv1alpha1.KonfluxInternalRegistry{}
-	if err := r.Get(ctx, client.ObjectKey{Name: internalregistry.CRName}, registry); err != nil {
-		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, nil
-		}
-		return ctrl.Result{}, fmt.Errorf("get internal registry %q: %w", internalregistry.CRName, err)
+	present, err := r.isInternalRegistryPresent(ctx)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !present {
+		return ctrl.Result{}, nil
 	}
 
 	source := &corev1.Secret{}
@@ -308,6 +352,24 @@ func (r *KonfluxDefaultTenantReconciler) preserveOwnedRegistryCredentialsSecret(
 	return nil
 }
 
+// mapInternalRegistryToDefaultTenant maps KonfluxInternalRegistry lifecycle changes
+// to the singleton KonfluxDefaultTenant reconcile request.
+func (r *KonfluxDefaultTenantReconciler) mapInternalRegistryToDefaultTenant(
+	ctx context.Context,
+	obj client.Object,
+) []ctrl.Request {
+	registry, ok := obj.(*konfluxv1alpha1.KonfluxInternalRegistry)
+	if !ok || registry.GetName() != internalregistry.CRName {
+		return nil
+	}
+
+	dt := &konfluxv1alpha1.KonfluxDefaultTenant{}
+	if err := r.Get(ctx, client.ObjectKey{Name: CRName}, dt); err != nil {
+		return nil
+	}
+	return []ctrl.Request{{NamespacedName: client.ObjectKey{Name: CRName}}}
+}
+
 // mapSourceSecretToDefaultTenant maps internal-registry source secret changes to the
 // singleton KonfluxDefaultTenant reconcile request.
 func (r *KonfluxDefaultTenantReconciler) mapSourceSecretToDefaultTenant(
@@ -339,6 +401,9 @@ func (r *KonfluxDefaultTenantReconciler) SetupWithManager(mgr ctrl.Manager) erro
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Watches(&konfluxv1alpha1.KonfluxInternalRegistry{},
+			handler.EnqueueRequestsFromMapFunc(r.mapInternalRegistryToDefaultTenant),
+			builder.WithPredicates(predicate.IgnoreStatusUpdatesPredicate)).
 		Watches(&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.mapSourceSecretToDefaultTenant),
 			builder.WithPredicates(

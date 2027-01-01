@@ -38,10 +38,18 @@ import (
 )
 
 const (
-	integrationRunnerSA          = "konflux-integration-runner"
+	integrationRunnerSA          = IntegrationRunnerServiceAccountName
 	authMaintainerRoleBinding    = "authenticated-konflux-maintainer"
 	integrationRunnerRoleBinding = "konflux-integration-runner"
 )
+
+func serviceAccountSecretNames(sa *corev1.ServiceAccount) []string {
+	names := make([]string, 0, len(sa.Secrets))
+	for _, ref := range sa.Secrets {
+		names = append(names, ref.Name)
+	}
+	return names
+}
 
 var _ = Describe("KonfluxDefaultTenant Controller", func() {
 	Context("When reconciling a resource", Ordered, func() {
@@ -808,6 +816,181 @@ var _ = Describe("KonfluxDefaultTenant Controller", func() {
 				g.Expect(lq.Spec.ClusterQueue).To(Equal(adminCQ))
 				g.Expect(lq.GetOwnerReferences()).To(BeEmpty())
 			}).WithTimeout(3 * time.Second).WithPolling(500 * time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Context("Internal registry ServiceAccount secret attachment", func() {
+		It("does not attach regcred-internal-registry when KonfluxInternalRegistry is absent", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			saNN := types.NamespacedName{Name: integrationRunnerSA, Namespace: DefaultTenantNamespace}
+
+			Eventually(func(g Gomega) {
+				updated := &konfluxv1alpha1.KonfluxDefaultTenant{}
+				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: CRName}, updated)).To(Succeed())
+				readyCond := meta.FindStatusCondition(updated.Status.Conditions, condition.TypeReady)
+				g.Expect(readyCond).NotTo(BeNil())
+				g.Expect(readyCond.Status).To(Equal(metav1.ConditionTrue))
+
+				sa := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, sa)).To(Succeed())
+				g.Expect(serviceAccountSecretNames(sa)).NotTo(ContainElement(RegistryCredentialsSecretName))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("restores regcred-internal-registry on konflux-integration-runner when stripped", func(ctx context.Context) {
+			cr := &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			registry := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: internalregistry.CRName},
+			}
+			Expect(k8sClient.Create(ctx, registry)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registry)
+
+			saNN := types.NamespacedName{Name: integrationRunnerSA, Namespace: DefaultTenantNamespace}
+
+			By("waiting for regcred-internal-registry to be attached to konflux-integration-runner")
+			Eventually(func(g Gomega) {
+				sa := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, sa)).To(Succeed())
+				g.Expect(serviceAccountSecretNames(sa)).To(ContainElement(RegistryCredentialsSecretName))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("stripping regcred-internal-registry from konflux-integration-runner")
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: saNN.Name, Namespace: saNN.Namespace}}
+			testutil.UpdateWithRetry(ctx, k8sClient, sa, func() {
+				sa.Secrets = nil
+			})
+
+			By("verifying regcred-internal-registry is restored by the controller")
+			Eventually(func(g Gomega) {
+				got := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, got)).To(Succeed())
+				g.Expect(serviceAccountSecretNames(got)).To(ContainElement(RegistryCredentialsSecretName))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+		})
+
+		It("attaches on enable, removes cleanly on disable while preserving other secrets, and re-attaches on re-enable", func(ctx context.Context) {
+			const userSecretName = "user-registry-secret"
+
+			cr := &konfluxv1alpha1.KonfluxDefaultTenant{
+				ObjectMeta: metav1.ObjectMeta{Name: CRName},
+			}
+			Expect(k8sClient.Create(ctx, cr)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, cr)
+
+			saNN := types.NamespacedName{Name: integrationRunnerSA, Namespace: DefaultTenantNamespace}
+			targetSecretNN := types.NamespacedName{Name: RegistryCredentialsSecretName, Namespace: DefaultTenantNamespace}
+
+			By("waiting for konflux-integration-runner without regcred-internal-registry")
+			Eventually(func(g Gomega) {
+				sa := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, sa)).To(Succeed())
+				g.Expect(serviceAccountSecretNames(sa)).NotTo(ContainElement(RegistryCredentialsSecretName))
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("attaching an externally managed secret to konflux-integration-runner")
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: saNN.Name, Namespace: saNN.Namespace}}
+			testutil.UpdateWithRetry(ctx, k8sClient, sa, func() {
+				for _, ref := range sa.Secrets {
+					if ref.Name == userSecretName {
+						return
+					}
+				}
+				sa.Secrets = append(sa.Secrets, corev1.ObjectReference{Name: userSecretName})
+			})
+			DeferCleanup(func(ctx context.Context) {
+				current := &corev1.ServiceAccount{}
+				if err := k8sClient.Get(ctx, saNN, current); err != nil {
+					if apierrors.IsNotFound(err) {
+						return
+					}
+					Expect(err).NotTo(HaveOccurred())
+				}
+				testutil.UpdateWithRetry(ctx, k8sClient, current, func() {
+					filtered := make([]corev1.ObjectReference, 0, len(current.Secrets))
+					for _, ref := range current.Secrets {
+						if ref.Name != userSecretName {
+							filtered = append(filtered, ref)
+						}
+					}
+					current.Secrets = filtered
+				})
+			})
+
+			err := k8sClient.Create(ctx, &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: RegistrySourceSecretNamespace},
+			})
+			if !apierrors.IsAlreadyExists(err) {
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			source := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      RegistrySourceSecretName,
+					Namespace: RegistrySourceSecretNamespace,
+				},
+				Type: corev1.SecretTypeDockerConfigJson,
+				Data: map[string][]byte{
+					corev1.DockerConfigJsonKey: []byte(`{"auths":{"registry-service.kind-registry":{"auth":"abc"}}}`),
+				},
+			}
+			Expect(k8sClient.Create(ctx, source)).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, source)
+
+			By("enabling internal registry by creating KonfluxInternalRegistry")
+			registryKey := &konfluxv1alpha1.KonfluxInternalRegistry{
+				ObjectMeta: metav1.ObjectMeta{Name: internalregistry.CRName},
+			}
+			Expect(k8sClient.Create(ctx, registryKey.DeepCopy())).To(Succeed())
+			DeferCleanup(testutil.DeleteAndWait, k8sClient, registryKey.DeepCopy())
+
+			Eventually(func(g Gomega) {
+				gotSA := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, gotSA)).To(Succeed())
+				names := serviceAccountSecretNames(gotSA)
+				g.Expect(names).To(ContainElement(RegistryCredentialsSecretName))
+				g.Expect(names).To(ContainElement(userSecretName))
+
+				gotSecret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, targetSecretNN, gotSecret)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("disabling internal registry by deleting KonfluxInternalRegistry")
+			testutil.DeleteAndWait(ctx, k8sClient, registryKey.DeepCopy())
+
+			Eventually(func(g Gomega) {
+				gotSA := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, gotSA)).To(Succeed())
+				names := serviceAccountSecretNames(gotSA)
+				g.Expect(names).NotTo(ContainElement(RegistryCredentialsSecretName))
+				g.Expect(names).To(ContainElement(userSecretName))
+
+				err := k8sClient.Get(ctx, targetSecretNN, &corev1.Secret{})
+				g.Expect(apierrors.IsNotFound(err)).To(BeTrue(), "expected target secret to be cleaned up, got err: %v", err)
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
+
+			By("re-enabling internal registry by recreating KonfluxInternalRegistry")
+			Expect(k8sClient.Create(ctx, registryKey.DeepCopy())).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				gotSA := &corev1.ServiceAccount{}
+				g.Expect(k8sClient.Get(ctx, saNN, gotSA)).To(Succeed())
+				names := serviceAccountSecretNames(gotSA)
+				g.Expect(names).To(ContainElement(RegistryCredentialsSecretName))
+				g.Expect(names).To(ContainElement(userSecretName))
+
+				gotSecret := &corev1.Secret{}
+				g.Expect(k8sClient.Get(ctx, targetSecretNN, gotSecret)).To(Succeed())
+			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 	})
 })
