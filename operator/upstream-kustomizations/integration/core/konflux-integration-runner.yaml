@@ -1,9 +1,13 @@
 ---
-# ClusterRole for the konflux-integration-runner service account.
+# Core rules of the konflux-integration-runner service account. They reach the
+# konflux-integration-runner ClusterRole (an install-time aggregation shell, see
+# config/default/integration-rbac) through the aggregation label below.
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: konflux-integration-runner
+  name: konflux-integration-runner-core
+  labels:
+    rbac.konflux-ci.dev/aggregate-to-integration-runner: "true"
 rules:
   - verbs:
       - get
@@ -33,16 +37,6 @@ rules:
       - enterprisecontractpolicies
   - verbs:
       - get
-      - create
-      - delete
-      - list
-      - watch
-    apiGroups:
-      - eaas.konflux-ci.dev
-    resources:
-      - namespaces
-  - verbs:
-      - get
       - list
       - create
       - watch
@@ -64,9 +58,3 @@ rules:
       - appstudio.redhat.com
     resources:
       - snapshots
-  - verbs:
-      - "*"
-    apiGroups:
-      - ci.openshift.org
-    resources:
-      - testplatformclusters

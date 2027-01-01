@@ -4,6 +4,7 @@ resources:
 - https://github.com/konflux-ci/integration-service/config/default?ref=c95a321911cd3a2d6818c7bb2994b266f1b5a660
 - https://github.com/konflux-ci/integration-service/config/snapshotgc?ref=c95a321911cd3a2d6818c7bb2994b266f1b5a660
 - konflux-integration-runner.yaml
+- konflux-integration-runner-extras.yaml
 
 namespace: integration-service
 

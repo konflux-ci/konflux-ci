@@ -2324,7 +2324,9 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: konflux-integration-runner
+  labels:
+    rbac.konflux-ci.dev/aggregate-to-integration-runner: "true"
+  name: konflux-integration-runner-core
 rules:
 - apiGroups:
   - ""
@@ -2353,16 +2355,6 @@ rules:
   - get
   - list
 - apiGroups:
-  - eaas.konflux-ci.dev
-  resources:
-  - namespaces
-  verbs:
-  - get
-  - create
-  - delete
-  - list
-  - watch
-- apiGroups:
   - tekton.dev
   resources:
   - pipelineruns
@@ -2385,6 +2377,24 @@ rules:
   - watch
   - update
   - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    rbac.konflux-ci.dev/aggregate-to-integration-runner: "true"
+  name: konflux-integration-runner-extras
+rules:
+- apiGroups:
+  - eaas.konflux-ci.dev
+  resources:
+  - namespaces
+  verbs:
+  - get
+  - create
+  - delete
+  - list
+  - watch
 - apiGroups:
   - ci.openshift.org
   resources:

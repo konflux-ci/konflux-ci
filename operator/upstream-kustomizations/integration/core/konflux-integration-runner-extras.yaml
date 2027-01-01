@@ -1,0 +1,28 @@
+---
+# Extra rules of the konflux-integration-runner service account, on API groups that only
+# some environments provide. The operator creates this role unless createRunnerExtrasRole is
+# false. It reaches the konflux-integration-runner ClusterRole (an install-time aggregation
+# shell, see config/default/integration-rbac) through the aggregation label below.
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: konflux-integration-runner-extras
+  labels:
+    rbac.konflux-ci.dev/aggregate-to-integration-runner: "true"
+rules:
+  - verbs:
+      - get
+      - create
+      - delete
+      - list
+      - watch
+    apiGroups:
+      - eaas.konflux-ci.dev
+    resources:
+      - namespaces
+  - verbs:
+      - "*"
+    apiGroups:
+      - ci.openshift.org
+    resources:
+      - testplatformclusters

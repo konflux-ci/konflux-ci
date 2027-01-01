@@ -538,6 +538,8 @@ rules:
   - integration-service-snapshot-garbage-collector
   - integration-service-tekton-editor-role
   - konflux-integration-runner
+  - konflux-integration-runner-core
+  - konflux-integration-runner-extras
   resources:
   - clusterroles
   verbs:

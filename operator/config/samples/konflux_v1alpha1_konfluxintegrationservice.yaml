@@ -12,6 +12,12 @@ spec:
   #   name: custom-ca-bundle
   #   key: tls.pem
 
+  # Create the konflux-integration-runner-extras ClusterRole (permissions on the
+  # eaas.konflux-ci.dev and ci.openshift.org API groups). Defaults to true.
+  # Set to false only if your environment provides its own ClusterRole labeled
+  # rbac.konflux-ci.dev/aggregate-to-integration-runner: "true".
+  # createRunnerExtrasRole: false
+
   # Display name shown in PR status comments. Maps to the CONSOLE_NAME env var.
   # Omit to use the upstream integration-service default ("Integration Service").
   # consoleName: "My Konflux"
