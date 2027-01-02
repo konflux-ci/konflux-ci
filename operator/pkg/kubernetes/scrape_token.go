@@ -18,7 +18,11 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -41,6 +45,8 @@ const (
 	ScrapeTokenSecretKey = "token"
 	//nolint:gosec // G101: annotation key, not a credential
 	scrapeTokenExpiresAtAnnotation = "konflux.konflux-ci.dev/scrape-token-expires-at"
+	//nolint:gosec // G101: annotation key, not a credential
+	scrapeTokenAudiencesAnnotation = "konflux.konflux-ci.dev/scrape-token-audiences"
 )
 
 // Default scrape-token timing. These values are shared by operand reconcilers,
@@ -78,6 +84,7 @@ type TokenCreator interface {
 		ctx context.Context,
 		scraper types.NamespacedName,
 		ttl time.Duration,
+		Audiences []string,
 	) (token string, expiresAt time.Time, err error)
 }
 
@@ -100,6 +107,7 @@ func (c *ClientTokenCreator) CreateScraperToken(
 	ctx context.Context,
 	scraper types.NamespacedName,
 	ttl time.Duration,
+	Audiences []string,
 ) (string, time.Time, error) {
 	if c == nil || c.Clientset == nil {
 		return "", time.Time{}, fmt.Errorf("token creator clientset is not configured")
@@ -114,6 +122,7 @@ func (c *ClientTokenCreator) CreateScraperToken(
 		&authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{
 				ExpirationSeconds: ptr.To(seconds),
+				Audiences:         Audiences,
 			},
 		},
 		metav1.CreateOptions{},
@@ -153,6 +162,8 @@ type EnsureScrapeTokenInput struct {
 	OperandNamespace string
 	Apply            ScrapeTokenApplyFunc
 	TTL              time.Duration
+	Audiences        []string
+	ExpectedIssuer   string
 }
 
 // ScrapeTokenNeedsRefresh reports whether the Secret should be re-minted at now.
@@ -185,6 +196,16 @@ func ScrapeTokenExpiry(secret *corev1.Secret) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+func scrapeTokenAudiencesValue(audiences []string) (string, error) {
+	canonical := append([]string(nil), audiences...)
+	sort.Strings(canonical)
+	encoded, err := json.Marshal(canonical)
+	if err != nil {
+		return "", fmt.Errorf("marshal scrape token audiences: %w", err)
+	}
+	return string(encoded), nil
 }
 
 // ScrapeTokenRequeueAfter returns how long to wait before checking token freshness again.
@@ -245,8 +266,12 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 	}
 
 	now := clk.Now()
+	audiencesValue, err := scrapeTokenAudiencesValue(in.Audiences)
+	if err != nil {
+		return EnsureScrapeTokenResult{}, err
+	}
 	existing := &corev1.Secret{}
-	err := in.Client.Get(ctx, types.NamespacedName{
+	err = in.Client.Get(ctx, types.NamespacedName{
 		Name:      ScrapeTokenSecretName,
 		Namespace: in.OperandNamespace,
 	}, existing)
@@ -254,7 +279,9 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 		return EnsureScrapeTokenResult{}, fmt.Errorf("get scrape token secret: %w", err)
 	}
 	secretExisted := err == nil
-	if secretExisted && !ScrapeTokenNeedsRefresh(existing, now, ttl) {
+	if secretExisted &&
+		!ScrapeTokenNeedsRefresh(existing, now, ttl) &&
+		existing.Annotations[scrapeTokenAudiencesAnnotation] == audiencesValue {
 		if applyErr := in.Apply(ctx, prepareSecretForApply(existing)); applyErr != nil {
 			return EnsureScrapeTokenResult{}, fmt.Errorf("track scrape token secret: %w", applyErr)
 		}
@@ -262,11 +289,22 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 	}
 
 	scraper := in.Scraper
-	token, expiresAt, err := in.TokenCreator.CreateScraperToken(ctx, scraper, ttl)
+	token, expiresAt, err := in.TokenCreator.CreateScraperToken(ctx, scraper, ttl, in.Audiences)
 	if err != nil {
 		return EnsureScrapeTokenResult{}, fmt.Errorf(
 			"create scraper token for %s/%s: %w", scraper.Namespace, scraper.Name, err,
 		)
+	}
+	if in.ExpectedIssuer != "" {
+		issuer, issuerErr := serviceAccountTokenIssuer(token)
+		if issuerErr != nil {
+			return EnsureScrapeTokenResult{}, fmt.Errorf("read scraper token issuer: %w", issuerErr)
+		}
+		if issuer != in.ExpectedIssuer {
+			return EnsureScrapeTokenResult{}, fmt.Errorf(
+				"scraper token issuer %q does not match discovered issuer %q", issuer, in.ExpectedIssuer,
+			)
+		}
 	}
 
 	secret := &corev1.Secret{
@@ -279,6 +317,7 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 			Namespace: in.OperandNamespace,
 			Annotations: map[string]string{
 				scrapeTokenExpiresAtAnnotation: expiresAt.UTC().Format(time.RFC3339),
+				scrapeTokenAudiencesAnnotation: audiencesValue,
 			},
 		},
 		Type: corev1.SecretTypeOpaque,
@@ -290,6 +329,27 @@ func EnsurePrometheusScrapeToken(ctx context.Context, in EnsureScrapeTokenInput)
 		return EnsureScrapeTokenResult{}, fmt.Errorf("apply scrape token secret: %w", err)
 	}
 	return scrapeTokenResultFromSecret(secret, secretExisted, true, now, ttl)
+}
+
+func serviceAccountTokenIssuer(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", fmt.Errorf("token is not a three-part JWT")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("decode JWT claims: %w", err)
+	}
+	var claims struct {
+		Issuer string `json:"iss"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", fmt.Errorf("parse JWT claims: %w", err)
+	}
+	if claims.Issuer == "" {
+		return "", fmt.Errorf("JWT issuer claim is empty")
+	}
+	return claims.Issuer, nil
 }
 
 func scrapeTokenResultFromSecret(

@@ -39,18 +39,21 @@ import (
 )
 
 type fakeTokenCreator struct {
-	token     string
-	expiresAt time.Time
-	calls     int
-	scraper   types.NamespacedName
-	err       error
+	token             string
+	expiresAt         time.Time
+	calls             int
+	scraper           types.NamespacedName
+	err               error
+	RecordedAudiences []string
 }
 
 func (f *fakeTokenCreator) CreateScraperToken(
 	_ context.Context,
 	scraper types.NamespacedName,
 	_ time.Duration,
+	audiences []string,
 ) (string, time.Time, error) {
+	f.RecordedAudiences = audiences
 	if f.err != nil {
 		return "", time.Time{}, f.err
 	}
@@ -327,6 +330,9 @@ func TestScrapeTokenRotator_ReconcileUsesOperandScraperSA(t *testing.T) {
 	want := kubernetes.OperandMetricsScraperSA(OperatorNamespace)
 	if creator.scraper != want {
 		t.Fatalf("scraper SA: got %#v want %#v", creator.scraper, want)
+	}
+	if creator.RecordedAudiences != nil {
+		t.Fatalf("audiences: got %#v want nil", creator.RecordedAudiences)
 	}
 }
 
