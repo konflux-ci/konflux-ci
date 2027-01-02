@@ -18,9 +18,16 @@ package kubernetes
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -271,8 +278,121 @@ func TestVerifyCertPEMSignedByCA(t *testing.T) {
 	}
 }
 
-func TestParseFirstCertPEM_NoBlock(t *testing.T) {
-	if _, err := parseFirstCertPEM(nil); err == nil {
+func newChainedMetricsTLSMaterial(t *testing.T) (rootPEM, intermediatePEM, leafPEM []byte) {
+	t.Helper()
+	now := time.Now()
+
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate root key: %v", err)
+	}
+	rootTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "metrics-root-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create root cert: %v", err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatalf("parse root cert: %v", err)
+	}
+	rootPEM = pem.EncodeToMemory(&pem.Block{Type: pemBlockTypeCertificate, Bytes: rootDER})
+
+	intKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate intermediate key: %v", err)
+	}
+	intTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{CommonName: "metrics-intermediate-ca"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+	}
+	intDER, err := x509.CreateCertificate(rand.Reader, intTemplate, rootCert, &intKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("create intermediate cert: %v", err)
+	}
+	intCert, err := x509.ParseCertificate(intDER)
+	if err != nil {
+		t.Fatalf("parse intermediate cert: %v", err)
+	}
+	intermediatePEM = pem.EncodeToMemory(&pem.Block{Type: pemBlockTypeCertificate, Bytes: intDER})
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate leaf key: %v", err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "metrics-leaf"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, intCert, &leafKey.PublicKey, intKey)
+	if err != nil {
+		t.Fatalf("create leaf cert: %v", err)
+	}
+	leafPEM = pem.EncodeToMemory(&pem.Block{Type: pemBlockTypeCertificate, Bytes: leafDER})
+	return rootPEM, intermediatePEM, leafPEM
+}
+
+func TestVerifyCertPEMSignedByCA_IntermediateChain(t *testing.T) {
+	rootPEM, intermediatePEM, leafPEM := newChainedMetricsTLSMaterial(t)
+	chainPEM := append(append([]byte{}, leafPEM...), intermediatePEM...)
+
+	if err := VerifyCertPEMSignedByCA(chainPEM, rootPEM); err != nil {
+		t.Fatalf("verify leaf+intermediate chain against root: %v", err)
+	}
+	if err := VerifyCertPEMSignedByCA(leafPEM, rootPEM); err == nil {
+		t.Fatal("expected error when intermediate is missing from leafPEM")
+	}
+	otherCA, _ := mustMetricsTLSMaterial(t)
+	if err := VerifyCertPEMSignedByCA(chainPEM, otherCA); err == nil {
+		t.Fatal("expected error when root CA does not match chain")
+	}
+	padded := append(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("x")}), chainPEM...)
+	if err := VerifyCertPEMSignedByCA(padded, rootPEM); err != nil {
+		t.Fatalf("verify chain with prepended non-cert block: %v", err)
+	}
+	corruptTrailing := append(append([]byte{}, leafPEM...), pem.EncodeToMemory(&pem.Block{
+		Type:  pemBlockTypeCertificate,
+		Bytes: []byte("not-der"),
+	})...)
+	if err := VerifyCertPEMSignedByCA(corruptTrailing, rootPEM); err == nil {
+		t.Fatal("expected parse error for malformed trailing CERTIFICATE block")
+	}
+
+	ctx := context.Background()
+	c := fake.NewClientBuilder().WithScheme(testMetricsTLSScheme(t)).WithObjects(
+		metricsTLSSecret(testMetricsTLSNamespace, "rv-chain", rootPEM, chainPEM),
+	).Build()
+	result, err := EvaluateMetricsScrapeTLS(ctx, MetricsScrapeTLSInput{
+		Client:    c,
+		Namespace: testMetricsTLSNamespace,
+	})
+	if err != nil {
+		t.Fatalf("evaluate chained TLS secret: %v", err)
+	}
+	if !result.Ready || result.Reason != "" {
+		t.Fatalf("expected ready with valid chain, got ready=%v reason=%q", result.Ready, result.Reason)
+	}
+}
+
+func TestParseCertChainPEM_NoBlock(t *testing.T) {
+	if _, err := parseCertChainPEM(nil); err == nil {
 		t.Fatal("expected error")
 	}
 }
