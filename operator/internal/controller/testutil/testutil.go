@@ -207,8 +207,14 @@ func GetTestObjectStore(t *testing.T) *manifests.ObjectStore {
 // that can occur when the same controller name is registered across test runs in the
 // same process (consistent with the pattern used in notification-service).
 func NewTestManager(env *TestEnv) ctrl.Manager {
+	return NewTestManagerWithConfig(env.Cfg)
+}
+
+// NewTestManagerWithConfig is like NewTestManager but uses cfg (for example an
+// impersonating rest.Config bound to the operator ServiceAccount).
+func NewTestManagerWithConfig(cfg *rest.Config) ctrl.Manager {
 	skipNameValidation := true
-	mgr, err := ctrl.NewManager(env.Cfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme.Scheme,
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",

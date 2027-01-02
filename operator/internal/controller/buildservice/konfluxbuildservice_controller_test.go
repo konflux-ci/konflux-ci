@@ -23,7 +23,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	securityv1 "github.com/openshift/api/security/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -45,12 +44,10 @@ import (
 
 const (
 	buildServiceNamespace                 = "build-service"
-	sccName                               = "appstudio-pipelines-scc"
 	metricsServiceName                    = "build-service-controller-manager-metrics-service"
 	pipelineConfigMapName                 = "build-pipeline-config"
 	pipelineReadOnlyRoleName              = "build-service-build-pipeline-config-read-only"
 	pipelineReadOnlyRoleBindingName       = "build-pipeline-config-read-only-binding"
-	pipelinesRunnerClusterRoleName        = "appstudio-pipelines-runner"
 	pipelinesRunnerClusterRoleBindingName = "build-pipeline-runner-rolebinding"
 )
 
@@ -107,78 +104,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 					Namespace: buildServiceNamespace,
 				}, &appsv1.Deployment{})).To(Succeed())
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-	})
-
-	Context("OpenShift SecurityContextConstraints", func() {
-		var buildService *konfluxv1alpha1.KonfluxBuildService
-
-		sccExists := func() bool {
-			scc := &securityv1.SecurityContextConstraints{}
-			return k8sClient.Get(ctx, types.NamespacedName{Name: sccName}, scc) == nil
-		}
-
-		BeforeEach(func() {
-			buildService = newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-		})
-
-		AfterEach(func() {
-			testutil.DeleteAndWait(ctx, k8sClient, buildService)
-			testutil.DeleteAndWait(ctx, k8sClient, &securityv1.SecurityContextConstraints{
-				ObjectMeta: metav1.ObjectMeta{Name: sccName},
-			})
-		})
-
-		It("Should create SCC when running on OpenShift", func() {
-			openShiftClusterInfo, err := clusterinfo.DetectWithClient(&buildServiceMockDiscoveryClient{
-				resources: map[string]*metav1.APIResourceList{
-					"config.openshift.io/v1": {
-						APIResources: []metav1.APIResource{{Kind: "ClusterVersion"}},
-					},
-				},
-				serverVersion: &version.Info{GitVersion: "v1.29.0"},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			startManagerWithClusterInfo(openShiftClusterInfo)
-
-			By("verifying the SCC was created")
-			Eventually(sccExists).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(BeTrue())
-		})
-
-		It("Should NOT create SCC when NOT running on OpenShift", func() {
-			defaultClusterInfo, err := clusterinfo.DetectWithClient(&buildServiceMockDiscoveryClient{
-				resources:     map[string]*metav1.APIResourceList{},
-				serverVersion: &version.Info{GitVersion: "v1.29.0"},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			startManagerWithClusterInfo(defaultClusterInfo)
-
-			By("waiting for the controller to apply manifests and create the build-service Deployment, then verifying no SCC was created")
-			Eventually(func(g Gomega) {
-				dep := &appsv1.Deployment{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name:      buildControllerManagerDeploymentName,
-					Namespace: buildServiceNamespace,
-				}, dep)).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-			Expect(sccExists()).To(BeFalse())
-		})
-
-		It("Should NOT create SCC when ClusterInfo is nil", func() {
-			startManagerWithClusterInfo(nil)
-
-			By("waiting for the controller to apply manifests and create the build-service Deployment, then verifying no SCC was created")
-			Eventually(func(g Gomega) {
-				dep := &appsv1.Deployment{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name:      buildControllerManagerDeploymentName,
-					Namespace: buildServiceNamespace,
-				}, dep)).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-			Expect(sccExists()).To(BeFalse())
 		})
 	})
 
@@ -664,7 +589,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			buildService = newBuildServiceCR()
 			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
 			testutil.DeferCleanupParentAndChildren(k8sClient, buildService,
-				&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: pipelinesRunnerClusterRoleName}},
 				&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: pipelinesRunnerClusterRoleBindingName}},
 			)
 			// envtest does not GC the leaked controller-manager Deployment.
@@ -1575,35 +1499,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("recreates ClusterRole when deleted", func(ctx context.Context) {
-			startManagerWithClusterInfo(nil)
-
-			buildService := newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, buildService, &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{Name: pipelinesRunnerClusterRoleName},
-			})
-
-			crNN := types.NamespacedName{Name: pipelinesRunnerClusterRoleName}
-
-			By("waiting for initial ClusterRole creation")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, crNN, &rbacv1.ClusterRole{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("deleting the ClusterRole")
-			Expect(k8sClient.Delete(ctx, &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{Name: crNN.Name},
-			})).To(Succeed())
-
-			By("verifying the ClusterRole is recreated with ownership labels")
-			Eventually(func(g Gomega) {
-				cr := &rbacv1.ClusterRole{}
-				g.Expect(k8sClient.Get(ctx, crNN, cr)).To(Succeed())
-				g.Expect(cr.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-
 		It("recreates ClusterRoleBinding when deleted", func(ctx context.Context) {
 			startManagerWithClusterInfo(nil)
 
@@ -1633,80 +1528,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("recreates SecurityContextConstraints when deleted on OpenShift", func(ctx context.Context) {
-			openShiftClusterInfo, err := clusterinfo.DetectWithClient(&buildServiceMockDiscoveryClient{
-				resources: map[string]*metav1.APIResourceList{
-					"config.openshift.io/v1": {
-						APIResources: []metav1.APIResource{{Kind: "ClusterVersion"}},
-					},
-				},
-				serverVersion: &version.Info{GitVersion: "v1.29.0"},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			startManagerWithClusterInfo(openShiftClusterInfo)
-
-			buildService := newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, buildService,
-				&securityv1.SecurityContextConstraints{
-					ObjectMeta: metav1.ObjectMeta{Name: sccName},
-				},
-			)
-
-			By("waiting for initial SCC creation")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sccName}, &securityv1.SecurityContextConstraints{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("deleting the SCC")
-			Expect(k8sClient.Delete(ctx, &securityv1.SecurityContextConstraints{
-				ObjectMeta: metav1.ObjectMeta{Name: sccName},
-			})).To(Succeed())
-
-			By("verifying the SCC is recreated with correct spec")
-			Eventually(func(g Gomega) {
-				scc := &securityv1.SecurityContextConstraints{}
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{Name: sccName}, scc)).To(Succeed())
-				g.Expect(scc.Labels).To(HaveKey(constant.KonfluxOwnerLabel))
-				g.Expect(scc.Priority).NotTo(BeNil())
-				g.Expect(*scc.Priority).To(Equal(int32(10)))
-				g.Expect(scc.RunAsUser.Type).To(Equal(securityv1.RunAsUserStrategyRunAsAny))
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-	})
-
-	Context("Self-healing SCC not watched on non-OpenShift", func() {
-		It("does not recreate SCC when deleted on non-OpenShift", func(ctx context.Context) {
-			startManagerWithClusterInfo(nil)
-
-			buildService := newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-			DeferCleanup(testutil.DeleteAndWait, k8sClient, buildService)
-
-			By("waiting for the controller to finish reconciliation")
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, types.NamespacedName{
-					Name:      buildControllerManagerDeploymentName,
-					Namespace: buildServiceNamespace,
-				}, &appsv1.Deployment{})).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("manually creating an SCC (simulating out-of-band creation)")
-			scc := &securityv1.SecurityContextConstraints{
-				ObjectMeta: metav1.ObjectMeta{Name: sccName},
-			}
-			Expect(k8sClient.Create(ctx, scc)).To(Succeed())
-
-			By("deleting the SCC")
-			Expect(k8sClient.Delete(ctx, scc)).To(Succeed())
-
-			By("verifying the SCC stays deleted (no Owns watch to trigger re-reconcile)")
-			Consistently(func(g Gomega) {
-				err := k8sClient.Get(ctx, types.NamespacedName{Name: sccName}, &securityv1.SecurityContextConstraints{})
-				g.Expect(errors.IsNotFound(err)).To(BeTrue())
-			}, 5*time.Second, time.Second).Should(Succeed())
-		})
 	})
 
 	Context("Drift correction", func() {
@@ -2019,46 +1840,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("restores ClusterRole rules when modified", func(ctx context.Context) {
-			startManagerWithClusterInfo(nil)
-
-			buildService := newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, buildService, &rbacv1.ClusterRole{
-				ObjectMeta: metav1.ObjectMeta{Name: pipelinesRunnerClusterRoleName},
-			})
-
-			crNN := types.NamespacedName{Name: pipelinesRunnerClusterRoleName}
-
-			By("waiting for initial ClusterRole creation")
-			var originalRules []rbacv1.PolicyRule
-			Eventually(func(g Gomega) {
-				cr := &rbacv1.ClusterRole{}
-				g.Expect(k8sClient.Get(ctx, crNN, cr)).To(Succeed())
-				g.Expect(cr.Rules).NotTo(BeEmpty())
-				originalRules = cr.Rules
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("modifying the ClusterRole rules")
-			Eventually(func(g Gomega) {
-				cr := &rbacv1.ClusterRole{}
-				g.Expect(k8sClient.Get(ctx, crNN, cr)).To(Succeed())
-				cr.Rules = []rbacv1.PolicyRule{{
-					APIGroups: []string{""},
-					Resources: []string{"pods"},
-					Verbs:     []string{"delete"},
-				}}
-				g.Expect(k8sClient.Update(ctx, cr)).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("verifying the ClusterRole rules are restored")
-			Eventually(func(g Gomega) {
-				cr := &rbacv1.ClusterRole{}
-				g.Expect(k8sClient.Get(ctx, crNN, cr)).To(Succeed())
-				g.Expect(cr.Rules).To(Equal(originalRules))
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
-
 		It("restores ClusterRoleBinding subjects when modified", func(ctx context.Context) {
 			startManagerWithClusterInfo(nil)
 
@@ -2099,49 +1880,6 @@ var _ = Describe("KonfluxBuildService Controller", func() {
 			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
 		})
 
-		It("restores SecurityContextConstraints spec when modified", func(ctx context.Context) {
-			openShiftClusterInfo, err := clusterinfo.DetectWithClient(&buildServiceMockDiscoveryClient{
-				resources: map[string]*metav1.APIResourceList{
-					"config.openshift.io/v1": {
-						APIResources: []metav1.APIResource{{Kind: "ClusterVersion"}},
-					},
-				},
-				serverVersion: &version.Info{GitVersion: "v1.29.0"},
-			})
-			Expect(err).NotTo(HaveOccurred())
-
-			startManagerWithClusterInfo(openShiftClusterInfo)
-
-			buildService := newBuildServiceCR()
-			Expect(k8sClient.Create(ctx, buildService)).To(Succeed())
-			testutil.DeferCleanupParentAndChildren(k8sClient, buildService, &securityv1.SecurityContextConstraints{
-				ObjectMeta: metav1.ObjectMeta{Name: sccName},
-			})
-
-			sccNN := types.NamespacedName{Name: sccName}
-
-			By("waiting for initial SCC creation")
-			Eventually(func(g Gomega) {
-				scc := &securityv1.SecurityContextConstraints{}
-				g.Expect(k8sClient.Get(ctx, sccNN, scc)).To(Succeed())
-				g.Expect(scc.RunAsUser.Type).To(Equal(securityv1.RunAsUserStrategyRunAsAny))
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("modifying the SCC RunAsUser strategy")
-			Eventually(func(g Gomega) {
-				scc := &securityv1.SecurityContextConstraints{}
-				g.Expect(k8sClient.Get(ctx, sccNN, scc)).To(Succeed())
-				scc.RunAsUser.Type = securityv1.RunAsUserStrategyMustRunAsRange
-				g.Expect(k8sClient.Update(ctx, scc)).To(Succeed())
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-
-			By("verifying the SCC RunAsUser strategy is restored")
-			Eventually(func(g Gomega) {
-				scc := &securityv1.SecurityContextConstraints{}
-				g.Expect(k8sClient.Get(ctx, sccNN, scc)).To(Succeed())
-				g.Expect(scc.RunAsUser.Type).To(Equal(securityv1.RunAsUserStrategyRunAsAny))
-			}).WithTimeout(testutil.EventuallyTimeout).WithPolling(testutil.EventuallyPolling).Should(Succeed())
-		})
 	})
 
 	Context("CEL Validation", func() {

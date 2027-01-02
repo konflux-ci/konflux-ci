@@ -20,16 +20,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// EDIT THIS FILE!  THIS IS SCAFFOLDING FOR YOU TO OWN!
-// NOTE: json tags are required.  Any new fields you add must have json tags for the fields to be serialized.
-
 // KonfluxRBACSpec defines the desired state of KonfluxRBAC.
 type KonfluxRBACSpec struct {
-	// INSERT ADDITIONAL SPEC FIELDS - desired state of cluster
-	// Important: Run "make" to regenerate code after modifying this file
+	// InstallationType selects which installation-type-scoped RBAC objects to apply.
+	// Copied from the parent Konflux Spec by the Konflux controller.
+	// Defaults to "standard" if not specified.
+	// +optional
+	// +kubebuilder:default=standard
+	InstallationType InstallationType `json:"installationType,omitempty"`
+}
 
-	// Foo is an example field of KonfluxRBAC. Edit konfluxrbac_types.go to remove/update
-	Foo string `json:"foo,omitempty"`
+// GetInstallationType returns the effective installation type.
+// Defaults to InstallationTypeStandard when not specified.
+func (s *KonfluxRBACSpec) GetInstallationType() InstallationType {
+	if s.InstallationType == "" {
+		return InstallationTypeStandard
+	}
+	return s.InstallationType
 }
 
 // KonfluxRBACStatus defines the observed state of KonfluxRBAC.

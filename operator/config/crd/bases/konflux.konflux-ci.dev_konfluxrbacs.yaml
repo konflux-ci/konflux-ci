@@ -40,9 +40,15 @@ spec:
             default: {}
             description: KonfluxRBACSpec defines the desired state of KonfluxRBAC.
             properties:
-              foo:
-                description: Foo is an example field of KonfluxRBAC. Edit konfluxrbac_types.go
-                  to remove/update
+              installationType:
+                default: standard
+                description: |-
+                  InstallationType selects which installation-type-scoped RBAC objects to apply.
+                  Copied from the parent Konflux Spec by the Konflux controller.
+                  Defaults to "standard" if not specified.
+                enum:
+                - standard
+                - spoke
                 type: string
             type: object
           status:

@@ -476,6 +476,36 @@ rules:
   - rbac.authorization.k8s.io
   resourceNames:
   - appstudio-pipelines-runner
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - appstudio-pipelines-runner
+  - konflux-admin-user-actions-batch
+  - konflux-admin-user-actions-core
+  - konflux-admin-user-actions-extra
+  - konflux-builder-bot-actions
+  - konflux-contributor-user-actions-core
+  - konflux-contributor-user-actions-extra
+  - konflux-integration-runner
+  - konflux-integration-runner-jobs
+  - konflux-kueue-visibility
+  - konflux-maintainer-user-actions-core
+  - konflux-maintainer-user-actions-extra
+  - konflux-releaser-bot-actions
+  - konflux-self-access-reviewer
+  - konflux-viewer-user-actions-core
+  - konflux-viewer-user-actions-extra
+  resources:
+  - clusterroles
+  verbs:
+  - escalate
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
   - build-service-manager-role
   - build-service-metrics-auth-role
   - build-service-metrics-reader
@@ -537,31 +567,10 @@ rules:
   - integration-service-nudgeconfig-viewer-role
   - integration-service-snapshot-garbage-collector
   - integration-service-tekton-editor-role
-  - konflux-integration-runner
   resources:
   - clusterroles
   verbs:
   - bind
-  - escalate
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resourceNames:
-  - konflux-admin-user-actions-batch
-  - konflux-admin-user-actions-core
-  - konflux-admin-user-actions-extra
-  - konflux-builder-bot-actions
-  - konflux-contributor-user-actions-core
-  - konflux-contributor-user-actions-extra
-  - konflux-kueue-visibility
-  - konflux-maintainer-user-actions-core
-  - konflux-maintainer-user-actions-extra
-  - konflux-releaser-bot-actions
-  - konflux-self-access-reviewer
-  - konflux-viewer-user-actions-core
-  - konflux-viewer-user-actions-extra
-  resources:
-  - clusterroles
-  verbs:
   - escalate
 - apiGroups:
   - rbac.authorization.k8s.io

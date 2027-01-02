@@ -16,13 +16,14 @@
 # in any namespace and bind only ClusterRoles multikueue-sa-workload,
 # appstudio-pipelines-runner, konflux-integration-runner, and
 # konflux-integration-runner-jobs. It cannot create Jobs, delete Pods, read pod
-# logs, or bind arbitrary Roles. Those ClusterRoles are applied by spoke
-# bootstrap. A stolen hub Secret (tenant-sync-<spoke> kubeconfig / this token)
-# can delete arbitrary spoke Namespaces, LocalQueues, and Secrets, mutate
-# arbitrary RoleBindings, and perform the named identity grants via the API.
-# Treat that Secret as spoke-admin for those kinds; do not copy it into tenant
-# namespaces. There is no unscoped escalate: bind is limited to the ClusterRole
-# names above. Further hardening (admission policy / narrower grants) is optional
+# logs, or bind arbitrary Roles. Those ClusterRoles are created by spoke
+# KonfluxRBAC; Kind bootstrap waits for them before creating this SA. A stolen
+# hub Secret (tenant-sync-<spoke> kubeconfig / this token) can delete arbitrary
+# spoke Namespaces, LocalQueues, and Secrets, mutate arbitrary RoleBindings,
+# and perform the named identity grants via the API. Treat that Secret as
+# spoke-admin for those kinds; do not copy it into tenant namespaces. There is
+# no unscoped escalate: bind is limited to the ClusterRole names above. Further
+# hardening (admission policy / narrower grants) is optional
 # defense-in-depth, not provided by Kind bootstrap.
 apiVersion: v1
 kind: ServiceAccount
@@ -57,8 +58,8 @@ rules:
     resources: ["rolebindings"]
     verbs: ["get", "list", "create", "patch", "delete"]
   # get+bind only the runner and MultiKueue worker ClusterRoles RoleBindings
-  # reference. The ClusterRole objects themselves are applied by spoke
-  # bootstrap, not by this account. get is the preflight before copying
+  # reference. The ClusterRole objects themselves are owned by spoke
+  # KonfluxRBAC, not by this account. get is the preflight before copying
   # identities and creating RoleBindings. bind is scoped to these names.
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["clusterroles"]

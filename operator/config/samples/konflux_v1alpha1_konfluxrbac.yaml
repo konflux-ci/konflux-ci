@@ -7,4 +7,6 @@ metadata:
     app.kubernetes.io/name: konflux-operator
     app.kubernetes.io/managed-by: kustomize
   name: konflux-rbac
-spec: {}
+spec:
+  # Copied from the parent Konflux Spec by the Konflux controller.
+  # installationType: standard

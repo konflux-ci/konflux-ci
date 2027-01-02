@@ -28,7 +28,12 @@ import (
 	"github.com/konflux-ci/konflux-ci/operator/pkg/manifests"
 )
 
-const rbacAuthzAPIGroup = "rbac.authorization.k8s.io"
+const (
+	rbacAuthzAPIGroup    = "rbac.authorization.k8s.io"
+	securityOpenShiftAPI = "security.openshift.io"
+	sccResource          = "securitycontextconstraints"
+	pipelinesSCCName     = "appstudio-pipelines-scc"
+)
 
 // ClusterRoles granted escalate/bind on clusterroles in manager-role but not defined in component manifests.
 var managerRoleClusterRoleEscalateBindExtras = []string{
@@ -170,5 +175,62 @@ func TestManagerRoleDeniesBindOnArbitraryClusterRoleBinding(t *testing.T) {
 	}
 	if RulesAllow(rules, req) {
 		t.Fatal("manager-role must not allow bind on arbitrary clusterrolebindings")
+	}
+}
+
+// KONFLUX-15487: KonfluxRBAC SCC split — unscoped create/list/watch; named get/patch; no delete.
+func TestManagerRoleAllowsUnscopedCreateListWatchOnSCCs(t *testing.T) {
+	rules := loadManagerRoleRules(t)
+	for _, verb := range []string{"create", "list", "watch"} {
+		if !HasUnscopedVerb(rules, securityOpenShiftAPI, sccResource, verb) {
+			t.Fatalf("manager-role must allow unscoped %s on securitycontextconstraints", verb)
+		}
+	}
+}
+
+func TestManagerRoleAllowsNamedGetPatchDeleteOnPipelinesSCC(t *testing.T) {
+	rules := loadManagerRoleRules(t)
+	// Named delete is required to mutate ownerReferences (upgrade adopt / ApplyOwned).
+	for _, verb := range []string{"get", "patch", "delete"} {
+		req := AccessRequest{
+			APIGroup: securityOpenShiftAPI,
+			Resource: sccResource,
+			Verb:     verb,
+			Name:     pipelinesSCCName,
+		}
+		if !RulesAllow(rules, req) {
+			t.Fatalf("manager-role must allow %s on SecurityContextConstraints %q", verb, pipelinesSCCName)
+		}
+		if HasUnscopedVerb(rules, securityOpenShiftAPI, sccResource, verb) {
+			t.Fatalf("manager-role must not allow unscoped %s on securitycontextconstraints", verb)
+		}
+	}
+	for _, verb := range []string{"get", "patch", "delete"} {
+		names := ResourceNamesWithVerb(rules, securityOpenShiftAPI, sccResource, verb)
+		if len(names) != 1 || names[0] != pipelinesSCCName {
+			t.Fatalf("manager-role %s resourceNames want [%q], got %v", verb, pipelinesSCCName, names)
+		}
+	}
+}
+
+func TestManagerRoleDeniesUnscopedDeleteOnSCCs(t *testing.T) {
+	rules := loadManagerRoleRules(t)
+	if HasUnscopedVerb(rules, securityOpenShiftAPI, sccResource, "delete") {
+		t.Fatal("manager-role must not allow unscoped delete on securitycontextconstraints")
+	}
+}
+
+func TestManagerRoleDeniesGetPatchOnArbitrarySCC(t *testing.T) {
+	rules := loadManagerRoleRules(t)
+	for _, verb := range []string{"get", "patch"} {
+		req := AccessRequest{
+			APIGroup: securityOpenShiftAPI,
+			Resource: sccResource,
+			Verb:     verb,
+			Name:     "privileged",
+		}
+		if RulesAllow(rules, req) {
+			t.Fatalf("manager-role must not allow %s on arbitrary SecurityContextConstraints", verb)
+		}
 	}
 }
