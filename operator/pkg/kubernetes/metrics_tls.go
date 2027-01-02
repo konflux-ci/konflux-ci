@@ -170,8 +170,10 @@ func ReconcileMetricsScrapeTLS(ctx context.Context, in MetricsScrapeTLSInput) (M
 }
 
 // VerifyCertPEMSignedByCA parses PEM certificate material and verifies leaf against caPEM.
+// Any intermediate CA certificates following the leaf certificate in leafPEM are used when
+// building the verification chain.
 func VerifyCertPEMSignedByCA(leafPEM, caPEM []byte) error {
-	leafCert, err := parseFirstCertPEM(leafPEM)
+	certs, err := parseCertChainPEM(leafPEM)
 	if err != nil {
 		return fmt.Errorf("parse leaf certificate: %w", err)
 	}
@@ -179,23 +181,42 @@ func VerifyCertPEMSignedByCA(leafPEM, caPEM []byte) error {
 	if !roots.AppendCertsFromPEM(caPEM) {
 		return fmt.Errorf("parse CA certificate PEM")
 	}
-	if _, err := leafCert.Verify(x509.VerifyOptions{Roots: roots}); err != nil {
+	var intermediates *x509.CertPool
+	if len(certs) > 1 {
+		intermediates = x509.NewCertPool()
+		for _, cert := range certs[1:] {
+			intermediates.AddCert(cert)
+		}
+	}
+	if _, err := certs[0].Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+	}); err != nil {
 		return err
 	}
 	return nil
 }
 
-func parseFirstCertPEM(pemBytes []byte) (*x509.Certificate, error) {
+func parseCertChainPEM(pemBytes []byte) ([]*x509.Certificate, error) {
+	var certs []*x509.Certificate
 	rest := pemBytes
 	for {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
-			return nil, fmt.Errorf("no CERTIFICATE PEM block")
+			break
 		}
 		if block.Type != pemBlockTypeCertificate {
 			continue
 		}
-		return x509.ParseCertificate(block.Bytes)
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
 	}
+	if len(certs) == 0 {
+		return nil, fmt.Errorf("no CERTIFICATE PEM block")
+	}
+	return certs, nil
 }
