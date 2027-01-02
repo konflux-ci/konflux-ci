@@ -781,6 +781,39 @@ var _ = Describe("Conditions Helper Functions", func() {
 		})
 	})
 
+	Describe("IsDeploymentReady", func() {
+		deployment := func(desired *int32, generation, observed int64, current, ready, updated int32) *appsv1.Deployment {
+			return &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Generation: generation},
+				Spec:       appsv1.DeploymentSpec{Replicas: desired},
+				Status: appsv1.DeploymentStatus{
+					ObservedGeneration: observed,
+					Replicas:           current,
+					ReadyReplicas:      ready,
+					UpdatedReplicas:    updated,
+				},
+			}
+		}
+
+		DescribeTable("compares the status with the replicas the spec asks for",
+			func(d *appsv1.Deployment, want bool) {
+				Expect(IsDeploymentReady(d)).To(Equal(want))
+			},
+			Entry("all requested replicas ready", deployment(ptr.To(int32(3)), 2, 2, 3, 3, 3), true),
+			Entry("spec without replicas defaults to one", deployment(nil, 1, 1, 1, 1, 1), true),
+			Entry("one of three requested pods exists, for example under a quota",
+				deployment(ptr.To(int32(3)), 2, 2, 1, 1, 1), false),
+			Entry("status is for an older generation", deployment(ptr.To(int32(1)), 3, 2, 1, 1, 1), false),
+			Entry("no replicas", deployment(ptr.To(int32(1)), 1, 1, 0, 0, 0), false),
+		)
+
+		It("reports the requested replica count in the condition message", func() {
+			ready, message := strictDeploymentReadiness(deployment(ptr.To(int32(3)), 1, 1, 1, 1, 1))
+			Expect(ready).To(BeFalse())
+			Expect(message).To(Equal("Ready: 1/3, Updated: 1/3"))
+		})
+	})
+
 	Describe("UpdateComponentStatuses with WithExtraConditions", func() {
 		var (
 			testCR *konfluxv1alpha1.KonfluxCertManager
