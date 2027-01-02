@@ -67,11 +67,15 @@ func CleanupStaleConditions(obj konfluxv1alpha1.ConditionAccessor, shouldKeep fu
 	obj.SetConditions(newConditions)
 }
 
-// IsDeploymentReady returns true if the deployment has all replicas ready and updated.
+// IsDeploymentReady returns true if the deployment has all replicas ready and updated,
+// counted against the replicas its spec asks for, and its status is for the current spec.
 func IsDeploymentReady(deployment *appsv1.Deployment) bool {
-	return deployment.Status.ReadyReplicas == deployment.Status.Replicas &&
+	desired := ptr.Deref(deployment.Spec.Replicas, 1)
+	return deployment.Status.ObservedGeneration >= deployment.Generation &&
+		deployment.Status.ReadyReplicas == deployment.Status.Replicas &&
 		deployment.Status.Replicas > 0 &&
-		deployment.Status.UpdatedReplicas == deployment.Status.Replicas
+		deployment.Status.UpdatedReplicas == deployment.Status.Replicas &&
+		deployment.Status.ReadyReplicas >= desired
 }
 
 // deploymentReadinessPolicy evaluates a Deployment and returns its readiness
@@ -82,11 +86,12 @@ type deploymentReadinessPolicy func(*appsv1.Deployment) (ready bool, message str
 // condition message.
 func strictDeploymentReadiness(deployment *appsv1.Deployment) (bool, string) {
 	status := &deployment.Status
+	desired := ptr.Deref(deployment.Spec.Replicas, 1)
 	if IsDeploymentReady(deployment) {
-		return true, fmt.Sprintf("Deployment has %d/%d replicas ready", status.ReadyReplicas, status.Replicas)
+		return true, fmt.Sprintf("Deployment has %d/%d replicas ready", status.ReadyReplicas, desired)
 	}
 	return false, fmt.Sprintf("Ready: %d/%d, Updated: %d/%d",
-		status.ReadyReplicas, status.Replicas, status.UpdatedReplicas, status.Replicas)
+		status.ReadyReplicas, desired, status.UpdatedReplicas, desired)
 }
 
 // deploymentCondition creates a condition representing the current state of a deployment.

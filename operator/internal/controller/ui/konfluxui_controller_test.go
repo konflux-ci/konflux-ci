@@ -144,20 +144,22 @@ var _ = Describe("KonfluxUI Controller", func() {
 			Expect(k8sClient.Get(ctx, dexKey, dexDeployment)).To(Succeed())
 			Expect(ptr.Deref(dexDeployment.Spec.Replicas, 1)).To(Equal(int32(3)))
 			dexDeployment.Status = appsv1.DeploymentStatus{
-				Replicas:          3,
-				UpdatedReplicas:   3,
-				ReadyReplicas:     2,
-				AvailableReplicas: 2,
+				ObservedGeneration: dexDeployment.Generation,
+				Replicas:           3,
+				UpdatedReplicas:    3,
+				ReadyReplicas:      2,
+				AvailableReplicas:  2,
 			}
 			Expect(k8sClient.Status().Update(ctx, dexDeployment)).To(Succeed())
 
 			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(proxyDeployment), proxyDeployment)).To(Succeed())
 			proxyReplicas := ptr.Deref(proxyDeployment.Spec.Replicas, 1)
 			proxyDeployment.Status = appsv1.DeploymentStatus{
-				Replicas:          proxyReplicas,
-				UpdatedReplicas:   proxyReplicas,
-				ReadyReplicas:     proxyReplicas,
-				AvailableReplicas: proxyReplicas,
+				ObservedGeneration: proxyDeployment.Generation,
+				Replicas:           proxyReplicas,
+				UpdatedReplicas:    proxyReplicas,
+				ReadyReplicas:      proxyReplicas,
+				AvailableReplicas:  proxyReplicas,
 			}
 			Expect(k8sClient.Status().Update(ctx, proxyDeployment)).To(Succeed())
 
