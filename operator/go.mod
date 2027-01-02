@@ -6,8 +6,8 @@ require (
 	github.com/cert-manager/cert-manager v1.22.0
 	github.com/go-logr/logr v1.4.4
 	github.com/go-logr/zapr v1.3.0
-	github.com/onsi/ginkgo/v2 v2.41.0
-	github.com/onsi/gomega v1.47.6
+	github.com/onsi/ginkgo/v2 v2.41.1
+	github.com/onsi/gomega v1.47.7
 	github.com/openshift/api v0.0.0-20261222181903-40a487067b99
 	github.com/prometheus/client_golang v1.25.0
 	go.uber.org/zap v1.28.0
