@@ -53,7 +53,7 @@ require (
 	github.com/konflux-ci/operator-toolkit v0.0.0-20261202190329-2acba9501825
 	github.com/konflux-ci/release-service v0.0.0-20261223090019-da3529c8f4c6
 	github.com/onsi/ginkgo/v2 v2.41.0
-	github.com/onsi/gomega v1.47.6
+	github.com/onsi/gomega v1.47.7
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/openshift-pipelines/pipelines-as-code v0.55.0
 	github.com/openshift/api v0.0.0-20261222181903-40a487067b99
